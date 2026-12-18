@@ -2,14 +2,19 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+
 jobs:
-  rust:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,29 +22,25 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-      - name: cargo fmt
-        working-directory: rust
-        run: cargo fmt --all --check
-      - name: cargo test
-        working-directory: rust
-        run: cargo test --release -p ocel-ingest
+      - run: cargo fmt --all --check
+      # Every format feature on its own, all of them, and none.
+      - run: cargo clippy --all-targets
+      - run: cargo clippy --all-targets --no-default-features --features json
+      - run: cargo clippy --all-targets --no-default-features --features xml
+      - run: cargo clippy --all-targets --no-default-features --features sqlite
+      - run: cargo clippy --no-default-features
+      - run: cargo doc --no-deps
 
-  python:
-    runs-on: ubuntu-latest
+  test:
+    name: test ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: "3.13"
-      # uv builds oceldb (incl. oceldb._native) with maturin
-      - run: uv sync --locked
-      - run: uv run pytest -q
-      - run: uv run basedpyright
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
+      - run: cargo test
+      - run: cargo test --release
