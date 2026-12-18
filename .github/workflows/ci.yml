@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: cargo fmt
+        working-directory: rust
+        run: cargo fmt --all --check
+      - name: cargo test
+        working-directory: rust
+        run: cargo test --release -p ocel-ingest
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      # uv builds oceldb (incl. oceldb._native) with maturin
+      - run: uv sync --locked
+      - run: uv run pytest -q
+      - run: uv run basedpyright
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
