@@ -8,19 +8,19 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::convert::{drawing, text};
-use crate::discovery::{Dfg, Involvement, Involvements};
+use crate::discovery::{Involvement, Involvements};
+use crate::ocel::Ocel;
 
-/// Discovers a process tree from a directly-follows graph with the
-/// Inductive Miner (IMd).
+/// Discovers a process tree from a log with the Inductive Miner (IMd).
 ///
-/// Drops the edges that divergence explains first, then mines the edges,
-/// starts and ends of all object types as one graph, following Leemans'
-/// thesis. Where no cut fits, the tree allows every order of what is left.
-/// Every activity of the graph is in exactly one leaf, and the leaves have
-/// the involvements of the graph.
+/// Mines the directly-follows graph of the log without the edges that
+/// divergence explains. The edges, starts and ends of all object types form
+/// one graph, which is split following Leemans' thesis. Where no cut fits,
+/// the tree allows every order of what is left. Every activity that some
+/// object takes part in is in exactly one leaf, and the leaves have the
+/// involvements of the log.
 ///
-/// To leave out rare behaviour, filter the graph first, for example with
-/// ``DFG.without_rare_edges``.
+/// The miner does not leave out rare behaviour yet.
 #[pyclass(frozen, eq, module = "oceldb")]
 #[derive(PartialEq)]
 pub(crate) struct InductiveMiner(discovery::InductiveMiner);
@@ -33,10 +33,10 @@ impl InductiveMiner {
         Self(discovery::InductiveMiner::new())
     }
 
-    /// The process tree of ``dfg``.
-    fn mine(&self, py: Python<'_>, dfg: &Dfg) -> ProcessTree {
-        let (miner, dfg) = (self.0, dfg.graph());
-        ProcessTree::new(py.detach(|| miner.mine(&dfg)))
+    /// The process tree of ``ocel``.
+    fn mine(&self, py: Python<'_>, ocel: &Ocel) -> ProcessTree {
+        let (miner, ocel) = (self.0, ocel.0.clone());
+        ProcessTree::new(py.detach(|| miner.mine(&ocel)))
     }
 
     fn __repr__(&self) -> &'static str {

@@ -124,7 +124,7 @@ pub enum Kind<'a> {
 /// # Examples
 ///
 /// ```
-/// use oceldb::discovery::{DirectlyFollowsMiner, InductiveMiner};
+/// use oceldb::discovery::InductiveMiner;
 /// use oceldb::{OCEL, Timestamp};
 ///
 /// let ocel = OCEL::builder()
@@ -137,7 +137,7 @@ pub enum Kind<'a> {
 ///     .link("e1", "i2", None)
 ///     .build()?;
 ///
-/// let tree = InductiveMiner::new().mine(&DirectlyFollowsMiner::new().mine(&ocel));
+/// let tree = InductiveMiner::new().mine(&ocel);
 /// let leaf = tree.leaves().next().unwrap();
 /// assert_eq!(leaf.activity(), "place");
 /// let types: Vec<_> = leaf.types().map(|(otype, of)| (otype, of.is_convergent())).collect();

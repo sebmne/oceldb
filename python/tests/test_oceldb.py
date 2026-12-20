@@ -267,7 +267,7 @@ def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
     assert Involvements(ocel).get("box", "nothing") is None
     assert dfg.to_dot().startswith("digraph DFG {")
     assert "<svg" in dfg._repr_html_() or "<pre" in dfg._repr_html_()
-    mined = InductiveMiner().mine(dfg)
+    mined = InductiveMiner().mine(ocel)
     assert "<b>weigh</b>" in mined.to_dot()
     assert (mined.kind(), mined.leaf().activity()) == ("activity", "weigh")
     assert mined.leaf().types() == body.leaf().types()

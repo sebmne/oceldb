@@ -116,12 +116,6 @@ impl PartialEq for Dfg {
     }
 }
 
-impl Dfg {
-    pub(crate) fn graph(&self) -> Arc<models::DFG> {
-        self.0.clone()
-    }
-}
-
 #[pymethods]
 impl Dfg {
     /// How each activity involves each object type.

@@ -1,4 +1,5 @@
-//! [`InductiveMiner`], the Inductive Miner on a directly-follows graph (IMd).
+//! [`InductiveMiner`], the Inductive Miner on the directly-follows graph
+//! of a log (IMd).
 //!
 //! The miner follows Leemans, *Robust Process Mining with Guarantees*
 //! (PhD thesis, Eindhoven, 2017): it looks for a cut that splits the
@@ -12,28 +13,31 @@
 
 use rapidhash::RapidHashMap;
 
+use super::DirectlyFollowsMiner;
 use super::graph::{groups, reachable};
+use crate::OCEL;
 use crate::models::{DFG, Operator, ProcessTree};
 
-/// Discovers a process tree from a directly-follows graph.
+/// Discovers a process tree from a log.
 ///
-/// Drops the edges that divergence explains first, as
-/// [`DFG::without_divergence`] does, so it makes no difference whether `dfg`
-/// is already without them. The edges of all object types then form one
-/// graph, with the starts and ends of all types. The leaves of the tree
-/// have the [involvements](DFG::involvements) of the graph.
+/// Mines the [directly-follows graph](super::DirectlyFollowsMiner) of the
+/// log without the edges that divergence explains, as
+/// [`DFG::without_divergence`] gives it. The edges of all object types form
+/// one graph, with the starts and ends of all types. The leaves of the tree
+/// have the [involvements](crate::models::Involvements) of the log.
 ///
 /// Where no cut fits, a graph with edges from its ends back to its starts
 /// becomes a loop of what remains, `↺(…, τ)`. Otherwise every activity may
 /// happen in any order, `↺(τ, ×(a, b, …))`.
 ///
-/// To leave out rare behaviour, filter the graph first, for example with
-/// [`DFG::without_rare_edges`]. Every activity of the graph is in exactly
-/// one leaf.
+/// Every activity that some object takes part in is in exactly one leaf.
+/// The miner does not leave out rare behaviour yet.
 ///
 /// # Performance
 ///
-/// Independent of the size of the log. The cuts compare all pairs of
+/// Discovering the graph reads every link twice, see
+/// [`DirectlyFollowsMiner`](super::DirectlyFollowsMiner). Mining the tree
+/// is independent of the size of the log. The cuts compare all pairs of
 /// activities and the tree is about as deep as there are activities, so the
 /// time grows up to the cube of their number: well below a millisecond for
 /// tens of activities, noticeable for thousands.
@@ -41,7 +45,7 @@ use crate::models::{DFG, Operator, ProcessTree};
 /// # Examples
 ///
 /// ```
-/// use oceldb::discovery::{DirectlyFollowsMiner, InductiveMiner};
+/// use oceldb::discovery::InductiveMiner;
 /// use oceldb::{OCEL, Timestamp};
 ///
 /// let t = Timestamp::from_unix_micros;
@@ -60,7 +64,7 @@ use crate::models::{DFG, Operator, ProcessTree};
 ///     .link("e5", "o2", None)
 ///     .build()?;
 ///
-/// let tree = InductiveMiner::new().mine(&DirectlyFollowsMiner::new().mine(&ocel));
+/// let tree = InductiveMiner::new().mine(&ocel);
 /// assert_eq!(tree.notation(), "→(place, ×(pay, τ), ship)");
 /// # Ok::<(), oceldb::BuildError>(())
 /// ```
@@ -76,9 +80,9 @@ impl InductiveMiner {
         Self {}
     }
 
-    /// Returns the process tree of `dfg`.
-    pub fn mine(&self, dfg: &DFG) -> ProcessTree {
-        inductive(dfg)
+    /// Returns the process tree of `ocel`.
+    pub fn mine(&self, ocel: &OCEL) -> ProcessTree {
+        inductive(&DirectlyFollowsMiner::new().mine(ocel))
     }
 }
 

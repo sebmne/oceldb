@@ -49,13 +49,12 @@ for edge in dfg.without_divergence().edges():
     print(edge.otype(), edge.source(), edge.target(), edge.count())
 ```
 
-The Inductive Miner turns the graph into a process tree. Leave out rare
-behaviour by filtering the graph first:
+The Inductive Miner discovers a process tree:
 
 ```python
 from oceldb import InductiveMiner
 
-tree = InductiveMiner().mine(dfg.without_rare_edges(0.2))
+tree = InductiveMiner().mine(ocel)
 print(tree.notation())                # such as →(place, ×(pay, τ), ship)
 ```
 

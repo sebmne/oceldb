@@ -79,9 +79,7 @@ fn a_tree_keeps_the_order_of_its_children() {
 
 #[test]
 fn annotated_leaves_show_their_types() {
-    let dot = InductiveMiner::new()
-        .mine(&DirectlyFollowsMiner::new().mine(&log()))
-        .to_dot();
+    let dot = InductiveMiner::new().mine(&log()).to_dot();
     assert!(dot.contains("item &quot;big&quot;</font>"), "{dot}");
     assert!(dot.contains("deficient"), "{dot}");
 }
