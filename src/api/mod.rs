@@ -17,11 +17,10 @@
 //!
 //! `value.rs` holds the data domains: `Value`, `DataType`, `Timestamp`,
 //! `EffectiveTime`. `traits.rs` gives the handles `Debug`, and equality
-//! and hashing by identity. `display.rs` prints the sequences
+//! and hashing by identity. `crate::display` prints the sequences
 //! and the log as tables.
 
 mod activity;
-mod display;
 mod event;
 mod field;
 mod link;

@@ -6,6 +6,7 @@
 //! from which it gets the handle again.
 
 mod convert;
+mod discovery;
 mod io;
 mod ocel;
 mod records;
@@ -17,6 +18,8 @@ use pyo3::prelude::*;
 /// Immutable object-centric event logs, stored as memory-mapped columns.
 #[pymodule]
 mod oceldb {
+    #[pymodule_export]
+    use crate::discovery::{Edge, Ocdfg, Pair};
     #[pymodule_export]
     use crate::io::{Importer, RejectedError, Report, Warning};
     #[pymodule_export]

@@ -1,142 +1,40 @@
-//! `Display` for a log and its records: tables in the style of Polars.
+//! Tables in the style of Polars, for `Display`.
 //!
 //! ```text
 //! events: 2
-//! ┌────┬──────────┬──────────────────────┬─────────────────────┬──────────────────────┐
-//! │ id ┆ activity ┆ time                 ┆ objects             ┆ attributes           │
-//! ╞════╪══════════╪══════════════════════╪═════════════════════╪══════════════════════╡
-//! │ e1 ┆ pay      ┆ 2024-01-09T14:01:00Z ┆ (o1, order): target ┆ (amount, float): 9.5 │
+//! ┌────┬──────────┬──────────────────────┐
+//! │ id ┆ activity ┆ time                 │
+//! ╞════╪══════════╪══════════════════════╡
+//! │ e1 ┆ pay      ┆ 2024-01-09T14:01:00Z │
 //! ```
 //!
 //! A long table shows its first and last rows, and only those are read. A
 //! table that is too wide cuts the text in its widest columns, marked by `…`.
 
-use std::fmt::{self, Display, Formatter, Write};
-
-use crate::{Activities, Events, Fields, OCEL, OTypes, Objects, Timestamp, Values};
+use std::fmt::{self, Formatter, Write};
+use std::time::Duration;
 
 /// The rows shown at each end of a long table of events or objects.
-const RECORDS: usize = 5;
+pub(crate) const RECORDS: usize = 5;
 /// The same for activities and object types. A log has few of them, and
 /// they are its overview, so they are rarely cut.
-const TYPES: usize = 25;
+pub(crate) const TYPES: usize = 25;
 /// The width of a table, unless the format string sets one.
 const WIDTH: usize = 140;
 
-impl Display for OCEL {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let events = thousands(self.events().len());
-        let objects = thousands(self.objects().len());
-        writeln!(f, "OCEL: {events} events, {objects} objects")?;
-        // Passing `f` on keeps the width of the format string.
-        self.activities().fmt(f)?;
-        f.write_char('\n')?;
-        self.otypes().fmt(f)
-    }
-}
-
-impl Display for Events<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let table = Table {
-            title: "events",
-            header: ["id", "activity", "time", "objects", "attributes"],
-            ends: RECORDS,
-        };
-        table.write(f, self.clone(), |event, width| {
-            let objects = event.links().map(|link| {
-                let object = link.object();
-                let entry = format!("({}, {})", object.id(), object.otype().name());
-                match link.qualifier() {
-                    Some(qualifier) => format!("{entry}: {qualifier}"),
-                    None => entry,
-                }
-            });
-            [
-                event.id().to_owned(),
-                event.activity().name().to_owned(),
-                event.time().to_string(),
-                list(objects, width),
-                list(assigned(event.values()), width),
-            ]
-        })
-    }
-}
-
-impl Display for Objects<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let table = Table {
-            title: "objects",
-            header: ["id", "type", "attributes"],
-            ends: RECORDS,
-        };
-        table.write(f, self.clone(), |object, width| {
-            let last = object.values_at(Timestamp::from_unix_micros(i64::MAX));
-            [
-                object.id().to_owned(),
-                object.otype().name().to_owned(),
-                list(assigned(last), width),
-            ]
-        })
-    }
-}
-
-impl Display for Activities<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let table = Table {
-            title: "activities",
-            header: ["activity", "events", "attributes"],
-            ends: TYPES,
-        };
-        table.write(f, self.clone(), |activity, width| {
-            [
-                activity.name().to_owned(),
-                thousands(activity.events().len()),
-                list(declared(activity.fields()), width),
-            ]
-        })
-    }
-}
-
-impl Display for OTypes<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let table = Table {
-            title: "object types",
-            header: ["type", "objects", "attributes"],
-            ends: TYPES,
-        };
-        table.write(f, self.clone(), |otype, width| {
-            [
-                otype.name().to_owned(),
-                thousands(otype.objects().len()),
-                list(declared(otype.fields()), width),
-            ]
-        })
-    }
-}
-
-/// The name and type of each field.
-fn declared(fields: Fields<'_>) -> impl Iterator<Item = String> {
-    fields.map(|field| format!("({}, {})", field.name(), field.data_type()))
-}
-
-/// The name and type of each field with its value.
-fn assigned(values: Values<'_>) -> impl Iterator<Item = String> {
-    values.map(|(field, value)| format!("({}, {}): {value}", field.name(), field.data_type()))
-}
-
 /// A table without its rows.
-struct Table<const N: usize> {
-    title: &'static str,
-    header: [&'static str; N],
+pub(crate) struct Table<const N: usize> {
+    pub(crate) title: &'static str,
+    pub(crate) header: [&'static str; N],
     /// The rows shown before and after the cut in a long table.
-    ends: usize,
+    pub(crate) ends: usize,
 }
 
 impl<const N: usize> Table<N> {
     /// Writes a row for each record, or only the first and last ones.
     ///
     /// `cells` gets the width of the table, as no cell needs more text.
-    fn write<R>(
+    pub(crate) fn write<R>(
         &self,
         f: &mut Formatter<'_>,
         records: impl ExactSizeIterator<Item = R> + Clone,
@@ -164,7 +62,7 @@ impl<const N: usize> Table<N> {
         // Two spaces per column, and a line before, between and after them.
         fit(&mut widths, width.saturating_sub(3 * N + 1));
 
-        writeln!(f, "{}: {}", self.title, thousands(len))?;
+        writeln!(f, "{}: {}", self.title, thousands(len as u64))?;
         writeln!(f, "{}", border(&widths, ['┌', '─', '┬', '┐']))?;
         line(f, &widths, &self.header)?;
         writeln!(f, "{}", border(&widths, ['╞', '═', '╪', '╡']))?;
@@ -183,7 +81,7 @@ impl<const N: usize> Table<N> {
 
 /// The entries of a cell, separated by commas. Stops reading them once the
 /// text is longer than `width`, so that it will be cut.
-fn list(entries: impl Iterator<Item = String>, width: usize) -> String {
+pub(crate) fn list(entries: impl Iterator<Item = String>, width: usize) -> String {
     let mut text = String::new();
     let mut length = 0;
     for entry in entries {
@@ -265,7 +163,7 @@ fn border(widths: &[usize], [left, fill, crossing, right]: [char; 4]) -> String 
 }
 
 /// A number with commas, such as `1,204`.
-fn thousands(n: usize) -> String {
+pub(crate) fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut text = String::new();
     for (i, digit) in digits.chars().enumerate() {
@@ -275,4 +173,17 @@ fn thousands(n: usize) -> String {
         text.push(digit);
     }
     text
+}
+
+/// A duration in its two largest units, such as `3d 4h`.
+pub(crate) fn span(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
+    match (days, hours, minutes, seconds) {
+        (0, 0, 0, 0) if !duration.is_zero() => format!("{duration:?}"),
+        (0, 0, 0, _) => format!("{seconds}s"),
+        (0, 0, _, _) => format!("{minutes}m {}s", seconds % 60),
+        (0, _, _, _) => format!("{hours}h {minutes}m"),
+        _ => format!("{}d {hours}h", thousands(days)),
+    }
 }

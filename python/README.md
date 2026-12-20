@@ -37,6 +37,18 @@ for warning in report.warnings():
     print(warning.issue, warning.count, warning.examples)
 ```
 
+The object-centric directly-follows graph shows which activities follow each
+other for the objects of each type:
+
+```python
+from oceldb import OCDFG
+
+dfg = OCDFG.discover(ocel)
+print(dfg)                            # its edges, and how activities involve types
+for edge in dfg.without_divergence().edges():
+    print(edge.otype().name(), edge.source().name(), edge.target().name(), edge.count())
+```
+
 ## Differences from Rust
 
 | Rust | Python |
@@ -45,6 +57,8 @@ for warning in report.warnings():
 | `Option` | The value or `None` |
 | `Timestamp` | `datetime` in UTC. A `datetime` without a time zone is rejected |
 | `EffectiveTime::Initial` | `None` |
+| `Duration` | `timedelta` |
+| `discovery::OCDFG` | `OCDFG`, directly in `oceldb` |
 | `DataType`, `Issue` | Their names as `str`, such as `"float"` |
 | `Values` | A `dict` from field name to value |
 | `Links`, `Relations`, `Fields`, `History` | A `list` |

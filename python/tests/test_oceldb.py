@@ -6,7 +6,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from oceldb import OCEL, Direction, RejectedError
+from oceldb import OCDFG, OCEL, Direction, RejectedError
 
 UTC = timezone.utc
 
@@ -207,6 +207,42 @@ def test_a_log_is_kept_and_exported(path, tmp_path):
     OCEL.importer().import_to(path, store)
     OCEL.open(str(store)).export(target)
     assert OCEL.read(target).event("e2").value("amount") == 9.5
+
+
+def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
+    def weigh(id, minute, container):
+        objects = [{"objectId": "f1"}, {"objectId": container}]
+        time = at(minute).isoformat()
+        return {"id": id, "type": "weigh", "time": time, "relationships": objects}
+
+    log = {
+        "objectTypes": [{"name": n, "attributes": []} for n in ("fork", "box")],
+        "eventTypes": [{"name": "weigh", "attributes": []}],
+        "objects": [
+            {"id": "f1", "type": "fork"},
+            {"id": "b1", "type": "box"},
+            {"id": "b2", "type": "box"},
+        ],
+        "events": [weigh("e1", 1, "b1"), weigh("e2", 4, "b2")],
+    }
+    path = tmp_path / "log.json"
+    path.write_text(json.dumps(log))
+    ocel = OCEL.read(path)
+    dfg = OCDFG.discover(ocel)
+    (edge,) = dfg.edges()
+    assert edge.otype() == ocel.otype("fork")
+    assert edge.source() == edge.target() == ocel.activity("weigh")
+    assert edge.count() == 1
+    assert edge.mean_duration() == edge.min_duration() == timedelta(minutes=3)
+    assert repr(edge) == 'Edge("weigh", "weigh", otype="fork", count=1)'
+    fork, box = dfg.pairs()
+    assert (fork.activity(), box.otype()) == (edge.source(), ocel.otype("box"))
+    assert (fork.participations(), fork.starts(), fork.ends()) == (2, 1, 1)
+    assert (fork.divergent_events(), box.divergent_events()) == (1, 0)
+    assert (box.related_events(), box.deficient_events()) == (2, 0)
+    assert box.convergent_events() == 0
+    assert dfg.without_divergence().edges() == []
+    assert str(dfg).startswith("edges: 1\n")
 
 
 def test_errors_have_python_types(tmp_path):
