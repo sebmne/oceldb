@@ -49,12 +49,13 @@ for edge in dfg.without_divergence().edges():
     print(edge.otype(), edge.source(), edge.target(), edge.count())
 ```
 
-The Inductive Miner discovers a process tree:
+The Inductive Miner discovers a process tree. A noise threshold leaves out
+rare behaviour:
 
 ```python
 from oceldb import InductiveMiner
 
-tree = InductiveMiner().mine(ocel)
+tree = InductiveMiner().noise_threshold(0.2).mine(ocel)
 print(tree.notation())                # such as →(place, ×(pay, τ), ship)
 ```
 

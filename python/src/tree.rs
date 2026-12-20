@@ -20,17 +20,27 @@ use crate::ocel::Ocel;
 /// object takes part in is in exactly one leaf, and the leaves have the
 /// involvements of the log.
 ///
-/// The miner does not leave out rare behaviour yet.
+/// To leave out rare behaviour, set a noise threshold.
 #[pyclass(frozen, eq, module = "oceldb")]
 #[derive(PartialEq)]
 pub(crate) struct InductiveMiner(discovery::InductiveMiner);
 
 #[pymethods]
 impl InductiveMiner {
-    /// A miner with the default options. It has no options yet.
+    /// A miner with the default options: it keeps all behaviour.
     #[new]
     fn new() -> Self {
         Self(discovery::InductiveMiner::new())
+    }
+
+    /// Sets how rare an edge may be before the miner leaves it out.
+    ///
+    /// The miner keeps an edge of the graph if it was taken at least
+    /// ``ratio`` times as often as the most frequent edge with the same
+    /// source and object type. ``0`` keeps all edges, ``1`` only the most
+    /// frequent ones. No activity gets lost.
+    fn noise_threshold(&self, ratio: f64) -> Self {
+        Self(self.0.noise_threshold(ratio))
     }
 
     /// The process tree of ``ocel``.
@@ -39,8 +49,11 @@ impl InductiveMiner {
         ProcessTree::new(py.detach(|| miner.mine(&ocel)))
     }
 
-    fn __repr__(&self) -> &'static str {
-        "InductiveMiner()"
+    fn __repr__(&self) -> String {
+        match self.0.noise() {
+            0.0 => "InductiveMiner()".to_owned(),
+            ratio => format!("InductiveMiner().noise_threshold({ratio})"),
+        }
     }
 }
 

@@ -31,7 +31,8 @@ use crate::models::{DFG, Operator, ProcessTree};
 /// happen in any order, `↺(τ, ×(a, b, …))`.
 ///
 /// Every activity that some object takes part in is in exactly one leaf.
-/// The miner does not leave out rare behaviour yet.
+/// To leave out rare behaviour, set a
+/// [noise threshold](Self::noise_threshold).
 ///
 /// # Performance
 ///
@@ -68,21 +69,78 @@ use crate::models::{DFG, Operator, ProcessTree};
 /// assert_eq!(tree.notation(), "→(place, ×(pay, τ), ship)");
 /// # Ok::<(), oceldb::BuildError>(())
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct InductiveMiner {}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InductiveMiner {
+    noise: f64,
+}
 
 impl InductiveMiner {
-    /// Returns a miner with the default options.
+    /// Returns a miner with the default options: it keeps all behaviour.
     ///
-    /// Equivalent to [`Self::default`]. The miner has no options yet.
+    /// Equivalent to [`Self::default`].
     pub const fn new() -> Self {
-        Self {}
+        Self { noise: 0.0 }
+    }
+
+    /// Sets how rare an edge may be before the miner leaves it out.
+    ///
+    /// The miner keeps an edge of the graph if it was taken at least
+    /// `ratio` times as often as the most frequent edge with the same
+    /// source and object type, as [`DFG::without_rare_edges`] does. The
+    /// default 0 keeps all edges, 1 only the most frequent ones. Values
+    /// between 0.1 and 0.3 often leave out exceptions without losing the
+    /// main flow.
+    ///
+    /// No activity gets lost: the strongest path from the start to each
+    /// activity and on to the end stays for each object type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::discovery::InductiveMiner;
+    /// use oceldb::{OCEL, Timestamp};
+    ///
+    /// // Nine orders are paid before they are shipped, one the other way.
+    /// let mut builder = OCEL::builder();
+    /// for i in 0..10 {
+    ///     let order = format!("o{i}");
+    ///     let steps = match i {
+    ///         0 => ["place", "ship", "pay", "archive"],
+    ///         _ => ["place", "pay", "ship", "archive"],
+    ///     };
+    ///     builder = builder.object(&order, "order");
+    ///     for (j, activity) in steps.into_iter().enumerate() {
+    ///         let event = format!("e{i}{j}");
+    ///         let time = Timestamp::from_unix_micros(4 * i + j as i64);
+    ///         builder = builder.event(&event, activity, time).link(&event, &order, None);
+    ///     }
+    /// }
+    /// let ocel = builder.build()?;
+    ///
+    /// let all = InductiveMiner::new().mine(&ocel);
+    /// assert_eq!(all.notation(), "→(place, ∧(pay, ship), archive)");
+    /// let tree = InductiveMiner::new().noise_threshold(0.2).mine(&ocel);
+    /// assert_eq!(tree.notation(), "→(place, pay, ship, archive)");
+    /// # Ok::<(), oceldb::BuildError>(())
+    /// ```
+    pub fn noise_threshold(mut self, ratio: f64) -> Self {
+        self.noise = ratio;
+        self
+    }
+
+    /// Returns the noise threshold, 0 unless [set](Self::noise_threshold).
+    pub fn noise(&self) -> f64 {
+        self.noise
     }
 
     /// Returns the process tree of `ocel`.
     pub fn mine(&self, ocel: &OCEL) -> ProcessTree {
-        inductive(&DirectlyFollowsMiner::new().mine(ocel))
+        let dfg = DirectlyFollowsMiner::new().mine(ocel);
+        if self.noise > 0.0 {
+            inductive(&dfg.without_rare_edges(self.noise))
+        } else {
+            inductive(&dfg)
+        }
     }
 }
 
