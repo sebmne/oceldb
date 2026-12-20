@@ -91,17 +91,6 @@ impl Format {
     }
 }
 
-/// The OCEL 2.0 name of a data type.
-pub(crate) fn data_type_name(t: DataType) -> &'static str {
-    match t {
-        DataType::String => "string",
-        DataType::Integer => "integer",
-        DataType::Float => "float",
-        DataType::Boolean => "boolean",
-        DataType::Time => "time",
-    }
-}
-
 /// The data type of an OCEL 2.0 name.
 pub(crate) fn data_type_of(name: &str) -> Option<DataType> {
     [
@@ -112,7 +101,7 @@ pub(crate) fn data_type_of(name: &str) -> Option<DataType> {
         DataType::Time,
     ]
     .into_iter()
-    .find(|&t| data_type_name(t) == name)
+    .find(|&t| t.name() == name)
 }
 
 /// An SQL identifier, quoted.

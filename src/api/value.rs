@@ -41,6 +41,19 @@ pub enum Value<'a> {
     Time(Timestamp),
 }
 
+/// Writes the bare value, text without quotes and floats with a fraction.
+impl fmt::Display for Value<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Integer(v) => write!(f, "{v}"),
+            Self::Float(v) => write!(f, "{v:?}"),
+            Self::Boolean(v) => write!(f, "{v}"),
+            Self::String(v) => f.write_str(v),
+            Self::Time(v) => write!(f, "{v}"),
+        }
+    }
+}
+
 /// An instant measured in signed microseconds from the Unix epoch.
 ///
 /// Negative values precede 1970-01-01 00:00:00 UTC. Formatting uses UTC
@@ -125,6 +138,26 @@ pub enum DataType {
     String,
     /// Values are [`Value::Time`].
     Time,
+}
+
+impl DataType {
+    /// The name OCEL 2.0 uses, such as `integer`.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Integer => "integer",
+            Self::Float => "float",
+            Self::Boolean => "boolean",
+            Self::Time => "time",
+        }
+    }
+}
+
+/// Writes the name OCEL 2.0 uses, such as `integer`.
+impl fmt::Display for DataType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// The instant from which an object field assignment applies.

@@ -252,6 +252,10 @@ impl<'a> Object<'a> {
 ///
 /// Returned by [`OCEL::objects`] and [`OType::objects`]. Both `len()` and
 /// `nth(n)` take constant time. The latter counts from the current cursor.
+///
+/// The remaining objects print as a table like [`Events`](crate::Events),
+/// with the last value of every attribute.
+#[derive(Clone)]
 pub struct Objects<'a> {
     pub(crate) ocel: &'a OCEL,
     pub(crate) keys: Keys<'a, O>,

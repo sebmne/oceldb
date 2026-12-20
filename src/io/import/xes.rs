@@ -25,7 +25,6 @@ use super::elements::{Element, Elements, Result};
 use super::report::{ImportError, Issue};
 use super::rules::{Kind, Raw, Rules};
 use crate::DataType;
-use crate::io::data_type_name;
 use crate::store::Mapped;
 
 const NAME: &str = "concept:name";
@@ -315,7 +314,7 @@ impl<'r> Scan<'r> {
         for ((_, otype), occurs) in ORGANIZATION.iter().zip(self.organization) {
             if occurs {
                 rules.declare_type(Kind::Object, otype)?;
-                let text = data_type_name(DataType::String);
+                let text = DataType::String.name();
                 rules.declare_attribute(Kind::Object, otype, NAME, text)?;
             }
         }
@@ -344,7 +343,7 @@ fn declare_attributes(
     attributes: &Ordered<Declared>,
 ) -> Result {
     for (name, declared) in &attributes.all {
-        let data_type = data_type_name(declared.data_type);
+        let data_type = declared.data_type.name();
         rules.declare_attribute(kind, owner, name, data_type)?;
         if declared.mixed {
             rules.issue(Issue::MixedType, || {

@@ -94,6 +94,11 @@ impl<'a> Activity<'a> {
 /// An iterator over activity declarations in order of first mention.
 ///
 /// [`OCEL::activities`] includes declarations with no events.
+///
+/// The remaining declarations print as a table like [`Events`](crate::Events),
+/// with the number of events and the attributes as `(name, type)`. It shows up
+/// to 50 rows.
+#[derive(Clone)]
 pub struct Activities<'a> {
     pub(crate) ocel: &'a OCEL,
     pub(crate) keys: Keys<'a, A>,

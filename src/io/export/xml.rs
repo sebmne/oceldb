@@ -11,7 +11,6 @@
 
 use std::io::{self, Write};
 
-use crate::io::data_type_name;
 use crate::{Direction, EffectiveTime, Fields, OCEL, Timestamp, Value};
 
 /// Streams the log in store order, including empty declarations and repeated edges.
@@ -138,7 +137,7 @@ impl<W: Write> Writer<W> {
         for f in fields {
             self.raw("<attribute name=\"")?;
             self.escaped(f.name(), true)?;
-            write!(self.out, "\" type=\"{}\"/>", data_type_name(f.data_type()))?;
+            write!(self.out, "\" type=\"{}\"/>", f.data_type().name())?;
         }
         writeln!(self.out, "</attributes></{element}>")
     }

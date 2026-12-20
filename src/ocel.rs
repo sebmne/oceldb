@@ -19,6 +19,9 @@ use crate::{Activities, Activity, Event, Events, OCELBuilder, OType, OTypes, Obj
 /// does not copy any record data. A temporary store lives until the last
 /// clone of the log is dropped.
 ///
+/// Printing a log gives an overview: the number of events and objects, then
+/// its [`Activities`] and [`OTypes`] as tables.
+///
 /// # Examples
 ///
 /// ```

@@ -8,7 +8,6 @@
 
 use std::io::{self, Write};
 
-use crate::io::data_type_name;
 use crate::{Direction, EffectiveTime, Fields, OCEL, Timestamp, Value};
 
 /// Streams the log in store order, including empty declarations and repeated edges.
@@ -148,7 +147,7 @@ impl<W: Write> Writer<W> {
             self.raw("{\"name\":")?;
             self.string(f.name())?;
             self.raw(",\"type\":")?;
-            self.string(data_type_name(f.data_type()))?;
+            self.string(f.data_type().name())?;
             self.raw("}")?;
         }
         self.raw("]}")

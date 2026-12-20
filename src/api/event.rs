@@ -177,6 +177,30 @@ impl<'a> Event<'a> {
 ///
 /// Returned by [`OCEL::events`] and [`Activity::events`]. Both `len()` and
 /// `nth(n)` take constant time. The latter counts from the current cursor.
+///
+/// # Display
+///
+/// The remaining events print as a table with their objects as
+/// `(id, type): qualifier` and their attributes as `(name, type): value`.
+/// Only the first and last five rows are read and shown. A `…` marks what
+/// does not fit into 140 characters. Set another width in the format string.
+///
+/// ```
+/// use oceldb::{OCEL, Timestamp};
+///
+/// let ocel = OCEL::builder()
+///     .object("o1", "order")
+///     .event("e1", "pay", Timestamp::from_unix_micros(0))
+///     .link("e1", "o1", Some("target"))
+///     .build()?;
+///
+/// let wide = ocel.events().to_string();
+/// assert!(wide.contains("(o1, order): target"));
+/// let narrow = format!("{:60}", ocel.events());
+/// assert!(narrow.lines().all(|line| line.chars().count() <= 60));
+/// # Ok::<(), oceldb::BuildError>(())
+/// ```
+#[derive(Clone)]
 pub struct Events<'a> {
     pub(crate) ocel: &'a OCEL,
     pub(crate) keys: Keys<'a, E>,
