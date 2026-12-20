@@ -20,20 +20,27 @@ use crate::ocel::Ocel;
 ///
 /// Reads every link twice. The memory needed depends on the size of the
 /// graph, not on the size of the log.
-#[pyfunction]
-pub(crate) fn directly_follows(py: Python<'_>, ocel: &Ocel) -> Dfg {
-    let ocel = ocel.0.clone();
-    Dfg(Arc::new(py.detach(|| discovery::directly_follows(&ocel))))
-}
+#[pyclass(frozen, eq, module = "oceldb")]
+#[derive(PartialEq)]
+pub(crate) struct DirectlyFollowsMiner(discovery::DirectlyFollowsMiner);
 
-/// Discovers how each activity of a log involves each object type.
-///
-/// The same as ``directly_follows(ocel).involvements()``, without counting
-/// the steps. Use it to annotate a tree that was not mined from a graph.
-#[pyfunction]
-pub(crate) fn involvement(py: Python<'_>, ocel: &Ocel) -> Involvements {
-    let ocel = ocel.0.clone();
-    Involvements(Arc::new(py.detach(|| discovery::involvement(&ocel))))
+#[pymethods]
+impl DirectlyFollowsMiner {
+    /// A miner with the default options. It has no options yet.
+    #[new]
+    fn new() -> Self {
+        Self(discovery::DirectlyFollowsMiner::new())
+    }
+
+    /// The directly-follows graph of ``ocel``.
+    fn mine(&self, py: Python<'_>, ocel: &Ocel) -> Dfg {
+        let (miner, ocel) = (self.0, ocel.0.clone());
+        Dfg(Arc::new(py.detach(|| miner.mine(&ocel))))
+    }
+
+    fn __repr__(&self) -> &'static str {
+        "DirectlyFollowsMiner()"
+    }
 }
 
 /// How each activity involves each object type.
@@ -41,12 +48,22 @@ pub(crate) fn involvement(py: Python<'_>, ocel: &Ocel) -> Involvements {
 /// Iterating gives the object type, the activity and the ``Involvement``,
 /// sorted by object type and activity in the order of the log. An activity
 /// and a type that no event links have no entry.
+///
+/// ``Involvements(ocel)`` discovers them from a log. That is the same as
+/// ``DirectlyFollowsMiner().mine(ocel).involvements()``, without counting
+/// the steps. Use it to annotate a tree that was not mined from a graph.
 #[pyclass(frozen, eq, module = "oceldb")]
 #[derive(PartialEq)]
 pub(crate) struct Involvements(pub(crate) Arc<models::Involvements>);
 
 #[pymethods]
 impl Involvements {
+    #[new]
+    fn new(py: Python<'_>, ocel: &Ocel) -> Self {
+        let ocel = ocel.0.clone();
+        Self(Arc::new(py.detach(|| models::Involvements::new(&ocel))))
+    }
+
     /// How ``activity`` involves ``otype``, or ``None`` if no event of the
     /// activity has an object of the type.
     fn get(&self, otype: &str, activity: &str) -> Option<Involvement> {

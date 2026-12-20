@@ -1,4 +1,4 @@
-//! [`directly_follows`], which discovers a [`DFG`] from a log.
+//! [`DirectlyFollowsMiner`], which discovers a [`DFG`] from a log.
 //!
 //! An object *takes part* in an event if at least one link connects them.
 //! The events an object takes part in are ordered, so each participation
@@ -37,7 +37,7 @@ use crate::store::{A, Key, O, Snapshot, T};
 /// # Examples
 ///
 /// ```
-/// use oceldb::discovery::directly_follows;
+/// use oceldb::discovery::DirectlyFollowsMiner;
 /// use oceldb::{OCEL, Timestamp};
 ///
 /// let ocel = OCEL::builder()
@@ -53,7 +53,7 @@ use crate::store::{A, Key, O, Snapshot, T};
 ///     .link("e3", "i1", None)
 ///     .build()?;
 ///
-/// let dfg = directly_follows(&ocel);
+/// let dfg = DirectlyFollowsMiner::new().mine(&ocel);
 /// let edges: Vec<_> = dfg
 ///     .edges()
 ///     .map(|e| format!("{}: {} → {}", e.otype(), e.source(), e.target()))
@@ -61,7 +61,25 @@ use crate::store::{A, Key, O, Snapshot, T};
 /// assert_eq!(edges, ["order: place → ship", "item: place → pick", "item: pick → ship"]);
 /// # Ok::<(), oceldb::BuildError>(())
 /// ```
-pub fn directly_follows(ocel: &OCEL) -> DFG {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DirectlyFollowsMiner {}
+
+impl DirectlyFollowsMiner {
+    /// Returns a miner with the default options.
+    ///
+    /// Equivalent to [`Self::default`]. The miner has no options yet.
+    pub const fn new() -> Self {
+        Self {}
+    }
+
+    /// Returns the directly-follows graph of `ocel`.
+    pub fn mine(&self, ocel: &OCEL) -> DFG {
+        directly_follows(ocel)
+    }
+}
+
+fn directly_follows(ocel: &OCEL) -> DFG {
     let store = &ocel.store;
     let mut rows = Rows::default();
     for object in store.objects() {
@@ -94,38 +112,8 @@ pub fn directly_follows(ocel: &OCEL) -> DFG {
     DFG::new(involvements, edges.collect(), ends)
 }
 
-/// Discovers how each activity of a log involves each object type.
-///
-/// The same as the [involvements](crate::models::DFG::involvements) of
-/// [`directly_follows`], without counting the steps. Use it to
-/// [annotate](crate::models::ProcessTree::annotate) a tree that was not
-/// mined from a graph.
-///
-/// # Performance
-///
-/// Reads every link once. The memory needed depends on the links of the
-/// activity that has the most of them.
-///
-/// # Examples
-///
-/// ```
-/// use oceldb::discovery::involvement;
-/// use oceldb::{OCEL, Timestamp};
-///
-/// let ocel = OCEL::builder()
-///     .object("o1", "order")
-///     .event("e1", "place", Timestamp::from_unix_micros(0))
-///     .event("e2", "remind", Timestamp::from_unix_micros(1))
-///     .link("e1", "o1", None)
-///     .build()?;
-///
-/// let involvements = involvement(&ocel);
-/// assert_eq!(involvements.get("order", "place").unwrap().participations(), 1);
-/// // No reminder has an order.
-/// assert_eq!(involvements.get("order", "remind"), None);
-/// # Ok::<(), oceldb::BuildError>(())
-/// ```
-pub fn involvement(ocel: &OCEL) -> Involvements {
+/// The involvements of `ocel`, for [`Involvements::new`].
+pub(crate) fn involvement(ocel: &OCEL) -> Involvements {
     let store = &ocel.store;
     let mut rows = Rows::default();
     for activity in store.activities() {
@@ -153,7 +141,7 @@ fn involvements(
         .activities()
         .map(|a| store.activity_name(a).into())
         .collect();
-    Involvements::new(otypes, activities, rows.collect())
+    Involvements::from_rows(otypes, activities, rows.collect())
 }
 
 /// The object type, the source and the target of an edge.

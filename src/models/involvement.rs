@@ -12,7 +12,7 @@
 /// # Examples
 ///
 /// ```
-/// use oceldb::discovery::involvement;
+/// use oceldb::models::Involvements;
 /// use oceldb::{OCEL, Timestamp};
 ///
 /// // One forklift weighs two containers, one after the other.
@@ -28,7 +28,7 @@
 ///     .link("e2", "c2", None)
 ///     .build()?;
 ///
-/// let forklift = involvement(&ocel).get("forklift", "weigh").unwrap();
+/// let forklift = Involvements::new(&ocel).get("forklift", "weigh").unwrap();
 /// assert_eq!(forklift.participations(), 2);
 /// assert!(!forklift.is_convergent() && !forklift.is_deficient());
 /// // Both events have the same forklift but other containers.
@@ -116,8 +116,7 @@ impl Involvement {
 
 /// How each activity involves each object type.
 ///
-/// Comes from [`discovery::involvement`](crate::discovery::involvement), and
-/// is part of a [`DFG`](super::DFG). Like the other models, it names object
+/// Comes from [`Involvements::new`], and is part of a [`DFG`](super::DFG). Like the other models, it names object
 /// types and activities but does not hold the log. An activity and a type
 /// that no event links have no entry.
 ///
@@ -127,7 +126,7 @@ impl Involvement {
 /// # Examples
 ///
 /// ```
-/// use oceldb::discovery::involvement;
+/// use oceldb::models::Involvements;
 /// use oceldb::{OCEL, Timestamp};
 ///
 /// let ocel = OCEL::builder()
@@ -142,7 +141,7 @@ impl Involvement {
 ///     .link("e2", "o1", None)
 ///     .build()?;
 ///
-/// let involvements = involvement(&ocel);
+/// let involvements = Involvements::new(&ocel);
 /// assert_eq!(involvements.iter().len(), 3);
 /// assert!(involvements.get("item", "place").unwrap().is_convergent());
 /// assert_eq!(involvements.get("item", "pay"), None);
@@ -170,8 +169,44 @@ pub(crate) struct Row {
 }
 
 impl Involvements {
+    /// Discovers how each activity of `ocel` involves each object type.
+    ///
+    /// The same as the [involvements](super::DFG::involvements) of a
+    /// [`DirectlyFollowsMiner`](crate::discovery::DirectlyFollowsMiner)
+    /// graph, without counting the steps. Use it to
+    /// [annotate](super::ProcessTree::annotate) a tree that was not mined
+    /// from a graph.
+    ///
+    /// # Performance
+    ///
+    /// Reads every link once. The memory needed depends on the links of the
+    /// activity that has the most of them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::models::Involvements;
+    /// use oceldb::{OCEL, Timestamp};
+    ///
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .event("e1", "place", Timestamp::from_unix_micros(0))
+    ///     .event("e2", "remind", Timestamp::from_unix_micros(1))
+    ///     .link("e1", "o1", None)
+    ///     .build()?;
+    ///
+    /// let involvements = Involvements::new(&ocel);
+    /// assert_eq!(involvements.get("order", "place").unwrap().participations(), 1);
+    /// // No reminder has an order.
+    /// assert_eq!(involvements.get("order", "remind"), None);
+    /// # Ok::<(), oceldb::BuildError>(())
+    /// ```
+    pub fn new(ocel: &crate::OCEL) -> Self {
+        crate::discovery::involvement(ocel)
+    }
+
     /// The rows in any order, whose positions are in the names.
-    pub(crate) fn new(
+    pub(crate) fn from_rows(
         otypes: Vec<Box<str>>,
         activities: Vec<Box<str>>,
         mut rows: Vec<Row>,

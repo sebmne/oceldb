@@ -6,7 +6,15 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from oceldb import OCEL, Direction, ProcessTree, RejectedError, directly_follows, inductive, involvement
+from oceldb import (
+    OCEL,
+    Direction,
+    DirectlyFollowsMiner,
+    InductiveMiner,
+    Involvements,
+    ProcessTree,
+    RejectedError,
+)
 
 UTC = timezone.utc
 
@@ -228,7 +236,7 @@ def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
     path = tmp_path / "log.json"
     path.write_text(json.dumps(log))
     ocel = OCEL.read(path)
-    dfg = directly_follows(ocel)
+    dfg = DirectlyFollowsMiner().mine(ocel)
     (edge,) = dfg.edges()
     assert edge.otype() == "fork"
     assert edge.source() == edge.target() == "weigh"
@@ -246,20 +254,20 @@ def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
     assert dfg.without_divergence().edges() == []
     assert len(dfg.without_rare_edges(0.5).edges()) == 1
     assert str(dfg).startswith("edges: 1\n")
-    assert dfg == directly_follows(OCEL.read(path))
+    assert dfg == DirectlyFollowsMiner().mine(OCEL.read(path))
 
-    tree = ProcessTree.looping(ProcessTree.activity("weigh"), ProcessTree.tau()).annotate(involvement(ocel))
+    tree = ProcessTree.looping(ProcessTree.activity("weigh"), ProcessTree.tau()).annotate(Involvements(ocel))
     body, redo = tree.children()
     assert (tree.kind(), body.leaf().activity(), redo.kind()) == ("loop", "weigh", "tau")
     assert [(t, of.is_divergent()) for t, of in body.leaf().types()] == [("box", False), ("fork", True)]
     assert repr(tree).startswith("↺(weigh, τ)\ntypes: 2\n")
-    assert dfg.involvements() == involvement(ocel)
-    assert [(t, a) for t, a, _ in involvement(ocel)] == [("fork", "weigh"), ("box", "weigh")]
-    assert involvement(ocel).get("box", "weigh") == box.involvement()
-    assert involvement(ocel).get("box", "nothing") is None
+    assert dfg.involvements() == Involvements(ocel)
+    assert [(t, a) for t, a, _ in Involvements(ocel)] == [("fork", "weigh"), ("box", "weigh")]
+    assert Involvements(ocel).get("box", "weigh") == box.involvement()
+    assert Involvements(ocel).get("box", "nothing") is None
     assert dfg.to_dot().startswith("digraph DFG {")
     assert "<svg" in dfg._repr_html_() or "<pre" in dfg._repr_html_()
-    mined = inductive(dfg)
+    mined = InductiveMiner().mine(dfg)
     assert "<b>weigh</b>" in mined.to_dot()
     assert (mined.kind(), mined.leaf().activity()) == ("activity", "weigh")
     assert mined.leaf().types() == body.leaf().types()

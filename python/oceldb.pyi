@@ -10,11 +10,13 @@ __all__ = [
     "Activity",
     "DFG",
     "Direction",
+    "DirectlyFollowsMiner",
     "Edge",
     "Event",
     "Events",
     "Field",
     "Importer",
+    "InductiveMiner",
     "Involvement",
     "Involvements",
     "Leaf",
@@ -30,9 +32,6 @@ __all__ = [
     "Relation",
     "Report",
     "Warning",
-    "directly_follows",
-    "inductive",
-    "involvement",
 ]
 
 _Value: TypeAlias = int | float | bool | str | datetime
@@ -173,9 +172,15 @@ class DFG:
     def without_rare_edges(self, ratio: float) -> DFG: ...
     def to_dot(self) -> str: ...
 
-def directly_follows(ocel: OCEL) -> DFG: ...
-def involvement(ocel: OCEL) -> Involvements: ...
-def inductive(dfg: DFG) -> ProcessTree: ...
+@final
+class DirectlyFollowsMiner:
+    def __new__(cls) -> DirectlyFollowsMiner: ...
+    def mine(self, ocel: OCEL) -> DFG: ...
+
+@final
+class InductiveMiner:
+    def __new__(cls) -> InductiveMiner: ...
+    def mine(self, dfg: DFG) -> ProcessTree: ...
 
 @final
 class Edge:
@@ -197,6 +202,7 @@ class Pair:
 
 @final
 class Involvements:
+    def __new__(cls, ocel: OCEL) -> Involvements: ...
     def get(self, otype: str, activity: str) -> Involvement | None: ...
     def of(self, activity: str) -> list[tuple[str, Involvement]]: ...
     def __iter__(self) -> Iterator[tuple[str, str, Involvement]]: ...

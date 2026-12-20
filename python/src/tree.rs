@@ -21,10 +21,27 @@ use crate::discovery::{Dfg, Involvement, Involvements};
 ///
 /// To leave out rare behaviour, filter the graph first, for example with
 /// ``DFG.without_rare_edges``.
-#[pyfunction]
-pub(crate) fn inductive(py: Python<'_>, dfg: &Dfg) -> ProcessTree {
-    let dfg = dfg.graph();
-    ProcessTree::new(py.detach(|| discovery::inductive(&dfg)))
+#[pyclass(frozen, eq, module = "oceldb")]
+#[derive(PartialEq)]
+pub(crate) struct InductiveMiner(discovery::InductiveMiner);
+
+#[pymethods]
+impl InductiveMiner {
+    /// A miner with the default options. It has no options yet.
+    #[new]
+    fn new() -> Self {
+        Self(discovery::InductiveMiner::new())
+    }
+
+    /// The process tree of ``dfg``.
+    fn mine(&self, py: Python<'_>, dfg: &Dfg) -> ProcessTree {
+        let (miner, dfg) = (self.0, dfg.graph());
+        ProcessTree::new(py.detach(|| miner.mine(&dfg)))
+    }
+
+    fn __repr__(&self) -> &'static str {
+        "InductiveMiner()"
+    }
 }
 
 /// A process tree: activities combined by operators.

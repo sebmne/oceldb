@@ -1,7 +1,7 @@
 //! Process trees: their normal form, how to read them, and annotations.
 
-use oceldb::discovery::{directly_follows, involvement};
-use oceldb::models::{Kind, Operator, ProcessTree as T};
+use oceldb::discovery::DirectlyFollowsMiner;
+use oceldb::models::{Involvements, Kind, Operator, ProcessTree as T};
 use oceldb::{OCEL, Timestamp};
 
 fn a(name: &str) -> T {
@@ -100,7 +100,7 @@ fn log() -> OCEL {
 
 #[test]
 fn annotating_gives_the_leaves_their_types() {
-    let involvements = involvement(&log());
+    let involvements = Involvements::new(&log());
     let tree = T::sequence([a("place"), a("pick"), a("other")]).annotate(&involvements);
     let types: Vec<_> = tree
         .leaves()
@@ -132,7 +132,7 @@ fn annotating_gives_the_leaves_their_types() {
 fn annotations_keep_the_normal_form() {
     // Before annotating, the leaves `pick` differ only by their types, which
     // decide the order. Afterwards they are equal, and `y` and `x` decide.
-    let involvements = involvement(&log());
+    let involvements = Involvements::new(&log());
     let annotated = T::sequence([a("pick"), a("x")]).annotate(&involvements);
     let left = T::choice([T::sequence([a("pick"), a("y")]), annotated]);
     let tree = left.annotate(&involvements);
@@ -146,8 +146,11 @@ fn annotations_keep_the_normal_form() {
 
 #[test]
 fn involvements_are_part_of_the_graph() {
-    let involvements = involvement(&log());
-    assert_eq!(directly_follows(&log()).involvements(), &involvements);
+    let involvements = Involvements::new(&log());
+    assert_eq!(
+        DirectlyFollowsMiner::new().mine(&log()).involvements(),
+        &involvements
+    );
     let place: Vec<_> = involvements.of("place").map(|(otype, _)| otype).collect();
     assert_eq!(place, ["order", "item"]);
     let item = involvements.get("item", "place").unwrap();

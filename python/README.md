@@ -41,9 +41,9 @@ The object-centric directly-follows graph shows which activities follow each
 other for the objects of each type:
 
 ```python
-from oceldb import directly_follows
+from oceldb import DirectlyFollowsMiner
 
-dfg = directly_follows(ocel)
+dfg = DirectlyFollowsMiner().mine(ocel)
 print(dfg)                            # its edges, and how activities involve types
 for edge in dfg.without_divergence().edges():
     print(edge.otype(), edge.source(), edge.target(), edge.count())
@@ -53,9 +53,9 @@ The Inductive Miner turns the graph into a process tree. Leave out rare
 behaviour by filtering the graph first:
 
 ```python
-from oceldb import inductive
+from oceldb import InductiveMiner
 
-tree = inductive(dfg.without_rare_edges(0.2))
+tree = InductiveMiner().mine(dfg.without_rare_edges(0.2))
 print(tree.notation())                # such as →(place, ×(pay, τ), ship)
 ```
 
@@ -74,7 +74,7 @@ tools.
 | `Duration` | `timedelta` |
 | `ProcessTree::sequence([a, b])` and the like | A `list`, which raises `ValueError` for fewer than two children |
 | `tree.kind()` with `Kind::Loop { body, redo }` and the like | `tree.kind()` as a `str`, such as `"loop"`, with `tree.children()` and `tree.leaf()` |
-| `discovery::directly_follows`, `discovery::involvement`, `discovery::inductive` and the models | `directly_follows`, `involvement`, `inductive`, `DFG`, `Involvements`, `ProcessTree`, directly in `oceldb` |
+| `discovery::DirectlyFollowsMiner`, `discovery::InductiveMiner` and the models | `DirectlyFollowsMiner`, `InductiveMiner`, `DFG`, `Involvements`, `ProcessTree`, directly in `oceldb` |
 | `DataType`, `Issue` | Their names as `str`, such as `"float"` |
 | `Values` | A `dict` from field name to value |
 | `Links`, `Relations`, `Fields`, `History` | A `list` |

@@ -20,9 +20,7 @@ use pyo3::prelude::*;
 #[pymodule]
 mod oceldb {
     #[pymodule_export]
-    use crate::discovery::{
-        Dfg, Edge, Involvement, Involvements, Pair, directly_follows, involvement,
-    };
+    use crate::discovery::{Dfg, DirectlyFollowsMiner, Edge, Involvement, Involvements, Pair};
     #[pymodule_export]
     use crate::io::{Importer, RejectedError, Report, Warning};
     #[pymodule_export]
@@ -32,7 +30,7 @@ mod oceldb {
     #[pymodule_export]
     use crate::sequences::{Activities, Events, OTypes, Objects};
     #[pymodule_export]
-    use crate::tree::{Leaf, ProcessTree, inductive};
+    use crate::tree::{InductiveMiner, Leaf, ProcessTree};
     #[pymodule_export]
     use crate::types::{Activity, Field, OType};
 }

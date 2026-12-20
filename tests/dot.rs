@@ -1,6 +1,6 @@
 //! Graphviz output of models.
 
-use oceldb::discovery::{directly_follows, inductive};
+use oceldb::discovery::{DirectlyFollowsMiner, InductiveMiner};
 use oceldb::models::ProcessTree as T;
 use oceldb::{OCEL, Timestamp};
 
@@ -29,7 +29,7 @@ fn log() -> OCEL {
 
 #[test]
 fn a_graph_has_a_start_and_end_for_each_type() {
-    let dot = directly_follows(&log()).to_dot();
+    let dot = DirectlyFollowsMiner::new().mine(&log()).to_dot();
     assert!(dot.starts_with("digraph DFG {\n") && dot.ends_with("}\n"));
     // Activities, then the start and end of each type, numbered.
     for node in [
@@ -79,7 +79,9 @@ fn a_tree_keeps_the_order_of_its_children() {
 
 #[test]
 fn annotated_leaves_show_their_types() {
-    let dot = inductive(&directly_follows(&log())).to_dot();
+    let dot = InductiveMiner::new()
+        .mine(&DirectlyFollowsMiner::new().mine(&log()))
+        .to_dot();
     assert!(dot.contains("item &quot;big&quot;</font>"), "{dot}");
     assert!(dot.contains("deficient"), "{dot}");
 }

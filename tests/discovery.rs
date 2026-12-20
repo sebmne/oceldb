@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use oceldb::discovery::directly_follows;
+use oceldb::discovery::DirectlyFollowsMiner;
 use oceldb::models::DFG;
 use oceldb::{OCEL, Timestamp};
 
@@ -62,7 +62,7 @@ fn every_object_type_has_its_own_edges() {
         ("pick", &["i2"]),
         ("ship", &["o1", "i1", "i2"]),
     ]);
-    let dfg = directly_follows(&ocel);
+    let dfg = DirectlyFollowsMiner::new().mine(&ocel);
     let expected = [
         ("i", "place", "pick", 2),
         ("i", "pick", "ship", 2),
@@ -89,7 +89,7 @@ fn every_object_type_has_its_own_edges() {
 #[test]
 fn several_links_to_one_event_are_one_participation() {
     let ocel = log(&[("a", &["o1", "o1"]), ("b", &["o1", "o1", "o1"])]);
-    let dfg = directly_follows(&ocel);
+    let dfg = DirectlyFollowsMiner::new().mine(&ocel);
     assert_eq!(edges(&dfg), [("o", "a", "b", 1)]);
     let expected = [("o", "a", [1, 0, 0, 0]), ("o", "b", [1, 0, 0, 0])];
     assert_eq!(pairs(&dfg), expected);
@@ -105,7 +105,7 @@ fn events_at_the_same_time_keep_the_order_of_the_log() {
         .link("e2", "o1", None)
         .build()
         .unwrap();
-    let dfg = directly_follows(&ocel);
+    let dfg = DirectlyFollowsMiner::new().mine(&ocel);
     assert_eq!(edges(&dfg), [("order", "b", "a", 1)]);
     assert_eq!(dfg.edges().next().unwrap().max_duration(), Duration::ZERO);
     assert!(dfg.to_string().contains("┆ 0s "), "{dfg}");
@@ -121,7 +121,7 @@ fn divergence_counts_the_exceptions() {
         ("weigh", &["f1"]),
         ("load", &["f1", "c1"]),
     ]);
-    let dfg = directly_follows(&ocel);
+    let dfg = DirectlyFollowsMiner::new().mine(&ocel);
     let expected = [
         ("c", "weigh", [3, 0, 1, 0]),
         ("c", "load", [1, 0, 0, 0]),
@@ -146,13 +146,13 @@ fn divergence_counts_the_exceptions() {
 fn other_sets_of_the_type_do_not_diverge() {
     let ocel = log(&[("a", &["d1", "p1"]), ("a", &["d1", "d2", "p2"])]);
     let expected = [("d", "a", [2, 1, 0, 0]), ("p", "a", [2, 0, 0, 0])];
-    assert_eq!(pairs(&directly_follows(&ocel)), expected);
+    assert_eq!(pairs(&DirectlyFollowsMiner::new().mine(&ocel)), expected);
 }
 
 #[test]
 fn logs_without_steps_have_no_edges() {
     let empty = OCEL::builder().build().unwrap();
-    let dfg = directly_follows(&empty);
+    let dfg = DirectlyFollowsMiner::new().mine(&empty);
     assert_eq!((dfg.edges().len(), dfg.pairs().len()), (0, 0));
 
     let ocel = OCEL::builder()
@@ -160,7 +160,7 @@ fn logs_without_steps_have_no_edges() {
         .event("e1", "idle", t(0))
         .build()
         .unwrap();
-    let dfg = directly_follows(&ocel);
+    let dfg = DirectlyFollowsMiner::new().mine(&ocel);
     assert_eq!((dfg.edges().len(), dfg.pairs().len()), (0, 0));
 }
 
@@ -173,7 +173,7 @@ fn the_longest_possible_steps_do_not_overflow() {
         builder = builder.object(object, "order");
         builder = builder.link("e1", object, None).link("e2", object, None);
     }
-    let dfg = directly_follows(&builder.build().unwrap());
+    let dfg = DirectlyFollowsMiner::new().mine(&builder.build().unwrap());
     let edge = dfg.edges().next().unwrap();
     assert_eq!(edge.count(), 3);
     assert_eq!(edge.mean_duration(), Duration::from_micros(u64::MAX));
@@ -192,7 +192,7 @@ fn rare_edges_are_relative_to_their_source_and_type() {
     events.extend([("a", &["p1"] as &[_]), ("c", &["p1"]), ("b", &["p1"])]);
     events.extend([("a", &["o0"] as &[_]), ("c", &["o0"])]);
     events.extend([("a", &["o1"] as &[_]), ("c", &["o1"]), ("b", &["o1"])]);
-    let dfg = directly_follows(&log(&events));
+    let dfg = DirectlyFollowsMiner::new().mine(&log(&events));
     let all = [
         ("o", "a", "b", 10),
         ("o", "a", "c", 2),
@@ -221,7 +221,7 @@ fn a_rare_shortcut_is_dropped() {
         events.extend([("a", order), ("b", order), ("c", order)]);
     }
     events.extend([("a", &["o9"] as &[_]), ("c", &["o9"])]);
-    let dfg = directly_follows(&log(&events));
+    let dfg = DirectlyFollowsMiner::new().mine(&log(&events));
     assert_eq!(edges(&dfg).len(), 3);
     let expected = [("o", "a", "b", 5), ("o", "b", "c", 5)];
     assert_eq!(edges(&dfg.without_rare_edges(0.5)), expected);
@@ -267,7 +267,7 @@ edges: 1
 └──────┴────────┴────────┴───────┴───────────────┘
 pairs: 3
 ";
-    let shown = directly_follows(&ocel).to_string();
+    let shown = DirectlyFollowsMiner::new().mine(&ocel).to_string();
     assert!(shown.starts_with(expected), "\n{shown}");
 }
 
@@ -292,7 +292,7 @@ fn random_logs_agree_with_the_definitions() {
             .collect();
         let borrowed: Vec<_> = events.iter().map(|(a, o)| (*a, o.as_slice())).collect();
         let ocel = log(&borrowed);
-        let dfg = directly_follows(&ocel);
+        let dfg = DirectlyFollowsMiner::new().mine(&ocel);
 
         let sets: Vec<(&str, BTreeSet<&str>)> = events
             .iter()

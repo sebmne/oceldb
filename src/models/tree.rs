@@ -23,7 +23,7 @@ use super::{Involvement, Involvements};
 ///
 /// A tree is a recursive value. One that is tens of thousands of levels
 /// deep can exhaust the stack when it is compared, annotated, written or
-/// dropped. A tree from [`discovery::inductive`](crate::discovery::inductive)
+/// dropped. A tree from [`InductiveMiner`](crate::discovery::InductiveMiner)
 /// is at most about twice as deep as there are activities.
 ///
 /// Printing a tree shows it as `→(place, ×(pay, τ))`, and the object types
@@ -124,7 +124,7 @@ pub enum Kind<'a> {
 /// # Examples
 ///
 /// ```
-/// use oceldb::discovery::{directly_follows, inductive};
+/// use oceldb::discovery::{DirectlyFollowsMiner, InductiveMiner};
 /// use oceldb::{OCEL, Timestamp};
 ///
 /// let ocel = OCEL::builder()
@@ -137,7 +137,7 @@ pub enum Kind<'a> {
 ///     .link("e1", "i2", None)
 ///     .build()?;
 ///
-/// let tree = inductive(&directly_follows(&ocel));
+/// let tree = InductiveMiner::new().mine(&DirectlyFollowsMiner::new().mine(&ocel));
 /// let leaf = tree.leaves().next().unwrap();
 /// assert_eq!(leaf.activity(), "place");
 /// let types: Vec<_> = leaf.types().map(|(otype, of)| (otype, of.is_convergent())).collect();
@@ -412,13 +412,13 @@ impl ProcessTree {
     /// A leaf whose activity involves no type gets none. Types the tree had
     /// before are replaced. As annotated leaves sort differently, the order
     /// of the children of `×` and `∧` may change.
-    /// [`discovery::inductive`](crate::discovery::inductive) returns an
+    /// [`InductiveMiner`](crate::discovery::InductiveMiner) returns an
     /// annotated tree.
     ///
     /// # Examples
     ///
     /// ```
-    /// use oceldb::discovery::involvement;
+    /// use oceldb::models::Involvements;
     /// use oceldb::models::ProcessTree as T;
     /// use oceldb::{OCEL, Timestamp};
     ///
@@ -429,7 +429,7 @@ impl ProcessTree {
     ///     .build()?;
     ///
     /// let tree = T::choice([T::activity("pay"), T::activity("refund")]);
-    /// let annotated = tree.annotate(&involvement(&ocel));
+    /// let annotated = tree.annotate(&Involvements::new(&ocel));
     /// let types: Vec<usize> = annotated.leaves().map(|leaf| leaf.types().len()).collect();
     /// assert_eq!(types, [1, 0]);
     /// # Ok::<(), oceldb::BuildError>(())

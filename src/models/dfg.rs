@@ -17,14 +17,14 @@ use crate::discovery::graph::strongest;
 /// [`Pair`] tells how an activity involves an object type, and where the
 /// objects of that type start and end.
 ///
-/// A graph comes from [`discovery::directly_follows`](crate::discovery::directly_follows)
+/// A graph comes from [`DirectlyFollowsMiner`](crate::discovery::DirectlyFollowsMiner)
 /// and from the filters below, so it always matches a log. Printing it shows
 /// its edges and its pairs as tables.
 ///
 /// # Examples
 ///
 /// ```
-/// use oceldb::discovery::directly_follows;
+/// use oceldb::discovery::DirectlyFollowsMiner;
 /// use oceldb::{OCEL, Timestamp};
 ///
 /// let ocel = OCEL::builder()
@@ -35,7 +35,7 @@ use crate::discovery::graph::strongest;
 ///     .link("e2", "o1", None)
 ///     .build()?;
 ///
-/// let dfg = directly_follows(&ocel);
+/// let dfg = DirectlyFollowsMiner::new().mine(&ocel);
 /// let edge = dfg.edges().next().unwrap();
 /// assert_eq!((edge.otype(), edge.source(), edge.target()), ("order", "place", "pay"));
 /// assert_eq!(edge.count(), 1);
@@ -142,7 +142,7 @@ impl DFG {
     /// # Examples
     ///
     /// ```
-    /// use oceldb::discovery::directly_follows;
+    /// use oceldb::discovery::DirectlyFollowsMiner;
     /// use oceldb::{OCEL, Timestamp};
     ///
     /// // A forklift weighs two containers. Each container is then stocked.
@@ -157,7 +157,7 @@ impl DFG {
     ///         .link(&weigh, c, None)
     ///         .link(&stock, c, None);
     /// }
-    /// let dfg = directly_follows(&builder.build()?);
+    /// let dfg = DirectlyFollowsMiner::new().mine(&builder.build()?);
     /// let edges = |dfg: &oceldb::models::DFG| {
     ///     dfg.edges()
     ///         .map(|e| format!("{}: {} → {}", e.otype(), e.source(), e.target()))
@@ -199,7 +199,7 @@ impl DFG {
     /// # Examples
     ///
     /// ```
-    /// use oceldb::discovery::directly_follows;
+    /// use oceldb::discovery::DirectlyFollowsMiner;
     /// use oceldb::{OCEL, Timestamp};
     ///
     /// // Nine orders are paid after they are placed, one is cancelled.
@@ -214,7 +214,7 @@ impl DFG {
     ///         .link(&first, &order, None)
     ///         .link(&then, &order, None);
     /// }
-    /// let dfg = directly_follows(&builder.build()?);
+    /// let dfg = DirectlyFollowsMiner::new().mine(&builder.build()?);
     /// assert_eq!(dfg.edges().len(), 2);
     ///
     /// // place → cancel is taken a ninth as often as place → pay, but it is
@@ -280,7 +280,7 @@ impl DFG {
 /// ```
 /// use std::time::Duration;
 ///
-/// use oceldb::discovery::directly_follows;
+/// use oceldb::discovery::DirectlyFollowsMiner;
 /// use oceldb::{OCEL, Timestamp};
 ///
 /// let ocel = OCEL::builder()
@@ -296,7 +296,7 @@ impl DFG {
 ///     .link("e4", "o2", None)
 ///     .build()?;
 ///
-/// let dfg = directly_follows(&ocel);
+/// let dfg = DirectlyFollowsMiner::new().mine(&ocel);
 /// let edge = dfg.edges().next().unwrap();
 /// assert_eq!((edge.source(), edge.target(), edge.count()), ("place", "pay", 2));
 /// assert_eq!(edge.mean_duration(), Duration::from_micros(20));
@@ -367,7 +367,7 @@ impl<'a> Edge<'a> {
 /// # Examples
 ///
 /// ```
-/// use oceldb::discovery::directly_follows;
+/// use oceldb::discovery::DirectlyFollowsMiner;
 /// use oceldb::{OCEL, Timestamp};
 ///
 /// let ocel = OCEL::builder()
@@ -378,7 +378,7 @@ impl<'a> Edge<'a> {
 ///     .link("e2", "o1", None)
 ///     .build()?;
 ///
-/// let dfg = directly_follows(&ocel);
+/// let dfg = DirectlyFollowsMiner::new().mine(&ocel);
 /// let pay = dfg.pairs().find(|p| p.activity() == "pay").unwrap();
 /// assert_eq!((pay.otype(), pay.starts(), pay.ends()), ("order", 0, 1));
 /// assert_eq!(pay.involvement().participations(), 1);

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use oceldb::discovery::{directly_follows, inductive};
+use oceldb::discovery::{DirectlyFollowsMiner, InductiveMiner};
 use oceldb::models::{Kind, ProcessTree};
 use oceldb::{OCEL, Timestamp};
 
@@ -27,7 +27,9 @@ fn traces(traces: &[(&str, &[&str])]) -> OCEL {
 }
 
 fn mine(log: &[(&str, &[&str])]) -> String {
-    inductive(&directly_follows(&traces(log))).notation()
+    InductiveMiner::new()
+        .mine(&DirectlyFollowsMiner::new().mine(&traces(log)))
+        .notation()
 }
 
 #[test]
@@ -113,10 +115,10 @@ fn types_are_mined_together_without_divergence() {
         .link("e4", "f1", None)
         .build()
         .unwrap();
-    let dfg = directly_follows(&ocel);
-    let tree = inductive(&dfg);
+    let dfg = DirectlyFollowsMiner::new().mine(&ocel);
+    let tree = InductiveMiner::new().mine(&dfg);
     assert_eq!(tree.notation(), "→(×(load, τ), weigh)");
-    assert_eq!(inductive(&dfg.without_divergence()), tree);
+    assert_eq!(InductiveMiner::new().mine(&dfg.without_divergence()), tree);
     let Kind::Sequence([_, weigh]) = tree.kind() else {
         panic!("{tree:?}");
     };
@@ -160,9 +162,9 @@ fn random_logs_keep_every_activity_once() {
             })
             .collect();
         let log: Vec<(&str, &[&str])> = log.iter().map(|(o, t)| (*o, t.as_slice())).collect();
-        let dfg = directly_follows(&traces(&log));
+        let dfg = DirectlyFollowsMiner::new().mine(&traces(&log));
         for graph in [dfg.without_rare_edges(0.5), dfg] {
-            let tree = inductive(&graph);
+            let tree = InductiveMiner::new().mine(&graph);
             let mut found = leaves(&tree);
             found.sort();
             let expected: BTreeSet<_> = graph.pairs().map(|p| p.activity().to_owned()).collect();

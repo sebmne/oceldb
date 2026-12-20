@@ -29,7 +29,7 @@ impl DFG {
     /// thicker the more often it was taken, and its label says how often.
     ///
     /// ```
-    /// use oceldb::discovery::directly_follows;
+    /// use oceldb::discovery::DirectlyFollowsMiner;
     /// use oceldb::{OCEL, Timestamp};
     ///
     /// let ocel = OCEL::builder()
@@ -40,7 +40,7 @@ impl DFG {
     ///     .link("e2", "o1", None)
     ///     .build()?;
     ///
-    /// let dot = directly_follows(&ocel).to_dot();
+    /// let dot = DirectlyFollowsMiner::new().mine(&ocel).to_dot();
     /// assert!(dot.starts_with("digraph"));
     /// assert!(dot.contains("label=\"place\""));
     /// # Ok::<(), oceldb::BuildError>(())

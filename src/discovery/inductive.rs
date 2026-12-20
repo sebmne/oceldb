@@ -1,4 +1,4 @@
-//! [`inductive`], the Inductive Miner on a directly-follows graph (IMd).
+//! [`InductiveMiner`], the Inductive Miner on a directly-follows graph (IMd).
 //!
 //! The miner follows Leemans, *Robust Process Mining with Guarantees*
 //! (PhD thesis, Eindhoven, 2017): it looks for a cut that splits the
@@ -41,7 +41,7 @@ use crate::models::{DFG, Operator, ProcessTree};
 /// # Examples
 ///
 /// ```
-/// use oceldb::discovery::{directly_follows, inductive};
+/// use oceldb::discovery::{DirectlyFollowsMiner, InductiveMiner};
 /// use oceldb::{OCEL, Timestamp};
 ///
 /// let t = Timestamp::from_unix_micros;
@@ -60,11 +60,29 @@ use crate::models::{DFG, Operator, ProcessTree};
 ///     .link("e5", "o2", None)
 ///     .build()?;
 ///
-/// let tree = inductive(&directly_follows(&ocel));
+/// let tree = InductiveMiner::new().mine(&DirectlyFollowsMiner::new().mine(&ocel));
 /// assert_eq!(tree.notation(), "→(place, ×(pay, τ), ship)");
 /// # Ok::<(), oceldb::BuildError>(())
 /// ```
-pub fn inductive(dfg: &DFG) -> ProcessTree {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InductiveMiner {}
+
+impl InductiveMiner {
+    /// Returns a miner with the default options.
+    ///
+    /// Equivalent to [`Self::default`]. The miner has no options yet.
+    pub const fn new() -> Self {
+        Self {}
+    }
+
+    /// Returns the process tree of `dfg`.
+    pub fn mine(&self, dfg: &DFG) -> ProcessTree {
+        inductive(dfg)
+    }
+}
+
+fn inductive(dfg: &DFG) -> ProcessTree {
     let free = dfg.without_divergence();
     // Both ends of an edge have a pair, so the pairs give all nodes.
     let mut names: Vec<&str> = Vec::new();
