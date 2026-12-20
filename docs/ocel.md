@@ -329,6 +329,10 @@ For a set of objects $S$, the targets reached by outgoing relations form
 $\mathsf{target}[\mathsf{source}^{-1}[S]]$. The sources reached by incoming
 relations form $\mathsf{source}[\mathsf{target}^{-1}[S]]$.
 
+The [query algebra](algebra.md) extends these operations to count the
+ways of reaching each target and to keep results separate by starting
+object. Set images give the Boolean case.
+
 Consider two events `e1` and `e2` with activity `pick` at times 10 and 20.
 Their activity keys coincide. Their timestamps are indexed by event.
 Suppose `e2` has the following links and there are no other occurrences.

@@ -1,7 +1,8 @@
-# Importing OCEL 2.0
+# Importing OCEL 2.0 and XES
 
 Status: import (`src/io/import/`) and export (`src/io/export/`) are
 implemented for JSON, XML and SQLite, with every rule below.
+[XES](#xes) can be imported but not exported.
 
 A store is trusted when it is opened (see [the model](ocel.md#implementation-status)).
 Every check therefore happens once, when a log enters oceldb: in the
@@ -61,6 +62,9 @@ stays strict where a wrong answer to a query is possible.
 | `local-time` | A timestamp without time zone in JSON or XML | Reads it as UTC |
 | `sub-microsecond` | A timestamp finer than a microsecond | Truncates to microseconds |
 | `duplicate-declaration` | A type declared twice with compatible attributes | Merges the declarations |
+| `generated-id` | XES: a case without a name, or an object whose ID is already taken | Makes up an ID |
+| `mixed-type` | XES: an attribute with different types within one activity, or across cases | Reads integers and floats as floats, everything else as text |
+| `unsupported-content` | XES: log attributes, lists, and attributes nested more than 16 deep | Ignores them |
 | `unknown-content` | Keys, elements or columns the format does not define | Ignores them (in JSON: top-level keys; unknown keys inside an element are ignored without warning) |
 
 Each warning is counted per code, with the first few occurrences as
@@ -140,6 +144,7 @@ them and reads them in a second pass.
 |---|---|---|
 | JSON | `serde_json` over the mapped file, a visitor per top-level list | Element by element; two passes if types come late |
 | XML | `quick-xml` pull parser | Element by element |
+| XES | `quick-xml` pull parser | Element by element, always in two passes |
 | SQLite | `rusqlite`, read-only | Row by row in `rowid` order; events in the order of the `event` table, each type's table joined alongside, so file order breaks ties of time |
 
 SQLite also checks what its tables can get out of step on: an `event` row
@@ -245,6 +250,57 @@ booleans); times, and floats JSON cannot write (NaN, infinities), are
 strings that the importer reads back exactly. Times are RFC 3339 in UTC,
 with microseconds only when there are any, and ISO 8601 expanded years
 (`+10000-…`) beyond 9999.
+
+## XES
+
+[XES](https://www.xes-standard.org/) (IEEE 1849) records cases: a trace is
+one case with its events. The reader (`src/io/import/xes.rs`) turns such a
+log into an object-centric one and hands it to the same `Rules`.
+
+| XES | OCEL |
+|---|---|
+| Trace | Object of type `case`, or of the type set with `case_type`. Its ID is its `concept:name` |
+| Trace attribute | Attribute of the case, as an initial value. This includes `concept:name` |
+| Event | Event whose ID is its activity and a number, such as `approve_1` and `approve_2`. Each activity counts its events in the order of the file |
+| `concept:name` of an event | Activity |
+| `time:timestamp` of an event | Time |
+| `org:resource`, `org:role`, `org:group` of an event | Objects of type `resource`, `role` and `group`, with the ID `resource:Ana` and the name in `concept:name` |
+| Any other event attribute, such as `lifecycle:transition` | Attribute of the activity |
+| Attribute inside another one | Attribute `outer/inner` |
+
+Every event is linked to its case and to the other objects, with the type of
+the object as the qualifier. An event outside a trace has
+no case. An empty resource, role or group names nobody and is left out.
+
+The prefix in `resource:Ana` is there because all objects of a log share one
+space of IDs, and a case and a resource are often both called `1`.
+
+**IDs.** XES requires neither unique nor any case names. Two traces with one
+name stay two cases: the second gets the ID `name#2`. A trace without a name
+gets `case:5` if it is the fifth one. Both are a `generated-id` warning. The
+event IDs depend only on the file, so importing it again gives the same.
+
+**Types.** XES declares no attributes, every value brings its own type. A
+first pass over the file therefore collects the attributes and their types, and
+the second one reads the records. `string`, `id`, `date`, `int`, `float` and
+`boolean` become the types of OCEL.
+
+**Rejected.** An event without `concept:name` or `time:timestamp` is a
+`syntax` error, because an OCEL event needs both. Two of either, or of the
+same organizational attribute, in one event are a `duplicate-event-value`.
+
+**Order.** oceldb orders events by time. Events of a case with equal times
+keep the order of the file. If the timestamps of a trace contradict its order,
+the timestamps win.
+
+**Left out.** Extensions, global attributes and classifiers describe the
+attributes of a log and hold no data of it, so they are ignored without a
+warning. OCEL has no place for attributes of the log itself or for lists.
+
+**Name of the case type.** `OCEL::importer().case_type("loan")` imports
+every case as a `loan`. The qualifier and the IDs of cases without a name
+(`loan:5`) follow it. If the log also has objects of that type, such as
+`resource`, both share the type and a `duplicate-declaration` warning says so.
 
 ## Open questions
 

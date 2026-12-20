@@ -66,6 +66,15 @@ pub enum Issue {
     /// Two different values for one object attribute at the same time.
     /// Both are kept. The last assignment read takes effect at that time.
     SameTimeConflict,
+    /// An XES case without a name, or an object whose ID is already taken.
+    /// It gets an ID of its own. A name stays in `concept:name`.
+    GeneratedId,
+    /// An XES attribute with different types on events with the same
+    /// activity, or on different cases. Integers and floats are read as
+    /// floats, everything else as text.
+    MixedType,
+    /// Content of an XES log that OCEL has no place for. It is ignored.
+    UnsupportedContent,
 }
 
 impl Issue {
@@ -90,6 +99,9 @@ impl Issue {
             Self::SharedId => "shared-id",
             Self::DuplicateRelationship => "duplicate-relationship",
             Self::SameTimeConflict => "same-time-conflict",
+            Self::GeneratedId => "generated-id",
+            Self::MixedType => "mixed-type",
+            Self::UnsupportedContent => "unsupported-content",
         }
     }
 
@@ -106,6 +118,9 @@ impl Issue {
                 | Self::SharedId
                 | Self::DuplicateRelationship
                 | Self::SameTimeConflict
+                | Self::GeneratedId
+                | Self::MixedType
+                | Self::UnsupportedContent
         )
     }
 }

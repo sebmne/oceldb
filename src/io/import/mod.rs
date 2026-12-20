@@ -1,4 +1,4 @@
-//! Build a log from an OCEL 2.0 [exchange file](crate::io).
+//! Build a log from an OCEL 2.0 or XES [exchange file](crate::io).
 //!
 //! [`OCEL::read`] returns just the log. For a [`Report`] alongside the log,
 //! use [`OCEL::importer`] and call [`Importer::import`] for a temporary
@@ -8,13 +8,58 @@
 //! [`Issue::rejects`] distinguishes failures from warnings. A successful
 //! import can still report corrections, precision loss or repeated records.
 //! See `docs/import.md` in the repository for the complete policy.
+//!
+//! # Case-centric logs
+//!
+//! An XES log becomes an object-centric one. Every case is an object of type
+//! `case`, or of the type set with [`Importer::case_type`], and the values of its attributes are initial values. The people,
+//! roles and groups in `org:resource`, `org:role` and `org:group` become
+//! objects of type `resource`, `role` and `group`. Each event is linked to
+//! its case and to these objects, and keeps all other attributes.
+//!
+//! ```
+//! # #[cfg(feature = "xml")]
+//! # {
+//! use oceldb::{EffectiveTime, OCEL, Value};
+//!
+//! let dir = tempfile::tempdir()?;
+//! let path = dir.path().join("loans.xes");
+//! std::fs::write(&path, r#"<log>
+//!   <trace>
+//!     <string key="concept:name" value="loan 7"/>
+//!     <int key="amount" value="5000"/>
+//!     <event>
+//!       <string key="concept:name" value="approve"/>
+//!       <date key="time:timestamp" value="2024-01-09T15:00:00Z"/>
+//!       <string key="org:resource" value="Ana"/>
+//!     </event>
+//!   </trace>
+//! </log>"#)?;
+//!
+//! let ocel = OCEL::read(&path)?;
+//! let loan = ocel.object("loan 7").unwrap();
+//! assert_eq!(loan.otype().name(), "case");
+//! let amount = loan.history("amount")?.next();
+//! assert_eq!(amount, Some((EffectiveTime::Initial, Value::Integer(5000))));
+//!
+//! let approval = loan.links().next().unwrap().event();
+//! assert_eq!(approval.activity().name(), "approve");
+//! let people = approval.links().map(|link| link.object());
+//! assert!(people.into_iter().any(|o| o.id() == "resource:Ana"));
+//! # }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
+#[cfg(feature = "xml")]
+mod elements;
 #[cfg(feature = "json")]
 mod json;
 mod report;
 mod rules;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+#[cfg(feature = "xml")]
+mod xes;
 #[cfg(feature = "xml")]
 mod xml;
 
@@ -26,7 +71,7 @@ use rules::Rules;
 use super::Format;
 use crate::{OCEL, OCELBuilder};
 
-/// Configures how OCEL 2.0 files become [`OCEL`] logs.
+/// Configures how OCEL 2.0 and XES files become [`OCEL`] logs.
 ///
 /// Reuse an importer across files. Each import starts with an empty builder
 /// and a fresh [`Report`]. The [file extension](crate::io) determines the reader.
@@ -68,6 +113,9 @@ use crate::{OCEL, OCELBuilder};
 pub struct Importer {
     memory: Option<usize>,
     epoch_is_initial: bool,
+    // Only the XES reader uses it.
+    #[cfg_attr(not(feature = "xml"), allow(dead_code))]
+    case_type: String,
 }
 
 impl Default for Importer {
@@ -77,13 +125,14 @@ impl Default for Importer {
 }
 
 impl Importer {
-    /// Returns an importer with the default builder budget and epoch policy.
+    /// Returns an importer with the default settings.
     ///
     /// Equivalent to [`Self::default`].
     pub fn new() -> Self {
         Self {
             memory: None,
             epoch_is_initial: true,
+            case_type: "case".to_owned(),
         }
     }
 
@@ -109,6 +158,34 @@ impl Importer {
     /// the epoch from a change at that exact instant.
     pub fn epoch_is_initial(mut self, yes: bool) -> Self {
         self.epoch_is_initial = yes;
+        self
+    }
+
+    /// Sets the object type that the cases of an XES log get.
+    ///
+    /// The default is `case`. Links from events to their case carry the same
+    /// name as their qualifier. The setting has no effect on other formats.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(feature = "xml")]
+    /// # {
+    /// use oceldb::OCEL;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = dir.path().join("loans.xes");
+    /// std::fs::write(&path, r#"<log>
+    ///   <trace><string key="concept:name" value="7"/></trace>
+    /// </log>"#)?;
+    ///
+    /// let (ocel, _) = OCEL::importer().case_type("loan").import(&path)?;
+    /// assert_eq!(ocel.object("7").unwrap().otype().name(), "loan");
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn case_type(mut self, name: &str) -> Self {
+        self.case_type = name.to_owned();
         self
     }
 
@@ -172,6 +249,8 @@ impl Importer {
             Format::Json => json::read_file(path, &mut rules)?,
             #[cfg(feature = "xml")]
             Format::Xml => xml::read_file(path, &mut rules)?,
+            #[cfg(feature = "xml")]
+            Format::Xes => xes::read_file(path, &self.case_type, &mut rules)?,
             #[cfg(feature = "sqlite")]
             Format::Sqlite => sqlite::read_file(path, &mut rules)?,
             // A format whose feature is off.

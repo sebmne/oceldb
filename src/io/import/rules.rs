@@ -103,7 +103,7 @@ impl Rules {
     }
 
     /// Counts a warning or rejects, by the issue.
-    fn issue(&mut self, issue: Issue, detail: impl FnOnce() -> String) -> Result {
+    pub(super) fn issue(&mut self, issue: Issue, detail: impl FnOnce() -> String) -> Result {
         if issue.rejects() {
             return Err(ImportError::rejected(issue, detail()));
         }

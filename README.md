@@ -139,10 +139,15 @@ are enabled by default. Keep the input file unchanged during import.
 | --- | --- | --- |
 | JSON | `json` | `.json`, `.jsonocel` |
 | XML | `xml` | `.xml`, `.xmlocel` |
+| XES, import only | `xml` | `.xes` |
 | SQLite | `sqlite` | `.sqlite`, `.sqlite3`, `.db` |
 
 Use `default-features = false` to work with native stores and the builder
 alone. Add `features = ["json"]` to enable just JSON exchange.
+
+An XES log becomes object-centric on import. Cases, resources, roles and
+groups turn into objects that the events link to. Name the type of the cases
+with `OCEL::importer().case_type("loan")`. The default is `case`.
 
 For JSON and XML, place both type lists before the records. Interleaving
 type lists and records can currently trigger a false duplicate-ID error.
@@ -175,6 +180,7 @@ cargo doc --locked --all-features --no-deps --open
 
 - [Rust API guide](docs/api.md) covers navigation, lookups, and planned selections.
 - [OCEL model](docs/ocel.md) defines record identity, ordering, and the attributed C-set.
+- [Query algebra](docs/algebra.md) explains how selections and walks count results.
 - [Storage layout](src/store/mod.rs) describes the columns and reverse indexes.
 
 ## License

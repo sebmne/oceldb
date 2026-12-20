@@ -94,6 +94,46 @@ shipment**. Reading `e3` through any of these links still exposes all four
 of its links, including the link to `o1`. The selection determines which
 events qualify. Each event keeps its full context in the original log.
 
+## Counting links and walks
+
+**Current API · runnable.** Suppose the order has two recorded `contains`
+relations to the same item. Three links connect that item to one shipment.
+An iterator visits each link once per relation. Collecting the items into
+a set first visits each item's links only once.
+
+```rust
+use oceldb::{Direction, OCEL, Timestamp};
+use std::collections::HashSet;
+
+let ocel = OCEL::builder()
+    .object("o1", "order")
+    .object("i1", "item")
+    .relation("o1", "i1", Some("contains"))
+    .relation("o1", "i1", Some("contains"))
+    .event("e3", "ship", Timestamp::from_unix_micros(10))
+    .link("e3", "i1", Some("item"))
+    .link("e3", "i1", Some("item"))
+    .link("e3", "i1", Some("sample"))
+    .build()?;
+
+let order = ocel.object("o1").unwrap();
+let item_visits = || order.relations(Direction::Outgoing).map(|r| r.target());
+let walks = item_visits().flat_map(|item| item.links());
+assert_eq!(walks.count(), 6);
+
+let items: HashSet<_> = item_visits().collect();
+assert_eq!(items.len(), 1);
+let links: Vec<_> = items.iter().flat_map(|item| item.links()).collect();
+assert_eq!(links.len(), 3);
+let shipments: HashSet<_> = links.iter().map(|link| link.event()).collect();
+assert_eq!(shipments.len(), 1);
+# Ok::<(), oceldb::BuildError>(())
+```
+
+In the [planned selection API](#selections-and-navigation), `targets()`
+already returns distinct objects. The [query algebra](algebra.md) explains
+when this projection changes the answer.
+
 ## Lookups and declarations
 
 **Current API · runnable.** A lookup by name or ID returns an `Option`. An

@@ -1,4 +1,4 @@
-//! Import and export OCEL 2.0 exchange files.
+//! Import and export OCEL 2.0 exchange files, and import XES.
 //!
 //! Use [`OCEL::read`](crate::OCEL::read) and [`OCEL::export`](crate::OCEL::export)
 //! for exchange files. [`OCEL::importer`](crate::OCEL::importer) lets you
@@ -14,6 +14,7 @@
 //! |---|---|---|
 //! | `json` | `.json`, `.jsonocel` | JSON arrays of declarations and records |
 //! | `xml` | `.xml`, `.xmlocel` | XML elements under a `<log>` root |
+//! | `xml` | `.xes` | XES, case-centric. [Import](import#case-centric-logs) only |
 //! | `sqlite` | `.sqlite`, `.sqlite3`, `.db` | SQLite tables with one attribute table per type |
 //!
 //! A disabled format behaves like an unknown extension. Enable just the
@@ -63,13 +64,15 @@ use std::path::Path;
 
 use crate::DataType;
 
-/// An OCEL 2.0 exchange format, told from a file's extension.
+/// An exchange format, told from a file's extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
     /// `.json`, `.jsonocel`
     Json,
     /// `.xml`, `.xmlocel`
     Xml,
+    /// `.xes`, which can only be read.
+    Xes,
     /// `.sqlite`, `.sqlite3`, `.db`
     Sqlite,
 }
@@ -81,6 +84,7 @@ impl Format {
         match extension.as_str() {
             "json" | "jsonocel" => Some(Self::Json),
             "xml" | "xmlocel" => Some(Self::Xml),
+            "xes" => Some(Self::Xes),
             "sqlite" | "sqlite3" | "db" => Some(Self::Sqlite),
             _ => None,
         }

@@ -41,9 +41,9 @@ pub struct OCEL {
 }
 
 impl OCEL {
-    /// Reads an OCEL 2.0 exchange file with the default import settings.
+    /// Reads an OCEL 2.0 or XES exchange file with the default import settings.
     ///
-    /// The [file extension](crate::io) selects JSON, XML or SQLite. Keep the
+    /// The [file extension](crate::io) selects JSON, XML, SQLite or XES. Keep the
     /// input file unchanged during the call. The resulting log owns a
     /// temporary store that lives until the last clone is dropped.
     ///

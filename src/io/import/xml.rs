@@ -30,9 +30,9 @@ use std::path::Path;
 
 use quick_xml::Reader;
 use quick_xml::escape::resolve_predefined_entity;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::Event;
 
-use super::report::ImportError;
+use super::elements::{Element, Elements, Result};
 use super::rules::{Kind, Raw, Rules};
 use crate::store::Mapped;
 
@@ -62,14 +62,6 @@ pub(super) fn read(bytes: &[u8], rules: &mut Rules) -> Result {
     Ok(())
 }
 
-type Result<T = ()> = std::result::Result<T, ImportError>;
-
-/// An element: its start tag and whether it has content.
-struct Element<'a> {
-    start: BytesStart<'a>,
-    empty: bool,
-}
-
 /// One traversal of the mapped XML document.
 ///
 /// A second traversal can reuse declarations and parse records deferred
@@ -87,66 +79,13 @@ struct Pass<'a, 'r> {
     text: String,
 }
 
+impl<'a> Elements<'a> for Pass<'a, '_> {
+    fn reader(&mut self) -> &mut Reader<&'a [u8]> {
+        &mut self.reader
+    }
+}
+
 impl<'a> Pass<'a, '_> {
-    /// Attaches the current byte position to a malformed element or value.
-    fn syntax(&self, detail: impl std::fmt::Display) -> ImportError {
-        let at = self.reader.buffer_position();
-        Rules::syntax(format!("byte {at}: {detail}"))
-    }
-
-    /// The next event that matters: comments, processing instructions,
-    /// the declaration and whitespace between elements are skipped.
-    fn next(&mut self) -> Result<Event<'a>> {
-        loop {
-            let event = self.reader.read_event().map_err(|e| self.syntax(e))?;
-            match &event {
-                Event::Comment(_) | Event::PI(_) | Event::Decl(_) | Event::DocType(_) => {}
-                Event::Text(t) if t.iter().all(u8::is_ascii_whitespace) => {}
-                _ => return Ok(event),
-            }
-        }
-    }
-
-    /// The next child element, or `None` at the parent's end tag.
-    fn child(&mut self) -> Result<Option<Element<'a>>> {
-        match self.next()? {
-            Event::Start(start) => Ok(Some(Element {
-                start,
-                empty: false,
-            })),
-            Event::Empty(start) => Ok(Some(Element { start, empty: true })),
-            Event::End(_) => Ok(None),
-            Event::Eof => Err(self.syntax("unexpected end of file")),
-            _ => Err(self.syntax("text where an element was expected")),
-        }
-    }
-
-    /// Calls `f` for each child of an element.
-    fn children(
-        &mut self,
-        parent: &Element<'a>,
-        mut f: impl FnMut(&mut Self, Element<'a>) -> Result,
-    ) -> Result {
-        if parent.empty {
-            return Ok(());
-        }
-        while let Some(child) = self.child()? {
-            f(self, child)?;
-        }
-        Ok(())
-    }
-
-    /// Skips an element's content.
-    fn skip(&mut self, element: &Element<'_>) -> Result {
-        if !element.empty {
-            let end = element.start.to_end().into_owned();
-            self.reader
-                .read_to_end(end.name())
-                .map_err(|e| self.syntax(e))?;
-        }
-        Ok(())
-    }
-
     /// Reports and skips an element the format does not define.
     fn unknown(&mut self, element: &Element<'_>, within: &str) -> Result {
         if !self.second {
@@ -155,29 +94,6 @@ impl<'a> Pass<'a, '_> {
                 .unknown(&format!("element <{name}> in <{within}>"))?;
         }
         self.skip(element)
-    }
-
-    /// An XML attribute's value, if it is there.
-    fn attribute(&self, e: &Element<'_>, name: &str) -> Result<Option<String>> {
-        let Some(a) = e
-            .start
-            .try_get_attribute(name)
-            .map_err(|e| self.syntax(e))?
-        else {
-            return Ok(None);
-        };
-        let value = a
-            .decode_and_unescape_value(self.reader.decoder())
-            .map_err(|e| self.syntax(e))?;
-        Ok(Some(value.into_owned()))
-    }
-
-    /// An XML attribute that must be there.
-    fn required(&self, e: &Element<'_>, name: &str) -> Result<String> {
-        self.attribute(e, name)?.ok_or_else(|| {
-            let element = String::from_utf8_lossy(e.start.name().as_ref()).into_owned();
-            self.syntax(format!("<{element}> without {name:?}"))
-        })
     }
 
     /// The text content of an element, into `self.text`.
@@ -211,14 +127,7 @@ impl<'a> Pass<'a, '_> {
 
     /// Reads the root sections and defers records whose declarations are pending.
     fn log(&mut self) -> Result {
-        let root = match self.next()? {
-            Event::Start(start) => Element {
-                start,
-                empty: false,
-            },
-            Event::Empty(start) => Element { start, empty: true },
-            _ => return Err(self.syntax("no root element")),
-        };
+        let root = self.root()?;
         if root.start.name().as_ref() != b"log" {
             return Err(self.syntax("the root element is not <log>"));
         }
@@ -254,11 +163,7 @@ impl<'a> Pass<'a, '_> {
                 })
             }
         })?;
-        // Nothing may follow the root element.
-        match self.next()? {
-            Event::Eof => Ok(()),
-            _ => Err(self.syntax("content after </log>")),
-        }
+        self.end()
     }
 
     /// Reads the declarations of one kind and their nested attribute types.

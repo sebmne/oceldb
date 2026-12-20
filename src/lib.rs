@@ -11,7 +11,7 @@
 //!
 //! | Starting point | Operation |
 //! |---|---|
-//! | An OCEL 2.0 JSON, XML or SQLite file | Load it with [`OCEL::read`]. |
+//! | An OCEL 2.0 JSON, XML or SQLite file, or an XES file | Load it with [`OCEL::read`]. |
 //! | Import options or a warning report | Start with [`OCEL::importer`]. |
 //! | Records from your application | Add them with [`OCEL::builder`] and call [`build`](OCELBuilder::build). |
 //! | A store directory written by oceldb | Reopen it with [`OCEL::open`]. |
@@ -97,7 +97,7 @@
 //   store/      how a log is stored: the attributed C-set, read.rs (the
 //               typed reads api/ uses), and build/, the only code that
 //               writes one (OCELBuilder, sorting on disk past its limit)
-//   io/         OCEL 2.0 exchange formats: import/ (one reader per format,
+//   io/         OCEL 2.0 and XES files: import/ (one reader per format,
 //               one set of rules for all) and export/ (one writer per format)
 //
 // api/ only reads through store/; nothing outside store/ knows how data
