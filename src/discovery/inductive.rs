@@ -86,7 +86,8 @@ impl InductiveMiner {
     ///
     /// The miner keeps an edge of the graph if it was taken at least
     /// `ratio` times as often as the most frequent edge with the same
-    /// source and object type, as [`DFG::without_rare_edges`] does. The
+    /// source and object type, as [`DFG::without_rare_edges`] does. Edges
+    /// that divergence explains are left out before, so they do not count. The
     /// default 0 keeps all edges, 1 only the most frequent ones. Values
     /// between 0.1 and 0.3 often leave out exceptions without losing the
     /// main flow.
@@ -135,7 +136,9 @@ impl InductiveMiner {
 
     /// Returns the process tree of `ocel`.
     pub fn mine(&self, ocel: &OCEL) -> ProcessTree {
-        let dfg = DirectlyFollowsMiner::new().mine(ocel);
+        // Divergent edges go first, so that they don't count as frequent
+        // edges when the rare ones are left out.
+        let dfg = DirectlyFollowsMiner::new().mine(ocel).without_divergence();
         if self.noise > 0.0 {
             inductive(&dfg.without_rare_edges(self.noise))
         } else {
