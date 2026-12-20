@@ -45,6 +45,40 @@ to events yields one event. Keeping `(order, event)` yields two pairs.
 Both questions use Boolean membership. Keep the order until after any
 predicate that needs it, such as a check of its status at shipment time.
 
+## Logical plan
+
+The internal [Rust model](../src/query/plan.rs) describes a query over a
+single OCEL. A **role** is a variable ranging over events, objects, links
+or relations. Two roles can refer to the same record, for example when
+following a self-loop. The ordered tuple of visible roles is the result
+key. Its order determines positions in the tuple. Row order is independent.
+
+| Operator | Effect on matches | Effect on the key |
+|---|---|---|
+| `Scan` | Start with all events or all objects. | Introduce one role. |
+| `Expand` | Follow one endpoint function or its preimage from a visible role. No match drops the row. | Append a fresh role. |
+| `Filter` | Keep rows that satisfy a predicate. | Unchanged. |
+| `Project` | Collapse rows with identical retained identities. | Keep the listed roles in order. |
+
+For example, to find the items contained in each order, start at objects
+of type `Order`, follow the preimage of `RelationSource`, filter those
+occurrences by qualifier, and follow `RelationTarget`. The current key is
+`(order, relation, item)`. Projecting to `(order, item)` merges parallel
+relations. Projecting to `(item)` also merges items shared across orders.
+The final `Output::Select` renders scalar columns once per retained key.
+Selecting only the item ID from a pair still yields one row per pair.
+
+An [existence predicate](../src/query/expr.rs) starts a branch with the
+current row. It can compare a payment reached from the order with the
+time of the shipment in that same row. Its local roles never appear in
+the outer key. A projection within the branch applies per outer row.
+
+The [structural check](../src/query/check.rs) verifies scopes, step
+directions, properties and statically known scalar types without a log.
+Known comparison operands must have the same type. Resolving names and
+checking field types require a later catalogue pass. The model has no
+executor yet.
+
 ## One traversal step
 
 Write $B$ and $C$ for two record sets in one OCEL. A step uses an

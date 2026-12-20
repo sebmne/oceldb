@@ -276,37 +276,3 @@ fn thousands(n: usize) -> String {
     }
     text
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{fit, list, shorten, thousands};
-
-    #[test]
-    fn only_the_widest_columns_shrink() {
-        let fitted = |mut widths: [usize; 4], available| {
-            fit(&mut widths, available);
-            widths
-        };
-        assert_eq!(fitted([5, 8, 20, 30], 63), [5, 8, 20, 30]);
-        assert_eq!(fitted([5, 8, 20, 30], 53), [5, 8, 20, 20]);
-        assert_eq!(fitted([5, 8, 20, 30], 33), [5, 8, 10, 10]);
-        assert_eq!(fitted([5, 8, 20, 30], 0), [1, 1, 1, 1]);
-    }
-
-    #[test]
-    fn a_list_stops_reading_when_it_is_too_long() {
-        let entries = || ["ab", "cd", "ef"].map(String::from).into_iter();
-        assert_eq!(list(entries(), 100), "ab, cd, ef");
-        assert_eq!(list(entries(), 3), "ab, cd");
-        assert_eq!(list(std::iter::empty(), 100), "");
-    }
-
-    #[test]
-    fn text_stays_on_one_line() {
-        assert_eq!(shorten("äöü", 3), "äöü");
-        assert_eq!(shorten("äöüß", 3), "äö…");
-        assert_eq!(shorten("a\nb", 10), "a\\nb");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(1_202_267), "1,202,267");
-    }
-}

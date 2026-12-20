@@ -1,0 +1,19 @@
+[package]
+name = "oceldb-python"
+version.workspace = true
+edition.workspace = true
+description = "Python bindings of oceldb"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "_oceldb"
+crate-type = ["cdylib"]
+
+[dependencies]
+oceldb = { path = ".." }
+pyo3 = { version = "0.30.1", features = ["abi3-py311"] }
+
+[lints.rust]
+unsafe_code = "deny"

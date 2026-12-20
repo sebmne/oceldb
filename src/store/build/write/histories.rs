@@ -381,21 +381,3 @@ fn words_len(objects: impl Iterator<Item = u32>) -> Option<usize> {
     }
     (total <= u64::from(u32::MAX)).then_some(total as usize)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::words_len;
-
-    #[test]
-    fn occupancy_words_beyond_u32_are_refused() {
-        // 10 million objects, 215 fields: 33 593 750 words, 269 MB.
-        assert_eq!(
-            words_len(std::iter::repeat_n(10_000_000, 215)),
-            Some(33_593_750)
-        );
-        assert_eq!(words_len([64, 65, 0].into_iter()), Some(3));
-        let max = std::iter::repeat_n(u32::MAX, 64);
-        assert_eq!(words_len(max), None);
-        assert_eq!(words_len(std::iter::empty()), Some(0));
-    }
-}

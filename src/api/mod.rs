@@ -39,7 +39,5 @@ pub use link::{Link, Links};
 pub use object::{Object, Objects};
 pub use otype::{OType, OTypes};
 pub use relation::{Direction, Relation, Relations};
-#[cfg(test)]
-pub(crate) use value::civil_from_days;
 pub use value::{DataType, EffectiveTime, Timestamp, Value};
 pub use values::{History, Values};

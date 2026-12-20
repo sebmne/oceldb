@@ -1,0 +1,145 @@
+# Publishes the crate and the Python package when a GitHub release is
+# published. Started by hand, it only builds and tests the packages.
+# PyPI and crates.io trust this file by its name, so do not rename it.
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version in Cargo.toml
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "oceldb") | .version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG, but Cargo.toml has version $version"
+            exit 1
+          fi
+
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  wheels:
+    needs: version
+    name: wheel ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      # One wheel for every Python from 3.11 on.
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: auto
+          working-directory: python
+          args: --release --locked --out dist
+      - name: Test the wheel
+        # The runner is an ARM Mac, which cannot load the Intel wheel.
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        working-directory: python
+        run: |
+          pip install dist/*.whl pytest mypy
+          pytest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: python/dist/
+          if-no-files-found: error
+
+  sdist:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          working-directory: python
+          args: --out dist
+      - name: Test the source distribution
+        working-directory: python
+        run: |
+          pip install dist/*.tar.gz pytest mypy
+          pytest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-source
+          path: python/dist/
+          if-no-files-found: error
+
+  pypi:
+    if: github.event_name == 'release'
+    needs: [ci, wheels, sdist]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/p/oceldb
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # So that a release that failed halfway can run again.
+          skip-existing: true
+
+  crates-io:
+    if: github.event_name == 'release'
+    needs: [ci, wheels, sdist]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/oceldb
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # The first version has to be published by hand, see RELEASING.md.
+      - name: Look for the version on crates.io
+        id: crate
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if curl -sSf https://index.crates.io/oc/el/oceldb |
+            jq -e --arg version "${TAG#v}" 'select(.vers == $version)'; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: rust-lang/crates-io-auth-action@v1.0.6
+        if: steps.crate.outputs.published != 'true'
+        id: auth
+      - run: cargo publish --locked -p oceldb
+        if: steps.crate.outputs.published != 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

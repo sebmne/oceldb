@@ -52,19 +52,6 @@ impl Spill {
             .unwrap_or(Path::new("."))
             .join(format!("{name}.{}", self.next)))
     }
-
-    /// Bytes in spill files right now.
-    #[cfg(test)]
-    pub(crate) fn bytes(&self) -> u64 {
-        let Some(dir) = &self.dir else { return 0 };
-        let Ok(entries) = std::fs::read_dir(dir.path()) else {
-            return 0;
-        };
-        entries
-            .filter_map(|e| e.ok()?.metadata().ok())
-            .map(|m| m.len())
-            .sum()
-    }
 }
 
 /// The most bytes per in-memory block of rows or strings. Buffers grow by

@@ -1,0 +1,48 @@
+[project]
+name = "oceldb"
+# The version is the one in ../Cargo.toml.
+dynamic = ["version"]
+description = "Immutable object-centric event logs, stored as memory-mapped columns"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE.txt"]
+authors = [{ name = "Sebastian Menne" }]
+keywords = ["ocel", "process mining", "event log", "xes"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Typing :: Typed",
+]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/sebmne/oceldb"
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "maturin>=1.9,<2",
+    "mypy>=1.18",
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+module-name = "oceldb"
+
+[tool.uv]
+# Rebuild when Rust code changes.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "src/**/*.rs" },
+    { file = "../Cargo.toml" },
+    { file = "../src/**/*.rs" },
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

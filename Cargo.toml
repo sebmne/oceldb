@@ -1,10 +1,24 @@
+[workspace]
+members = ["python"]
+
+# The crate and the Python package are released together, see RELEASING.md.
+[workspace.package]
+version = "0.11.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/sebmne/oceldb"
+
 [package]
 name = "oceldb"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "An immutable object-centric event log, stored as memory-mapped columns"
-license = "MIT"
-publish = false
+readme = "README.md"
+keywords = ["ocel", "process-mining", "event-log", "xes"]
+categories = ["data-structures", "parser-implementations"]
+include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE"]
 
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }

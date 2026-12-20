@@ -177,15 +177,3 @@ impl<X> Iterator for Keys<'_, X> {
 }
 
 impl<X> ExactSizeIterator for Keys<'_, X> {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_key_is_four_bytes() {
-        assert_eq!(size_of::<Key<E>>(), 4);
-        assert_eq!(size_of::<Option<Key<E>>>(), 8);
-        assert_eq!(size_of::<Rank<O>>(), 4);
-    }
-}

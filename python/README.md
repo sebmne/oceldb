@@ -1,0 +1,62 @@
+# oceldb for Python
+
+Read, traverse and export object-centric event logs (OCEL 2.0). The log is
+stored as memory-mapped columns, so it can be larger than RAM.
+
+```bash
+pip install oceldb
+```
+
+These are bindings of the Rust crate [oceldb](https://crates.io/crates/oceldb)
+with the same names.
+
+> **Version 0.11 is a rewrite.** It shares no API with 0.10, which was built
+> on Polars, and has no queries yet. Pin `oceldb<0.11` to stay on the old one.
+
+```python
+from oceldb import OCEL
+
+ocel = OCEL.read("orders.json")       # JSON, XML, SQLite or XES
+print(ocel)                           # its activities and object types
+print(ocel.events())                  # a table of events
+
+order = ocel.object("o1")             # None if there is no such object
+for link in order.links():
+    event = link.event()
+    print(event.time(), event.activity().name())
+
+order.history("status")               # [(None, 'open'), (datetime(...), 'paid')]
+ocel.export("orders.sqlite")
+```
+
+Import options and a report of warnings come with an importer:
+
+```python
+loans, report = OCEL.importer().case_type("loan").import_("loans.xes")
+for warning in report.warnings():
+    print(warning.issue, warning.count, warning.examples)
+```
+
+## Differences from Rust
+
+| Rust | Python |
+| --- | --- |
+| `Importer::import` | `import_`, as `import` is a keyword |
+| `Option` | The value or `None` |
+| `Timestamp` | `datetime` in UTC. A `datetime` without a time zone is rejected |
+| `EffectiveTime::Initial` | `None` |
+| `DataType`, `Issue` | Their names as `str`, such as `"float"` |
+| `Values` | A `dict` from field name to value |
+| `Links`, `Relations`, `Fields`, `History` | A `list` |
+| `FieldError` | `KeyError` |
+| `ImportError::Rejected` | `RejectedError` with `issue` and `detail` |
+
+`OCEL.builder()` is not available yet.
+
+## Development
+
+```bash
+uv sync
+uv run maturin develop
+uv run pytest
+```

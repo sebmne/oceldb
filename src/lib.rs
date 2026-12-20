@@ -94,6 +94,7 @@
 //   ocel.rs     OCEL: the log and its entry points
 //   api/        the handles, one file per kind of record, and value.rs
 //               (Value, DataType, Timestamp, EffectiveTime)
+//   query/      logical plans over OCEL records and their identities
 //   store/      how a log is stored: the attributed C-set, read.rs (the
 //               typed reads api/ uses), and build/, the only code that
 //               writes one (OCELBuilder, sorting on disk past its limit)
@@ -108,6 +109,7 @@
 mod api;
 pub mod io;
 mod ocel;
+mod query;
 mod store;
 
 pub use api::{

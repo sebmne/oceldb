@@ -14,14 +14,13 @@ with logs larger than RAM.
 
 ## Quick start
 
-oceldb is under development. To use it from a local checkout, add a path
-dependency to your application's `Cargo.toml`. Adjust the path to the
-directory containing oceldb's `Cargo.toml`.
-
-```toml
-[dependencies]
-oceldb = { path = "../oceldb" }
+```sh
+cargo add oceldb
 ```
+
+There is also a [Python package](https://pypi.org/project/oceldb/) with the
+same API. oceldb is under development, so a new minor version can change the
+API and the format of stores.
 
 ### Read and export a log
 

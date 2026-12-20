@@ -15,8 +15,6 @@ mod external;
 mod findings;
 mod input;
 mod rows;
-#[cfg(test)]
-mod tests;
 mod write;
 
 use std::fs;

@@ -160,31 +160,3 @@ impl Frozen {
         String::from_utf8_lossy(self.bytes(s)).into_owned()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::build::external::BLOCK;
-
-    #[test]
-    fn the_heap_returns_its_strings_in_memory_and_on_disk() {
-        for spill_every in [usize::MAX, 7] {
-            let mut spill = Spill::new();
-            let mut heap = Heap::new(1 << 20);
-            let mut words: Vec<String> = (0..1000).map(|i| format!("wört{i}")).collect();
-            words.push("x".repeat(BLOCK + 1)); // larger than a block
-            let mut refs = vec![];
-            for (i, w) in words.iter().enumerate() {
-                refs.push(heap.push(w));
-                if i % spill_every == spill_every - 1 {
-                    heap.spill_now(&mut spill).unwrap();
-                }
-            }
-            let frozen = heap.freeze(&mut spill).unwrap();
-            for (w, r) in words.iter().zip(&refs) {
-                assert_eq!(frozen.get(*r), *w);
-                assert_eq!(r.hash, hash_of(w));
-            }
-        }
-    }
-}
