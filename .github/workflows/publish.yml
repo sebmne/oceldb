@@ -1,5 +1,5 @@
-# Publishes the crate and the Python package when a GitHub release is
-# published. Started by hand, it only builds and tests the packages.
+# Publishes the Python package, and the crate once that is turned on, when
+# a GitHub release is published. Started by hand, it only builds and tests the packages.
 # PyPI and crates.io trust this file by its name, so do not rename it.
 name: Publish
 
@@ -114,7 +114,9 @@ jobs:
           skip-existing: true
 
   crates-io:
-    if: github.event_name == 'release'
+    # Off until the first version is on crates.io, see RELEASING.md. Turn it
+    # on with the repository variable PUBLISH_CRATE set to true.
+    if: github.event_name == 'release' && vars.PUBLISH_CRATE == 'true'
     needs: [ci, wheels, sdist]
     runs-on: ubuntu-latest
     permissions:

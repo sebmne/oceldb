@@ -49,6 +49,20 @@ for edge in dfg.without_divergence().edges():
     print(edge.otype(), edge.source(), edge.target(), edge.count())
 ```
 
+The Inductive Miner turns the graph into a process tree. Leave out rare
+behaviour by filtering the graph first:
+
+```python
+from oceldb import inductive
+
+tree = inductive(dfg.without_rare_edges(0.2))
+print(tree.notation())                # such as →(place, ×(pay, τ), ship)
+```
+
+In Jupyter, graphs and trees are drawn if [Graphviz](https://graphviz.org) is
+installed, with their tables below. `to_dot()` returns the DOT text for other
+tools.
+
 ## Differences from Rust
 
 | Rust | Python |
