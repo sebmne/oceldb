@@ -6,7 +6,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from oceldb import OCDFG, OCEL, Direction, RejectedError
+from oceldb import OCEL, Direction, ProcessTree, RejectedError, directly_follows, inductive, involvement
 
 UTC = timezone.utc
 
@@ -228,21 +228,54 @@ def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
     path = tmp_path / "log.json"
     path.write_text(json.dumps(log))
     ocel = OCEL.read(path)
-    dfg = OCDFG.discover(ocel)
+    dfg = directly_follows(ocel)
     (edge,) = dfg.edges()
-    assert edge.otype() == ocel.otype("fork")
-    assert edge.source() == edge.target() == ocel.activity("weigh")
+    assert edge.otype() == "fork"
+    assert edge.source() == edge.target() == "weigh"
+    assert len(ocel.activity(edge.source()).events()) == 2
     assert edge.count() == 1
     assert edge.mean_duration() == edge.min_duration() == timedelta(minutes=3)
     assert repr(edge) == 'Edge("weigh", "weigh", otype="fork", count=1)'
     fork, box = dfg.pairs()
-    assert (fork.activity(), box.otype()) == (edge.source(), ocel.otype("box"))
-    assert (fork.participations(), fork.starts(), fork.ends()) == (2, 1, 1)
-    assert (fork.divergent_events(), box.divergent_events()) == (1, 0)
-    assert (box.related_events(), box.deficient_events()) == (2, 0)
-    assert box.convergent_events() == 0
+    assert (fork.activity(), box.otype()) == ("weigh", "box")
+    assert (fork.involvement().participations(), fork.starts(), fork.ends()) == (2, 1, 1)
+    assert (fork.involvement().divergent_events(), box.involvement().divergent_events()) == (1, 0)
+    assert (box.involvement().related_events(), box.involvement().deficient_events()) == (2, 0)
+    assert not box.involvement().is_convergent()
+    assert fork.involvement().is_divergent()
     assert dfg.without_divergence().edges() == []
+    assert len(dfg.without_rare_edges(0.5).edges()) == 1
     assert str(dfg).startswith("edges: 1\n")
+    assert dfg == directly_follows(OCEL.read(path))
+
+    tree = ProcessTree.looping(ProcessTree.activity("weigh"), ProcessTree.tau()).annotate(involvement(ocel))
+    body, redo = tree.children()
+    assert (tree.kind(), body.leaf().activity(), redo.kind()) == ("loop", "weigh", "tau")
+    assert [(t, of.is_divergent()) for t, of in body.leaf().types()] == [("box", False), ("fork", True)]
+    assert repr(tree).startswith("↺(weigh, τ)\ntypes: 2\n")
+    assert dfg.involvements() == involvement(ocel)
+    assert [(t, a) for t, a, _ in involvement(ocel)] == [("fork", "weigh"), ("box", "weigh")]
+    assert involvement(ocel).get("box", "weigh") == box.involvement()
+    assert involvement(ocel).get("box", "nothing") is None
+    assert dfg.to_dot().startswith("digraph DFG {")
+    assert "<svg" in dfg._repr_html_() or "<pre" in dfg._repr_html_()
+    mined = inductive(dfg)
+    assert "<b>weigh</b>" in mined.to_dot()
+    assert (mined.kind(), mined.leaf().activity()) == ("activity", "weigh")
+    assert mined.leaf().types() == body.leaf().types()
+
+
+def test_process_trees_are_in_normal_form():
+    a, b, c = (ProcessTree.activity(n) for n in "abc")
+    tree = ProcessTree.sequence([a, ProcessTree.sequence([b, ProcessTree.choice([c, a])])])
+    assert tree.notation() == "→(a, b, ×(a, c))"
+    assert tree == ProcessTree.sequence([a, b, ProcessTree.choice([a, c])])
+    assert len({tree, ProcessTree.sequence([a, b, ProcessTree.choice([a, c])])}) == 1
+    assert [n.kind() for n in tree.children()] == ["activity", "activity", "choice"]
+    assert a.children() == [] and a.leaf().types() == []
+    assert ProcessTree.tau().leaf() is None
+    with pytest.raises(ValueError, match="at least two children, not 1"):
+        ProcessTree.choice([a])
 
 
 def test_errors_have_python_types(tmp_path):

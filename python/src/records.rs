@@ -208,6 +208,7 @@ impl Link {
 
 #[pymethods]
 impl Link {
+    /// The event of the link.
     fn event(&self) -> Event {
         Event {
             ocel: self.ocel.clone(),
@@ -215,6 +216,7 @@ impl Link {
         }
     }
 
+    /// The object of the link.
     fn object(&self) -> Object {
         Object {
             ocel: self.ocel.clone(),
@@ -259,6 +261,7 @@ impl Relation {
 
 #[pymethods]
 impl Relation {
+    /// The object the relation starts at.
     fn source(&self) -> Object {
         Object {
             ocel: self.ocel.clone(),
@@ -266,6 +269,7 @@ impl Relation {
         }
     }
 
+    /// The object the relation leads to.
     fn target(&self) -> Object {
         Object {
             ocel: self.ocel.clone(),

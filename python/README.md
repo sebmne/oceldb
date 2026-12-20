@@ -41,12 +41,12 @@ The object-centric directly-follows graph shows which activities follow each
 other for the objects of each type:
 
 ```python
-from oceldb import OCDFG
+from oceldb import directly_follows
 
-dfg = OCDFG.discover(ocel)
+dfg = directly_follows(ocel)
 print(dfg)                            # its edges, and how activities involve types
 for edge in dfg.without_divergence().edges():
-    print(edge.otype().name(), edge.source().name(), edge.target().name(), edge.count())
+    print(edge.otype(), edge.source(), edge.target(), edge.count())
 ```
 
 ## Differences from Rust
@@ -58,7 +58,9 @@ for edge in dfg.without_divergence().edges():
 | `Timestamp` | `datetime` in UTC. A `datetime` without a time zone is rejected |
 | `EffectiveTime::Initial` | `None` |
 | `Duration` | `timedelta` |
-| `discovery::OCDFG` | `OCDFG`, directly in `oceldb` |
+| `ProcessTree::sequence([a, b])` and the like | A `list`, which raises `ValueError` for fewer than two children |
+| `tree.kind()` with `Kind::Loop { body, redo }` and the like | `tree.kind()` as a `str`, such as `"loop"`, with `tree.children()` and `tree.leaf()` |
+| `discovery::directly_follows`, `discovery::involvement`, `discovery::inductive` and the models | `directly_follows`, `involvement`, `inductive`, `DFG`, `Involvements`, `ProcessTree`, directly in `oceldb` |
 | `DataType`, `Issue` | Their names as `str`, such as `"float"` |
 | `Values` | A `dict` from field name to value |
 | `Links`, `Relations`, `Fields`, `History` | A `list` |

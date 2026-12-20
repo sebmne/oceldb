@@ -94,7 +94,8 @@
 //   ocel.rs     OCEL: the log and its entry points
 //   api/        the handles, one file per kind of record, and value.rs
 //               (Value, DataType, Timestamp, EffectiveTime)
-//   discovery/  process models made from a log, such as the OC-DFG
+//   models/     process models as plain data, such as the DFG
+//   discovery/  functions from a log to a model, and graph algorithms
 //   display/    how logs and models print, as tables
 //   store/      how a log is stored: the attributed C-set, read.rs (the
 //               typed reads api/ uses), and build/, the only code that
@@ -111,6 +112,7 @@ mod api;
 pub mod discovery;
 mod display;
 pub mod io;
+pub mod models;
 mod ocel;
 mod store;
 

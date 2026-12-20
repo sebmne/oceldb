@@ -3,9 +3,9 @@
 use std::fmt::{self, Display, Formatter};
 
 use super::table::{TYPES, Table, span, thousands};
-use crate::discovery::OCDFG;
+use crate::models::DFG;
 
-impl Display for OCDFG {
+impl Display for DFG {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let table = Table {
             title: "edges",
@@ -14,9 +14,9 @@ impl Display for OCDFG {
         };
         table.write(f, self.edges(), |edge, _| {
             [
-                edge.otype().name().to_owned(),
-                edge.source().name().to_owned(),
-                edge.target().name().to_owned(),
+                edge.otype().to_owned(),
+                edge.source().to_owned(),
+                edge.target().to_owned(),
                 thousands(edge.count()),
                 span(edge.mean_duration()),
             ]
@@ -38,14 +38,14 @@ impl Display for OCDFG {
         };
         table.write(f, self.pairs(), |pair, _| {
             [
-                pair.otype().name().to_owned(),
-                pair.activity().name().to_owned(),
-                thousands(pair.participations()),
+                pair.otype().to_owned(),
+                pair.activity().to_owned(),
+                thousands(pair.involvement().participations()),
                 thousands(pair.starts()),
                 thousands(pair.ends()),
-                thousands(pair.convergent_events()),
-                thousands(pair.deficient_events()),
-                thousands(pair.divergent_events()),
+                thousands(pair.involvement().convergent_events()),
+                thousands(pair.involvement().deficient_events()),
+                thousands(pair.involvement().divergent_events()),
             ]
         })
     }

@@ -1,9 +1,14 @@
 //! Discover process models from a log.
 //!
-//! A model is a type of its own that is made from a log, such as
-//! [`OCDFG::discover`]. It keeps a clone of the log, so its handles lead
-//! back to activities, object types and their records.
+//! Each method is a function from a log, or from another model, to a model
+//! in [`crate::models`].
+//!
+//! `graph.rs` holds algorithms on plain weighted graphs that the methods and
+//! the filters of the models share.
 
-mod ocdfg;
+mod directly_follows;
+pub(crate) mod graph;
+mod inductive;
 
-pub use ocdfg::{Edge, OCDFG, Pair};
+pub use directly_follows::{directly_follows, involvement};
+pub use inductive::inductive;

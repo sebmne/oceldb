@@ -87,3 +87,40 @@ pub(crate) fn html(tables: impl Display) -> String {
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
     format!("<pre style=\"white-space: pre; overflow-x: auto\">{text}</pre>")
 }
+
+/// A model for Jupyter: drawn by Graphviz if its `dot` program is
+/// installed, with the tables below. Without it, only the tables.
+pub(crate) fn drawing(py: Python<'_>, dot: &str, tables: impl Display) -> String {
+    let tables = html(tables);
+    match py.detach(|| svg(dot)) {
+        Some(svg) => format!(
+            "<div style=\"overflow-x: auto\">{svg}</div>\
+             <details><summary>tables</summary>{tables}</details>"
+        ),
+        None => tables,
+    }
+}
+
+/// The graph drawn as SVG by `dot`, unless it can't be run.
+fn svg(dot: &str) -> Option<String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("dot")
+        .arg("-Tsvg")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // Written while dot reads, so a large graph can't block both.
+    let mut input = child.stdin.take()?;
+    let dot = dot.to_owned();
+    let writer = std::thread::spawn(move || input.write_all(dot.as_bytes()));
+    let output = child.wait_with_output().ok()?;
+    writer.join().ok()?.ok()?;
+    let svg = String::from_utf8(output.stdout).ok()?;
+    // Jupyter needs the drawing itself, not the XML header before it.
+    let start = svg.find("<svg")?;
+    output.status.success().then(|| svg[start..].to_owned())
+}

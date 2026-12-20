@@ -54,6 +54,7 @@ pub(crate) fn activity<'a>(ocel: &'a OCEL, name: &str) -> PyResult<oceldb::Activ
 
 #[pymethods]
 impl Activity {
+    /// The name, unique among the activities of the log.
     fn name(&self) -> &str {
         &self.name
     }
@@ -107,6 +108,7 @@ pub(crate) fn otype<'a>(ocel: &'a OCEL, name: &str) -> PyResult<oceldb::OType<'a
 
 #[pymethods]
 impl OType {
+    /// The name, unique among the object types of the log.
     fn name(&self) -> &str {
         &self.name
     }
@@ -149,6 +151,7 @@ impl Field {
 
 #[pymethods]
 impl Field {
+    /// The name, unique among the fields of its declaration.
     fn name(&self) -> &str {
         &self.name
     }
