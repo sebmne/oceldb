@@ -161,30 +161,36 @@ impl<'a> Part<'a> {
         parts
     }
 
-    /// How often objects enter the part: its starts.
-    pub(super) fn entries(&self) -> u64 {
-        self.starts.iter().sum()
+    /// Whether objects do the only activity of the part about once, for
+    /// the single activity base case of IMf.
+    ///
+    /// Of the objects that pass the part, each either skips it, does the
+    /// activity once, or repeats it. Leemans estimates p̂ as the passes
+    /// divided by the passes and activities together. It is ½ if all do
+    /// the activity exactly once, and the activity is about once if p̂ is
+    /// within `ratio` of ½.
+    pub(super) fn about_once(&self, ratio: f64) -> bool {
+        let entries: u64 = self.starts.iter().sum();
+        let again: u64 = self.arcs.iter().map(|&(_, _, n)| n).sum();
+        let passes = (entries + self.skips) as f64;
+        let activities = (entries + again) as f64;
+        (passes / (passes + activities) - 0.5).abs() < ratio
     }
 
     /// The part without rare behaviour, for the filter of IMf.
     ///
-    /// Keeps an edge if it was taken at least `ratio` times as often as
-    /// the most frequent edge from the same node, and a start or an end
-    /// if it is at least `ratio` times the most frequent one. The most
-    /// frequent ones always stay.
+    /// Keeps a start if it is at least `ratio` times the most frequent
+    /// start. From each node, keeps an edge and the end if they are at
+    /// least `ratio` times the most frequent of the edges and the end of
+    /// that node. The most frequent ones always stay.
     pub(super) fn without_rare(&self, ratio: f64) -> Self {
-        let mut highest = vec![0; self.names.len()];
+        // The end counts as one of the ways to leave a node.
+        let mut highest = self.ends.clone();
         for &(a, _, n) in &self.arcs {
             highest[a] = n.max(highest[a]);
         }
         let frequent = |n: u64, most: u64| n as f64 >= ratio * most as f64;
-        let only = |counts: &[u64]| -> Vec<u64> {
-            let most = counts.iter().copied().max().unwrap_or(0);
-            counts
-                .iter()
-                .map(|&n| if frequent(n, most) { n } else { 0 })
-                .collect()
-        };
+        let most_starts = self.starts.iter().copied().max().unwrap_or(0);
         Self {
             names: self.names.clone(),
             arcs: self
@@ -193,8 +199,14 @@ impl<'a> Part<'a> {
                 .copied()
                 .filter(|&(a, _, n)| frequent(n, highest[a]))
                 .collect(),
-            starts: only(&self.starts),
-            ends: only(&self.ends),
+            starts: self
+                .starts
+                .iter()
+                .map(|&n| if frequent(n, most_starts) { n } else { 0 })
+                .collect(),
+            ends: (self.ends.iter().zip(&highest))
+                .map(|(&n, &most)| if frequent(n, most) { n } else { 0 })
+                .collect(),
             skips: self.skips,
         }
     }

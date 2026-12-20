@@ -192,19 +192,20 @@ fn noise_is_left_out_in_each_part() {
             .mine(ocel)
             .notation()
     };
-    // One order of ten skips pay: rare at 0.2, not at 0.05.
+    // One order of ten skips pay. Pay is about once: p̂ = 10 / 19 is
+    // within 0.2 of ½, but not within 0.01.
     let skip = orders(1, &["place", "ship"]);
     assert_eq!(mine(&skip, 0.0), "→(place, ×(pay, τ), ship)");
-    assert_eq!(mine(&skip, 0.05), "→(place, ×(pay, τ), ship)");
+    assert_eq!(mine(&skip, 0.01), "→(place, ×(pay, τ), ship)");
     assert_eq!(mine(&skip, 0.2), "→(place, pay, ship)");
-    // Three of ten are not rare at 0.2.
+    // Seven of ten skip it: p̂ = 10 / 13 is not within 0.2 of ½.
     assert_eq!(
-        mine(&orders(3, &["place", "ship"]), 0.2),
+        mine(&orders(7, &["place", "ship"]), 0.2),
         "→(place, ×(pay, τ), ship)"
     );
-    // One order pays twice. The loop is a cut, so it stays, but nobody
-    // skips paying again.
+    // One order pays again after shipping. Nine of ten end after ship, so
+    // the edge back to pay is rare next to the end.
     let again = orders(1, &["place", "pay", "ship", "pay"]);
     assert_eq!(mine(&again, 0.0), "→(place, ↺(→(pay, ×(ship, τ)), τ))");
-    assert_eq!(mine(&again, 0.2), "→(place, ↺(→(pay, ship), τ))");
+    assert_eq!(mine(&again, 0.2), "→(place, pay, ship)");
 }

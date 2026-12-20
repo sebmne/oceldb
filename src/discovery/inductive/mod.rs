@@ -92,15 +92,17 @@ impl InductiveMiner {
     /// Sets how rare an edge may be before the miner leaves it out.
     ///
     /// The miner filters in each part of the graph, as the Inductive Miner
-    /// – infrequent (IMf) does:
+    /// – infrequent (IMf) of Leemans does:
     ///
-    /// - A part that objects skip less than `ratio` times as often as they
-    ///   pass through it may not be skipped.
     /// - The miner first looks for a cut in the part as it is. Only if
-    ///   there is none, it leaves out the edges that were taken less than
-    ///   `ratio` times as often as the most frequent edge from the same
-    ///   activity, and the starts and ends rarer than `ratio` times the
-    ///   most frequent one, and looks again.
+    ///   there is none, it leaves out the starts rarer than `ratio` times
+    ///   the most frequent start, and from each activity the edges and the
+    ///   end rarer than `ratio` times the most frequent of them, and looks
+    ///   again.
+    /// - A single activity that objects do about once, that is skip about
+    ///   as often as they repeat it, becomes the activity alone instead of
+    ///   a loop or a choice with τ. "About" is within `ratio` of an even
+    ///   share.
     ///
     /// Edges that divergence explains are never part of the graph.
     ///
@@ -156,13 +158,14 @@ impl InductiveMiner {
     /// The tree of one part: a base case, a cut, a cut after leaving out
     /// rare behaviour, or a fall-through, in this order.
     fn mine_part(&self, part: Part<'_>) -> ProcessTree {
+        if let [name] = part.names.as_slice()
+            && self.noise > 0.0
+            && part.about_once(self.noise)
+        {
+            return ProcessTree::activity(name);
+        }
         if part.skips > 0 {
-            // A rare skip is noise, as are rare empty traces for IMf.
-            let rare = (part.skips as f64) < self.noise * (part.skips + part.entries()) as f64;
             let rest = Part { skips: 0, ..part };
-            if rare {
-                return self.mine_part(rest);
-            }
             if rest.names.is_empty() {
                 return ProcessTree::tau();
             }
