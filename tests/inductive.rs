@@ -173,3 +173,38 @@ fn random_logs_keep_every_activity_once() {
         );
     }
 }
+
+/// Ten orders, the first ones with other steps.
+fn orders(others: usize, other: &[&str]) -> OCEL {
+    let usual = ["place", "pay", "ship"];
+    let log: Vec<(String, &[&str])> = (0..10)
+        .map(|i| (format!("o{i}"), if i < others { other } else { &usual[..] }))
+        .collect();
+    let log: Vec<(&str, &[&str])> = log.iter().map(|(o, t)| (o.as_str(), *t)).collect();
+    traces(&log)
+}
+
+#[test]
+fn noise_is_left_out_in_each_part() {
+    let mine = |ocel: &OCEL, noise: f64| {
+        InductiveMiner::new()
+            .noise_threshold(noise)
+            .mine(ocel)
+            .notation()
+    };
+    // One order of ten skips pay: rare at 0.2, not at 0.05.
+    let skip = orders(1, &["place", "ship"]);
+    assert_eq!(mine(&skip, 0.0), "→(place, ×(pay, τ), ship)");
+    assert_eq!(mine(&skip, 0.05), "→(place, ×(pay, τ), ship)");
+    assert_eq!(mine(&skip, 0.2), "→(place, pay, ship)");
+    // Three of ten are not rare at 0.2.
+    assert_eq!(
+        mine(&orders(3, &["place", "ship"]), 0.2),
+        "→(place, ×(pay, τ), ship)"
+    );
+    // One order pays twice. The loop is a cut, so it stays, but nobody
+    // skips paying again.
+    let again = orders(1, &["place", "pay", "ship", "pay"]);
+    assert_eq!(mine(&again, 0.0), "→(place, ↺(→(pay, ×(ship, τ)), τ))");
+    assert_eq!(mine(&again, 0.2), "→(place, ↺(→(pay, ship), τ))");
+}
