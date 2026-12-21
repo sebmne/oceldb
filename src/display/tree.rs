@@ -10,10 +10,8 @@ impl Display for ProcessTree {
         writeln!(f, "{}", self.notation())?;
         let types: Vec<_> = self
             .leaves()
-            .flat_map(|leaf| {
-                leaf.types()
-                    .map(move |(otype, of)| (leaf.activity(), otype, of))
-            })
+            .filter_map(|leaf| leaf.activity().map(|activity| (activity, leaf)))
+            .flat_map(|(activity, leaf)| leaf.types().map(move |(otype, of)| (activity, otype, of)))
             .collect();
         if types.is_empty() {
             return Ok(());

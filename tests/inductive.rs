@@ -120,7 +120,7 @@ fn types_are_mined_together_without_divergence() {
     let Kind::Sequence([_, weigh]) = tree.kind() else {
         panic!("{tree:?}");
     };
-    let Kind::Activity(weigh) = weigh.kind() else {
+    let Kind::Leaf(weigh) = weigh.kind() else {
         panic!("{tree:?}");
     };
     let types: Vec<_> = weigh
@@ -132,7 +132,7 @@ fn types_are_mined_together_without_divergence() {
 
 fn leaves(tree: &ProcessTree) -> Vec<String> {
     tree.leaves()
-        .map(|leaf| leaf.activity().to_owned())
+        .filter_map(|leaf| leaf.activity().map(str::to_owned))
         .collect()
 }
 
@@ -277,4 +277,28 @@ fn rare_convergence_is_noise() {
     assert!(arc(0.05).is_variable());
     assert!(!arc(0.2).is_variable());
     assert!(!arc(0.2).is_optional());
+}
+
+#[test]
+fn only_the_types_that_skip_take_the_tau() {
+    // Boxes are packed and shipped, one order of two is paid.
+    let t = Timestamp::from_unix_micros;
+    let ocel = OCEL::builder()
+        .object("o1", "order")
+        .object("o2", "order")
+        .object("b", "box")
+        .event("e1", "pay", t(0))
+        .event("e2", "ship", t(1))
+        .event("e3", "ship", t(2))
+        .link("e1", "o1", None)
+        .link("e2", "o1", None)
+        .link("e2", "b", None)
+        .link("e3", "o2", None)
+        .build()
+        .unwrap();
+    let tree = InductiveMiner::new().mine(&ocel);
+    assert_eq!(tree.notation(), "→(×(pay, τ), ship)");
+    let tau = tree.leaves().find(|leaf| leaf.is_silent()).unwrap();
+    let types: Vec<_> = tau.types().map(|(otype, _)| otype).collect();
+    assert_eq!(types, ["order"]);
 }

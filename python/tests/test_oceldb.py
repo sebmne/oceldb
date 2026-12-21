@@ -258,7 +258,7 @@ def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
 
     tree = ProcessTree.looping(ProcessTree.activity("weigh"), ProcessTree.tau()).annotate(Involvements(ocel))
     body, redo = tree.children()
-    assert (tree.kind(), body.leaf().activity(), redo.kind()) == ("loop", "weigh", "tau")
+    assert (tree.kind(), body.leaf().activity(), redo.leaf().is_silent()) == ("loop", "weigh", True)
     assert [(t, of.is_divergent()) for t, of in body.leaf().types()] == [("box", False), ("fork", True)]
     assert repr(tree).startswith("↺(weigh, τ)\ntypes: 2\n")
     assert dfg.involvements() == Involvements(ocel)
@@ -276,7 +276,7 @@ def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
     assert InductiveMiner().resource_types() is None
     assert repr(miner) == 'InductiveMiner().divergence_threshold(0.5).resources(["truck"])'
     assert "<b>weigh</b>" in mined.to_dot()
-    assert (mined.kind(), mined.leaf().activity()) == ("activity", "weigh")
+    assert (mined.kind(), mined.leaf().activity()) == ("leaf", "weigh")
     assert mined.leaf().types() == body.leaf().types()
 
 
@@ -286,9 +286,12 @@ def test_process_trees_are_in_normal_form():
     assert tree.notation() == "→(a, b, ×(a, c))"
     assert tree == ProcessTree.sequence([a, b, ProcessTree.choice([a, c])])
     assert len({tree, ProcessTree.sequence([a, b, ProcessTree.choice([a, c])])}) == 1
-    assert [n.kind() for n in tree.children()] == ["activity", "activity", "choice"]
+    assert [n.kind() for n in tree.children()] == ["leaf", "leaf", "choice"]
     assert a.children() == [] and a.leaf().types() == []
-    assert ProcessTree.tau().leaf() is None
+    tau = ProcessTree.tau().leaf()
+    assert tau is not None and tau.activity() is None and tau.is_silent()
+    skip = ProcessTree.choice([ProcessTree.skip(["b"]), ProcessTree.skip(["a"])])
+    assert [t for t, _ in skip.leaf().types()] == ["a", "b"]
     assert a.leaf().arc("order") is None
     with pytest.raises(ValueError, match="at least two children, not 1"):
         ProcessTree.choice([a])

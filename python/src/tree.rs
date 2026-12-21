@@ -135,10 +135,17 @@ impl ProcessTree {
         Self::new(models::ProcessTree::activity(name))
     }
 
-    /// A silent leaf that executes nothing.
+    /// A silent leaf that executes nothing, without object types.
     #[staticmethod]
     fn tau() -> Self {
         Self::new(models::ProcessTree::tau())
+    }
+
+    /// A silent leaf that objects of ``types`` may take, such as to skip a
+    /// part of the tree.
+    #[staticmethod]
+    fn skip(types: Vec<String>) -> Self {
+        Self::new(models::ProcessTree::skip(types))
     }
 
     /// The children one after the other. Raises ``ValueError`` for fewer
@@ -167,16 +174,15 @@ impl ProcessTree {
         Self::operator(Operator::Loop, vec![body, redo])
     }
 
-    /// ``"sequence"``, ``"choice"``, ``"concurrency"``, ``"loop"``,
-    /// ``"activity"`` or ``"tau"``.
+    /// ``"sequence"``, ``"choice"``, ``"concurrency"``, ``"loop"`` or
+    /// ``"leaf"``.
     fn kind(&self) -> &'static str {
         match self.0.kind() {
             Kind::Sequence(_) => "sequence",
             Kind::Choice(_) => "choice",
             Kind::Concurrency(_) => "concurrency",
             Kind::Loop { .. } => "loop",
-            Kind::Activity(_) => "activity",
-            _ => "tau",
+            _ => "leaf",
         }
     }
 
@@ -191,10 +197,10 @@ impl ProcessTree {
         children.into_iter().map(Self::new).collect()
     }
 
-    /// The leaf with an activity, otherwise ``None``.
+    /// The leaf, an activity or ``τ``, or ``None`` for an operator.
     fn leaf(&self) -> Option<Leaf> {
         match self.0.kind() {
-            Kind::Activity(leaf) => Some(Leaf(leaf.clone())),
+            Kind::Leaf(leaf) => Some(Leaf(leaf.clone())),
             _ => None,
         }
     }
@@ -229,15 +235,20 @@ impl ProcessTree {
     }
 }
 
-/// A leaf that executes an activity.
+/// A leaf of a process tree: an activity, or ``τ``, which executes nothing.
 #[pyclass(frozen, module = "oceldb")]
 pub(crate) struct Leaf(models::Leaf);
 
 #[pymethods]
 impl Leaf {
-    /// The name of the activity.
-    fn activity(&self) -> &str {
+    /// The name of the activity, or ``None`` for ``τ``.
+    fn activity(&self) -> Option<&str> {
         self.0.activity()
+    }
+
+    /// Whether the leaf is ``τ``, which executes nothing.
+    fn is_silent(&self) -> bool {
+        self.0.is_silent()
     }
 
     /// The object types the activity involves, sorted by name, with how it
@@ -253,7 +264,10 @@ impl Leaf {
     }
 
     fn __repr__(&self) -> String {
-        format!("Leaf({:?})", self.0.activity())
+        match self.0.activity() {
+            Some(activity) => format!("Leaf({activity:?})"),
+            None => "Leaf(τ)".to_owned(),
+        }
     }
 }
 

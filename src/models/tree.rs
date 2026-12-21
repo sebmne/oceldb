@@ -19,7 +19,9 @@ use super::{Involvement, Involvements};
 /// - `×` has at most one `τ`, and `×(τ, τ)` is `τ`.
 ///
 /// An activity may occur in several leaves. A leaf has the object types of
-/// its activity once the tree is [annotated](Self::annotate).
+/// its activity once the tree is [annotated](Self::annotate). A silent leaf,
+/// `τ`, has the object types that may take it, which the notation does not
+/// show.
 ///
 /// A tree is a recursive value. One that is tens of thousands of levels
 /// deep can exhaust the stack when it is compared, annotated, written or
@@ -60,11 +62,10 @@ use super::{Involvement, Involvements};
 pub struct ProcessTree(Node);
 
 /// The tree behind [`ProcessTree`], which keeps it in normal form. Leaves
-/// sort first, by name.
+/// sort first, by name, and `τ` after the activities.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Node {
-    Activity(Leaf),
-    Tau,
+    Leaf(Leaf),
     Operator(Operator, Vec<ProcessTree>),
 }
 
@@ -81,7 +82,7 @@ enum Node {
 /// /// The number of silent leaves.
 /// fn taus(tree: &T) -> usize {
 ///     match tree.kind() {
-///         Kind::Tau => 1,
+///         Kind::Leaf(leaf) => usize::from(leaf.is_silent()),
 ///         Kind::Sequence(children) | Kind::Choice(children) | Kind::Concurrency(children) => {
 ///             children.iter().map(taus).sum()
 ///         }
@@ -109,17 +110,17 @@ pub enum Kind<'a> {
         /// The part between two executions of the body.
         redo: &'a ProcessTree,
     },
-    /// A leaf that executes an activity.
-    Activity(&'a Leaf),
-    /// A silent leaf, `τ`.
-    Tau,
+    /// A leaf: an activity, or `τ`, which executes nothing.
+    Leaf(&'a Leaf),
 }
 
-/// A leaf that executes an activity.
+/// A leaf of a [`ProcessTree`]: an activity, or `τ`, which executes
+/// nothing.
 ///
-/// Obtained from [`ProcessTree::leaves`] or [`Kind::Activity`]. After
+/// Obtained from [`ProcessTree::leaves`] or [`Kind::Leaf`]. After
 /// [`ProcessTree::annotate`], a leaf knows how its activity involves each
-/// object type.
+/// object type. A `τ` has the object types that may take it, such as the
+/// types that may skip a part of the tree.
 ///
 /// # Examples
 ///
@@ -139,27 +140,50 @@ pub enum Kind<'a> {
 ///
 /// let tree = InductiveMiner::new().mine(&ocel);
 /// let leaf = tree.leaves().next().unwrap();
-/// assert_eq!(leaf.activity(), "place");
+/// assert_eq!(leaf.activity(), Some("place"));
 /// let types: Vec<_> = leaf.types().map(|(otype, of)| (otype, of.is_convergent())).collect();
 /// assert_eq!(types, [("item", true), ("order", false)]);
 /// # Ok::<(), oceldb::BuildError>(())
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Leaf {
-    activity: Box<str>,
+    /// `None` for `τ`.
+    activity: Option<Box<str>>,
     /// Sorted by name.
     types: Vec<Involved>,
 }
 
+/// Activities sort by name, `τ` after them.
+impl Ord for Leaf {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let key = |leaf: &Self| (leaf.activity.is_none(), leaf.activity.clone());
+        key(self)
+            .cmp(&key(other))
+            .then_with(|| self.types.cmp(&other.types))
+    }
+}
+
+impl PartialOrd for Leaf {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 impl Leaf {
-    /// Returns the name of the activity.
-    pub fn activity(&self) -> &str {
-        &self.activity
+    /// Returns the name of the activity, or `None` for `τ`.
+    pub fn activity(&self) -> Option<&str> {
+        self.activity.as_deref()
+    }
+
+    /// Returns whether the leaf is `τ`, which executes nothing.
+    pub fn is_silent(&self) -> bool {
+        self.activity.is_none()
     }
 
     /// Returns the object types the activity involves, sorted by name, with
     /// how it involves them. Empty unless the tree is
-    /// [annotated](ProcessTree::annotate).
+    /// [annotated](ProcessTree::annotate). For `τ`, the types that may take
+    /// it, with no events.
     pub fn types(&self) -> impl ExactSizeIterator<Item = (&str, Involvement)> + Clone {
         self.types
             .iter()
@@ -167,7 +191,8 @@ impl Leaf {
     }
 
     /// Returns how the activity takes objects of `otype`, or `None` if it
-    /// does not involve the type or the tree is not annotated.
+    /// does not involve the type or the tree is not annotated. A `τ` takes
+    /// one object of each of its types.
     ///
     /// # Examples
     ///
@@ -326,15 +351,41 @@ impl Error for ArityError {}
 impl ProcessTree {
     /// Returns a leaf that executes an activity, without object types.
     pub fn activity(name: &str) -> Self {
-        Self(Node::Activity(Leaf {
-            activity: name.into(),
+        Self(Node::Leaf(Leaf {
+            activity: Some(name.into()),
             types: Vec::new(),
         }))
     }
 
-    /// Returns a silent leaf, `τ`, that executes nothing.
+    /// Returns a silent leaf, `τ`, that executes nothing, without object
+    /// types.
     pub fn tau() -> Self {
-        Self(Node::Tau)
+        Self::skip::<&str>([])
+    }
+
+    /// Returns a silent leaf, `τ`, that objects of `types` may take, such as
+    /// to skip a part of the tree.
+    ///
+    /// ```
+    /// use oceldb::models::{Kind, ProcessTree as T};
+    ///
+    /// let tree = T::choice([T::skip(["container"]), T::skip(["vehicle"])]);
+    /// let Kind::Leaf(tau) = tree.kind() else { unreachable!() };
+    /// let types: Vec<_> = tau.types().map(|(otype, _)| otype).collect();
+    /// assert_eq!(types, ["container", "vehicle"]);
+    /// assert_eq!(tree.notation(), "τ");
+    /// ```
+    pub fn skip<S: AsRef<str>>(types: impl IntoIterator<Item = S>) -> Self {
+        let mut types: Vec<Involved> = types
+            .into_iter()
+            .map(|t| (t.as_ref().into(), Involvement::default(), Arc::default()))
+            .collect();
+        types.sort();
+        types.dedup_by(|a, b| a.0 == b.0);
+        Self(Node::Leaf(Leaf {
+            activity: None,
+            types,
+        }))
     }
 
     /// Returns the children one after the other, `→`.
@@ -348,8 +399,8 @@ impl ProcessTree {
 
     /// Returns a choice of exactly one of the children, `×`.
     ///
-    /// The children are sorted, and only one `τ` stays. A choice between
-    /// `τ` and `τ` is `τ`.
+    /// The children are sorted, and only one `τ` stays, with the object types
+    /// of all of them. A choice between `τ` and `τ` is `τ`.
     pub fn choice<const N: usize>(children: [Self; N]) -> Self {
         const { assert!(N >= 2, "an operator needs at least two children") };
         Self::combine(Operator::Choice, children.into())
@@ -422,8 +473,20 @@ impl ProcessTree {
             flat.sort();
         }
         if operator == Operator::Choice {
-            // Choosing between doing nothing and doing nothing is one choice.
-            flat.dedup_by(|a, b| a.0 == Node::Tau && b.0 == Node::Tau);
+            // Choosing between doing nothing and doing nothing is one choice,
+            // which all their types may take.
+            let silent = |tree: &Self| matches!(&tree.0, Node::Leaf(leaf) if leaf.is_silent());
+            if flat.iter().filter(|c| silent(c)).count() > 1 {
+                let mut types: Vec<Box<str>> = Vec::new();
+                for child in flat.iter().filter(|c| silent(c)) {
+                    if let Node::Leaf(leaf) = &child.0 {
+                        types.extend(leaf.types.iter().map(|(t, _, _)| t.clone()));
+                    }
+                }
+                flat.retain(|c| !silent(c));
+                flat.push(Self::skip(types));
+                flat.sort();
+            }
             if let [only] = flat.as_mut_slice() {
                 return std::mem::replace(only, Self::tau());
             }
@@ -436,15 +499,13 @@ impl ProcessTree {
     /// See [`Kind`] for walking a tree.
     pub fn kind(&self) -> Kind<'_> {
         match &self.0 {
-            Node::Activity(leaf) => Kind::Activity(leaf),
-            Node::Tau => Kind::Tau,
+            Node::Leaf(leaf) => Kind::Leaf(leaf),
             Node::Operator(operator, children) => match (operator, children.as_slice()) {
-                (Operator::Sequence, children) => Kind::Sequence(children),
                 (Operator::Choice, children) => Kind::Choice(children),
                 (Operator::Concurrency, children) => Kind::Concurrency(children),
                 (Operator::Loop, [body, redo]) => Kind::Loop { body, redo },
-                // A loop always has two children.
-                (Operator::Loop, _) => Kind::Tau,
+                // A loop always has two children, so only a sequence is left.
+                (_, children) => Kind::Sequence(children),
             },
         }
     }
@@ -457,17 +518,17 @@ impl ProcessTree {
         }
     }
 
-    /// Returns the leaves with an activity, from left to right.
+    /// Returns the leaves, `τ` included, from left to right.
     ///
-    /// `τ` leaves are left out. An activity in several leaves is returned
-    /// once for each. Walks the tree without recursion.
+    /// An activity in several leaves is returned once for each. Walks the
+    /// tree without recursion.
     ///
     /// ```
     /// use oceldb::models::ProcessTree as T;
     ///
     /// let tree = T::sequence([T::activity("a"), T::tau(), T::activity("b")]);
     /// let names: Vec<_> = tree.leaves().map(|leaf| leaf.activity()).collect();
-    /// assert_eq!(names, ["a", "b"]);
+    /// assert_eq!(names, [Some("a"), None, Some("b")]);
     /// ```
     pub fn leaves(&self) -> impl Iterator<Item = &Leaf> + Clone {
         // The subtrees still to visit, the next one last.
@@ -475,8 +536,7 @@ impl ProcessTree {
         std::iter::from_fn(move || {
             while let Some(tree) = todo.pop() {
                 match &tree.0 {
-                    Node::Activity(leaf) => return Some(leaf),
-                    Node::Tau => {}
+                    Node::Leaf(leaf) => return Some(leaf),
                     Node::Operator(_, children) => todo.extend(children.iter().rev()),
                 }
             }
@@ -488,7 +548,7 @@ impl ProcessTree {
     /// involves, with how it involves them.
     ///
     /// A leaf whose activity involves no type gets none. Types the tree had
-    /// before are replaced. As annotated leaves sort differently, the order
+    /// before are replaced, except those of `τ`, which has no events. As annotated leaves sort differently, the order
     /// of the children of `×` and `∧` may change.
     /// [`InductiveMiner`](crate::discovery::InductiveMiner) returns an
     /// annotated tree.
@@ -535,11 +595,14 @@ impl ProcessTree {
 
     fn with_types(&self, types: &RapidHashMap<&str, Vec<Involved>>) -> Self {
         match &self.0 {
-            Node::Activity(leaf) => Self(Node::Activity(Leaf {
-                activity: leaf.activity.clone(),
-                types: types.get(&*leaf.activity).cloned().unwrap_or_default(),
+            Node::Leaf(Leaf {
+                activity: Some(activity),
+                ..
+            }) => Self(Node::Leaf(Leaf {
+                activity: Some(activity.clone()),
+                types: types.get(&**activity).cloned().unwrap_or_default(),
             })),
-            Node::Tau => Self::tau(),
+            Node::Leaf(tau) => Self(Node::Leaf(tau.clone())),
             // Types take part in the order of the children, so it may change.
             Node::Operator(operator, children) => {
                 let children = children
@@ -564,8 +627,7 @@ impl ProcessTree {
 
     fn write(&self, text: &mut String) {
         match &self.0 {
-            Node::Activity(leaf) => text.push_str(&leaf.activity),
-            Node::Tau => text.push('τ'),
+            Node::Leaf(leaf) => text.push_str(leaf.activity().unwrap_or("τ")),
             Node::Operator(operator, children) => {
                 text.push(operator.symbol());
                 text.push('(');

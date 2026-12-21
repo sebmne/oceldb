@@ -53,16 +53,16 @@ fn trees_read_as_kinds() {
     let Kind::Sequence([first, second]) = tree.kind() else {
         panic!("{tree:?}");
     };
-    let Kind::Activity(first) = first.kind() else {
+    let Kind::Leaf(first) = first.kind() else {
         panic!("{tree:?}");
     };
-    assert_eq!((first.activity(), first.types().len()), ("a", 0));
+    assert_eq!((first.activity(), first.types().len()), (Some("a"), 0));
     let Kind::Loop { body, redo } = second.kind() else {
         panic!("{tree:?}");
     };
     assert_eq!((body.notation(), redo.notation()), ("b".into(), "τ".into()));
     let leaves: Vec<_> = tree.leaves().map(|leaf| leaf.activity()).collect();
-    assert_eq!(leaves, ["a", "b"]);
+    assert_eq!(leaves, [Some("a"), Some("b"), None]);
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn annotating_gives_the_leaves_their_types() {
             let types = leaf
                 .types()
                 .map(|(otype, of)| (otype, of.participations(), of.is_convergent()));
-            (leaf.activity(), types.collect::<Vec<_>>())
+            (leaf.activity().unwrap_or("τ"), types.collect::<Vec<_>>())
         })
         .collect();
     let expected = [
@@ -159,4 +159,23 @@ fn involvements_are_part_of_the_graph() {
     assert_eq!(involvements.get("order", "nothing"), None);
     assert_eq!((&involvements).into_iter().count(), 3);
     assert!(involvements.to_string().starts_with("involvements: 3\n"));
+}
+
+#[test]
+fn silent_leaves_keep_their_types_and_merge_in_a_choice() {
+    let tree = T::choice([a("a"), T::skip(["box", "order"]), T::skip(["box"])]);
+    assert_eq!(tree.notation(), "×(a, τ)");
+    let Kind::Choice([_, tau]) = tree.kind() else {
+        panic!("{tree:?}");
+    };
+    let Kind::Leaf(tau) = tau.kind() else {
+        panic!("{tree:?}");
+    };
+    let types: Vec<_> = tau.types().map(|(otype, _)| otype).collect();
+    assert_eq!((tau.is_silent(), types), (true, vec!["box", "order"]));
+    assert_eq!(
+        T::choice([T::skip(["a"]), T::skip(["b"])]),
+        T::skip(["b", "a"])
+    );
+    assert_ne!(T::skip(["a"]), T::tau());
 }

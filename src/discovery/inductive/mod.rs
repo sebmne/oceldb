@@ -305,20 +305,22 @@ impl InductiveMiner {
         {
             return ProcessTree::activity(name);
         }
+        // A τ goes to the types that take it: those that skip a part, and
+        // those that take part in a loop.
+        let all = ProcessTree::skip(part.otypes());
         if part.skips() > 0 {
+            let skip = ProcessTree::skip(part.skipping());
             let rest = part.without_skips();
             if rest.names().is_empty() {
-                return ProcessTree::tau();
+                return skip;
             }
-            return ProcessTree::choice([ProcessTree::tau(), self.mine_part(rest)]);
+            return ProcessTree::choice([skip, self.mine_part(rest)]);
         }
         match part.names() {
-            [] => return ProcessTree::tau(),
+            [] => return all,
             // A single node can only have an edge to itself.
             [name] if part.arcs().is_empty() => return ProcessTree::activity(name),
-            [name] => {
-                return ProcessTree::looping(ProcessTree::activity(name), ProcessTree::tau());
-            }
+            [name] => return ProcessTree::looping(ProcessTree::activity(name), all),
             _ => {}
         }
         if let Some(tree) = self.cut(&part) {
@@ -333,10 +335,10 @@ impl InductiveMiner {
             }
         }
         match fall_through::tau_loop(&part) {
-            Some(body) => ProcessTree::looping(self.mine_part(body), ProcessTree::tau()),
+            Some(body) => ProcessTree::looping(self.mine_part(body), all),
             None => {
                 let redo = self.mine_part(fall_through::flower(&part));
-                ProcessTree::looping(ProcessTree::tau(), redo)
+                ProcessTree::looping(all, redo)
             }
         }
     }

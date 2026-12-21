@@ -176,6 +176,19 @@ impl<'a> Part<'a> {
         &self.all.ends
     }
 
+    /// The object types that take part in the part, sorted.
+    pub(super) fn otypes(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.types.iter().map(|&(t, _)| t)
+    }
+
+    /// The object types whose objects skip the part, sorted.
+    pub(super) fn skipping(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.types
+            .iter()
+            .filter(|(_, f)| f.skips > 0)
+            .map(|&(t, _)| t)
+    }
+
     /// The flows of the types that take part in the part.
     pub(super) fn flows(&self) -> impl Iterator<Item = &Flow> + Clone {
         self.types.iter().map(|(_, f)| f)

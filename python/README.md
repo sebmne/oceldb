@@ -73,7 +73,7 @@ tools.
 | `EffectiveTime::Initial` | `None` |
 | `Duration` | `timedelta` |
 | `ProcessTree::sequence([a, b])` and the like | A `list`, which raises `ValueError` for fewer than two children |
-| `tree.kind()` with `Kind::Loop { body, redo }` and the like | `tree.kind()` as a `str`, such as `"loop"`, with `tree.children()` and `tree.leaf()` |
+| `tree.kind()` with `Kind::Loop { body, redo }` and the like | `tree.kind()` as a `str`, such as `"loop"` or `"leaf"`, with `tree.children()` and `tree.leaf()` |
 | `discovery::DirectlyFollowsMiner`, `discovery::InductiveMiner` and the models | `DirectlyFollowsMiner`, `InductiveMiner`, `DFG`, `Involvements`, `ProcessTree`, directly in `oceldb` |
 | `DataType`, `Issue` | Their names as `str`, such as `"float"` |
 | `Values` | A `dict` from field name to value |

@@ -171,7 +171,13 @@ impl ProcessTree {
             let id = next;
             next += 1;
             let node = match (tree.kind(), tree.operator_and_children()) {
-                (Kind::Activity(leaf), _) => {
+                (Kind::Leaf(leaf), _) if leaf.is_silent() => {
+                    format!(
+                        "label=<{}> shape=box style=\"rounded,dashed\"",
+                        leaf_label(leaf, &otypes)
+                    )
+                }
+                (Kind::Leaf(leaf), _) => {
                     format!(
                         "label=<{}> shape=box style=rounded",
                         leaf_label(leaf, &otypes)
@@ -187,7 +193,7 @@ impl ProcessTree {
                         quote(&operator.symbol().to_string())
                     )
                 }
-                _ => "label=\"τ\" shape=box style=\"rounded,dashed\"".to_owned(),
+                _ => String::new(),
             };
             let _ = writeln!(dot, "  n{id} [{node}];");
             if let Some(parent) = parent {
@@ -200,12 +206,18 @@ impl ProcessTree {
     }
 }
 
-/// The name of an activity, bold, and its object types below it.
+/// The name of an activity, bold, or `τ`, and its object types below it.
 fn leaf_label(leaf: &Leaf, otypes: &[&str]) -> String {
-    let mut label = format!("<b>{}</b>", html(leaf.activity()));
+    let mut label = match leaf.activity() {
+        Some(activity) => format!("<b>{}</b>", html(activity)),
+        None => "τ".to_owned(),
+    };
     for (otype, of) in leaf.types() {
         let c = color(otypes.binary_search(&otype).unwrap_or(0));
         let _ = write!(label, "<br/><font color=\"{c}\">{}</font>", html(otype));
+        if leaf.is_silent() {
+            continue;
+        }
         let how = involved(of, leaf.arc(otype).unwrap_or_default());
         if !how.is_empty() {
             let _ = write!(label, " <font point-size=\"9\">{}</font>", how.join(", "));

@@ -62,7 +62,7 @@ fn a_tree_keeps_the_order_of_its_children() {
         "  n0 -> n2;",
         "  n3 [label=<<b>b</b>>",
         "  n2 -> n3;",
-        "  n4 [label=\"τ\"",
+        "  n4 [label=<τ>",
         "  n2 -> n4 [style=dashed];",
         "  n5 [label=<<b>&lt;c&gt;</b>>",
         "  n0 -> n5;",
