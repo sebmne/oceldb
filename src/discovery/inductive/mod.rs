@@ -263,7 +263,8 @@ impl InductiveMiner {
         let dfg = DirectlyFollowsMiner::new().mine(ocel);
         let resources = self.resources_of(dfg.involvements());
         let part = Part::of(&dfg, |otype| resources.binary_search(&otype).is_ok());
-        self.mine_part(part).annotate(dfg.involvements())
+        self.mine_part(part)
+            .annotate_with(dfg.involvements(), self.noise)
     }
 
     /// The resource types of a log, sorted.

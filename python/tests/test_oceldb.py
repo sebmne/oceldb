@@ -289,6 +289,7 @@ def test_process_trees_are_in_normal_form():
     assert [n.kind() for n in tree.children()] == ["activity", "activity", "choice"]
     assert a.children() == [] and a.leaf().types() == []
     assert ProcessTree.tau().leaf() is None
+    assert a.leaf().arc("order") is None
     with pytest.raises(ValueError, match="at least two children, not 1"):
         ProcessTree.choice([a])
 

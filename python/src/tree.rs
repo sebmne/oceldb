@@ -1,6 +1,6 @@
 //! Process trees.
 
-use std::sync::Arc;
+use std::sync::Arc as Shared;
 
 use oceldb::discovery;
 use oceldb::models::{self, Kind, Operator};
@@ -112,11 +112,11 @@ impl InductiveMiner {
 /// drawing if Graphviz is installed.
 #[pyclass(frozen, eq, hash, module = "oceldb")]
 #[derive(PartialEq, Eq, Hash)]
-pub(crate) struct ProcessTree(Arc<models::ProcessTree>);
+pub(crate) struct ProcessTree(Shared<models::ProcessTree>);
 
 impl ProcessTree {
     fn new(tree: models::ProcessTree) -> Self {
-        Self(Arc::new(tree))
+        Self(Shared::new(tree))
     }
 
     fn operator(operator: Operator, children: Vec<PyRef<'_, Self>>) -> PyResult<Self> {
@@ -246,7 +246,46 @@ impl Leaf {
         self.0.types().map(|(t, of)| (t, Involvement(of))).collect()
     }
 
+    /// How the activity takes objects of ``otype``, or ``None`` if it does
+    /// not involve the type or the tree is not annotated.
+    fn arc(&self, otype: &str) -> Option<Arc> {
+        self.0.arc(otype).map(Arc)
+    }
+
     fn __repr__(&self) -> String {
         format!("Leaf({:?})", self.0.activity())
+    }
+}
+
+/// How an activity takes the objects of a type, as an arc of an
+/// object-centric Petri net.
+///
+/// An arc is variable if an event of the activity may take several objects
+/// of the type, and optional if an event may take none. ``annotate`` counts
+/// a single such event; the inductive miner leaves out rare ones with its
+/// noise threshold.
+#[pyclass(frozen, eq, hash, module = "oceldb")]
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct Arc(models::Arc);
+
+#[pymethods]
+impl Arc {
+    /// Whether an event may take several objects of the type.
+    fn is_variable(&self) -> bool {
+        self.0.is_variable()
+    }
+
+    /// Whether an event may take no object of the type.
+    fn is_optional(&self) -> bool {
+        self.0.is_optional()
+    }
+
+    fn __repr__(&self) -> String {
+        let yes = |b: bool| if b { "True" } else { "False" };
+        format!(
+            "Arc(variable={}, optional={})",
+            yes(self.0.is_variable()),
+            yes(self.0.is_optional())
+        )
     }
 }

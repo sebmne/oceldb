@@ -10,4 +10,4 @@ mod tree;
 
 pub use dfg::{DFG, Edge, Pair};
 pub use involvement::{Involvement, Involvements, InvolvementsIter};
-pub use tree::{ArityError, Kind, Leaf, Operator, ProcessTree};
+pub use tree::{Arc, ArityError, Kind, Leaf, Operator, ProcessTree};

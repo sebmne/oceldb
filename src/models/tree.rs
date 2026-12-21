@@ -148,7 +148,7 @@ pub enum Kind<'a> {
 pub struct Leaf {
     activity: Box<str>,
     /// Sorted by name.
-    types: Vec<(Box<str>, Involvement)>,
+    types: Vec<Involved>,
 }
 
 impl Leaf {
@@ -163,7 +163,85 @@ impl Leaf {
     pub fn types(&self) -> impl ExactSizeIterator<Item = (&str, Involvement)> + Clone {
         self.types
             .iter()
-            .map(|(otype, involvement)| (&**otype, *involvement))
+            .map(|(otype, involvement, _)| (&**otype, *involvement))
+    }
+
+    /// Returns how the activity takes objects of `otype`, or `None` if it
+    /// does not involve the type or the tree is not annotated.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::discovery::InductiveMiner;
+    /// use oceldb::{OCEL, Timestamp};
+    ///
+    /// // An order is placed with two items.
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .object("i1", "item")
+    ///     .object("i2", "item")
+    ///     .event("e1", "place", Timestamp::from_unix_micros(0))
+    ///     .link("e1", "o1", None)
+    ///     .link("e1", "i1", None)
+    ///     .link("e1", "i2", None)
+    ///     .build()?;
+    ///
+    /// let tree = InductiveMiner::new().mine(&ocel);
+    /// let leaf = tree.leaves().next().unwrap();
+    /// assert!(leaf.arc("item").is_some_and(|arc| arc.is_variable()));
+    /// assert!(leaf.arc("order").is_some_and(|arc| !arc.is_variable()));
+    /// assert_eq!(leaf.arc("truck"), None);
+    /// # Ok::<(), oceldb::BuildError>(())
+    /// ```
+    pub fn arc(&self, otype: &str) -> Option<Arc> {
+        let found = self.types.binary_search_by_key(&otype, |(t, _, _)| &**t);
+        found.ok().map(|i| self.types[i].2)
+    }
+}
+
+/// An object type of a leaf, how the activity involves it and its arc.
+type Involved = (Box<str>, Involvement, Arc);
+
+/// How an activity takes the objects of a type, as an arc of an
+/// object-centric Petri net.
+///
+/// An arc is variable if an event of the activity may take several
+/// objects of the type, and optional if an event may take none.
+/// [`ProcessTree::annotate`] counts a single such event;
+/// [`InductiveMiner`](crate::discovery::InductiveMiner) leaves out rare ones
+/// with its noise threshold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Arc {
+    variable: bool,
+    optional: bool,
+}
+
+impl Arc {
+    /// The arc for `involvement`: variable if at least `ratio` of the
+    /// events have several objects of the type, optional if at least
+    /// `ratio` have none. A single event is enough in any case.
+    pub(crate) fn of(involvement: Involvement, ratio: f64) -> Self {
+        let related = involvement.related_events();
+        let (several, none) = (
+            involvement.convergent_events(),
+            involvement.deficient_events(),
+        );
+        let events = (related + none) as f64;
+        let often = |n: u64| n > 0 && n as f64 >= ratio * events;
+        Self {
+            variable: often(several),
+            optional: often(none),
+        }
+    }
+
+    /// Returns whether an event may take several objects of the type.
+    pub fn is_variable(self) -> bool {
+        self.variable
+    }
+
+    /// Returns whether an event may take no object of the type.
+    pub fn is_optional(self) -> bool {
+        self.optional
     }
 }
 
@@ -435,12 +513,19 @@ impl ProcessTree {
     /// # Ok::<(), oceldb::BuildError>(())
     /// ```
     pub fn annotate(&self, involvements: &Involvements) -> Self {
-        let mut types: RapidHashMap<&str, Vec<(Box<str>, Involvement)>> = RapidHashMap::default();
+        self.annotate_with(involvements, 0.0)
+    }
+
+    /// [`Self::annotate`], with arcs that leave out convergence and
+    /// deficiency rarer than `ratio` of the events.
+    pub(crate) fn annotate_with(&self, involvements: &Involvements, ratio: f64) -> Self {
+        let mut types: RapidHashMap<&str, Vec<Involved>> = RapidHashMap::default();
         for (otype, activity, involvement) in involvements {
+            let arc = Arc::of(involvement, ratio);
             types
                 .entry(activity)
                 .or_default()
-                .push((otype.into(), involvement));
+                .push((otype.into(), involvement, arc));
         }
         for of in types.values_mut() {
             of.sort();
@@ -448,7 +533,7 @@ impl ProcessTree {
         self.with_types(&types)
     }
 
-    fn with_types(&self, types: &RapidHashMap<&str, Vec<(Box<str>, Involvement)>>) -> Self {
+    fn with_types(&self, types: &RapidHashMap<&str, Vec<Involved>>) -> Self {
         match &self.0 {
             Node::Activity(leaf) => Self(Node::Activity(Leaf {
                 activity: leaf.activity.clone(),

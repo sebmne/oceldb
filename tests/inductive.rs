@@ -247,3 +247,34 @@ fn set_resources_replace_the_divergent_ones() {
     assert_eq!(InductiveMiner::new().resource_types(), None);
     assert_eq!(InductiveMiner::new().divergence(), 0.9);
 }
+
+#[test]
+fn rare_convergence_is_noise() {
+    // One of ten orders is placed with two items.
+    let t = Timestamp::from_unix_micros;
+    let mut builder = OCEL::builder().object("extra", "item");
+    for i in 0..10 {
+        let (o, it, e) = (format!("o{i}"), format!("i{i}"), format!("e{i}"));
+        builder = builder
+            .object(&o, "order")
+            .object(&it, "item")
+            .event(&e, "place", t(i))
+            .link(&e, &o, None)
+            .link(&e, &it, None);
+        if i == 0 {
+            builder = builder.link(&e, "extra", None);
+        }
+    }
+    let ocel = builder.build().unwrap();
+    let arc = |noise: f64| {
+        let tree = InductiveMiner::new().noise_threshold(noise).mine(&ocel);
+        tree.leaves()
+            .next()
+            .and_then(|leaf| leaf.arc("item"))
+            .unwrap()
+    };
+    assert!(arc(0.0).is_variable());
+    assert!(arc(0.05).is_variable());
+    assert!(!arc(0.2).is_variable());
+    assert!(!arc(0.2).is_optional());
+}

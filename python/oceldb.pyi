@@ -8,6 +8,7 @@ from typing import ClassVar, Literal, TypeAlias, final
 __all__ = [
     "Activities",
     "Activity",
+    "Arc",
     "DFG",
     "Direction",
     "DirectlyFollowsMiner",
@@ -250,3 +251,9 @@ class ProcessTree:
 class Leaf:
     def activity(self) -> str: ...
     def types(self) -> list[tuple[str, Involvement]]: ...
+    def arc(self, otype: str) -> Arc | None: ...
+
+@final
+class Arc:
+    def is_variable(self) -> bool: ...
+    def is_optional(self) -> bool: ...

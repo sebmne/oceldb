@@ -10,7 +10,7 @@ use std::fmt::Write;
 use rapidhash::RapidHashMap;
 
 use super::table::thousands;
-use crate::models::{DFG, Involvement, Kind, Leaf, Operator, ProcessTree};
+use crate::models::{Arc, DFG, Involvement, Kind, Leaf, Operator, ProcessTree};
 
 /// The colors of object types, in the order of their names. They repeat
 /// after the last one.
@@ -206,7 +206,7 @@ fn leaf_label(leaf: &Leaf, otypes: &[&str]) -> String {
     for (otype, of) in leaf.types() {
         let c = color(otypes.binary_search(&otype).unwrap_or(0));
         let _ = write!(label, "<br/><font color=\"{c}\">{}</font>", html(otype));
-        let how = involved(of);
+        let how = involved(of, leaf.arc(otype).unwrap_or_default());
         if !how.is_empty() {
             let _ = write!(label, " <font point-size=\"9\">{}</font>", how.join(", "));
         }
@@ -216,10 +216,10 @@ fn leaf_label(leaf: &Leaf, otypes: &[&str]) -> String {
 
 /// The words for how an activity involves a type, if it is not one object
 /// in each event.
-fn involved(of: Involvement) -> Vec<&'static str> {
+fn involved(of: Involvement, arc: Arc) -> Vec<&'static str> {
     [
-        (of.is_convergent(), "convergent"),
-        (of.is_deficient(), "deficient"),
+        (arc.is_variable(), "variable"),
+        (arc.is_optional(), "optional"),
         (of.is_divergent(), "divergent"),
     ]
     .into_iter()

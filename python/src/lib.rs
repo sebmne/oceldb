@@ -30,7 +30,7 @@ mod oceldb {
     #[pymodule_export]
     use crate::sequences::{Activities, Events, OTypes, Objects};
     #[pymodule_export]
-    use crate::tree::{InductiveMiner, Leaf, ProcessTree};
+    use crate::tree::{Arc, InductiveMiner, Leaf, ProcessTree};
     #[pymodule_export]
     use crate::types::{Activity, Field, OType};
 }
