@@ -158,23 +158,23 @@ impl InductiveMiner {
     /// The tree of one part: a base case, a cut, a cut after leaving out
     /// rare behaviour, or a fall-through, in this order.
     fn mine_part(&self, part: Part<'_>) -> ProcessTree {
-        if let [name] = part.names.as_slice()
+        if let [name] = part.names()
             && self.noise > 0.0
             && part.about_once(self.noise)
         {
             return ProcessTree::activity(name);
         }
-        if part.skips > 0 {
-            let rest = Part { skips: 0, ..part };
-            if rest.names.is_empty() {
+        if part.skips() > 0 {
+            let rest = part.without_skips();
+            if rest.names().is_empty() {
                 return ProcessTree::tau();
             }
             return ProcessTree::choice([ProcessTree::tau(), self.mine_part(rest)]);
         }
-        match part.names.as_slice() {
+        match part.names() {
             [] => return ProcessTree::tau(),
             // A single node can only have an edge to itself.
-            [name] if part.arcs.is_empty() => return ProcessTree::activity(name),
+            [name] if part.arcs().is_empty() => return ProcessTree::activity(name),
             [name] => {
                 return ProcessTree::looping(ProcessTree::activity(name), ProcessTree::tau());
             }
@@ -194,7 +194,7 @@ impl InductiveMiner {
         match fall_through::tau_loop(&part) {
             Some(body) => ProcessTree::looping(self.mine_part(body), ProcessTree::tau()),
             None => {
-                let redo = self.mine_part(fall_through::flower(part));
+                let redo = self.mine_part(fall_through::flower(&part));
                 ProcessTree::looping(ProcessTree::tau(), redo)
             }
         }

@@ -23,7 +23,7 @@ pub(super) fn find<'a>(part: &Part<'a>) -> Option<(Operator, Vec<Part<'a>>)> {
 
 /// `×`: the groups that no edge connects.
 fn choice(part: &Part<'_>) -> Option<Vec<usize>> {
-    let group = groups(part.names.len(), |a, b| {
+    let group = groups(part.names().len(), |a, b| {
         part.has_arc(a, b) || part.has_arc(b, a)
     });
     at_least_two(group)
@@ -32,8 +32,8 @@ fn choice(part: &Part<'_>) -> Option<Vec<usize>> {
 /// `→`: groups that each come after the groups before. Two nodes are in one
 /// group if each can reach the other, or neither can.
 fn sequence(part: &Part<'_>) -> Option<Vec<usize>> {
-    let nodes = part.names.len();
-    let pairs: Vec<_> = part.arcs.iter().map(|&(a, b, _)| (a, b)).collect();
+    let nodes = part.names().len();
+    let pairs: Vec<_> = part.arcs().iter().map(|&(a, b, _)| (a, b)).collect();
     let reach = reachable(nodes, &pairs);
     let group = groups(nodes, |a, b| reach[a][b] == reach[b][a]);
     let count = group.iter().max().map_or(0, |g| g + 1);
@@ -72,10 +72,10 @@ fn strict(part: &Part<'_>, mut group: Vec<usize>, count: usize) -> Vec<usize> {
     let mut starts_here = vec![false; count];
     let mut ends_here = vec![false; count];
     for (node, &g) in group.iter().enumerate() {
-        starts_here[g] |= part.starts[node] > 0;
-        ends_here[g] |= part.ends[node] > 0;
+        starts_here[g] |= part.starts()[node] > 0;
+        ends_here[g] |= part.ends()[node] > 0;
     }
-    for &(a, b, _) in &part.arcs {
+    for &(a, b, _) in part.arcs() {
         from[group[b]] = from[group[b]].min(group[a]);
         to[group[a]] = to[group[a]].max(group[b]);
     }
@@ -83,11 +83,11 @@ fn strict(part: &Part<'_>, mut group: Vec<usize>, count: usize) -> Vec<usize> {
     let reaches_on = |g: usize, p: usize| ends_here[g] || to[g] > p;
     let skippable = |p: usize| {
         let jump = part
-            .arcs
+            .arcs()
             .iter()
             .any(|&(a, b, _)| group[a] < p && group[b] > p);
-        let late = (0..group.len()).any(|n| part.starts[n] > 0 && group[n] > p);
-        let early = (0..group.len()).any(|n| part.ends[n] > 0 && group[n] < p);
+        let late = (0..group.len()).any(|n| part.starts()[n] > 0 && group[n] > p);
+        let early = (0..group.len()).any(|n| part.ends()[n] > 0 && group[n] < p);
         jump || late || early
     };
     let mut into: Vec<usize> = (0..count).collect();
@@ -131,14 +131,14 @@ fn strict(part: &Part<'_>, mut group: Vec<usize>, count: usize) -> Vec<usize> {
 /// `∧`: groups whose nodes all follow each other both ways, each with a
 /// start and an end.
 fn concurrency(part: &Part<'_>) -> Option<Vec<usize>> {
-    let nodes = part.names.len();
+    let nodes = part.names().len();
     let group = groups(nodes, |a, b| !(part.has_arc(a, b) && part.has_arc(b, a)));
     let count = group.iter().max().map_or(0, |g| g + 1);
     let mut starts = vec![false; count];
     let mut ends = vec![false; count];
     for node in 0..nodes {
-        starts[group[node]] |= part.starts[node] > 0;
-        ends[group[node]] |= part.ends[node] > 0;
+        starts[group[node]] |= part.starts()[node] > 0;
+        ends[group[node]] |= part.ends()[node] > 0;
     }
     // A group without a start or an end joins the first one with both.
     let whole = (0..count).find(|&g| starts[g] && ends[g])?;
@@ -152,8 +152,8 @@ fn concurrency(part: &Part<'_>) -> Option<Vec<usize>> {
 /// `↺`: the starts and ends with what belongs to them as the body, the rest
 /// as the redo part.
 fn looping(part: &Part<'_>) -> Option<Vec<usize>> {
-    let nodes = part.names.len();
-    let edge = |a: usize| part.starts[a] > 0 || part.ends[a] > 0;
+    let nodes = part.names().len();
+    let edge = |a: usize| part.starts()[a] > 0 || part.ends()[a] > 0;
     // The parts between the ends and the starts.
     let inner = groups(nodes, |a, b| {
         !edge(a) && !edge(b) && (part.has_arc(a, b) || part.has_arc(b, a))
@@ -164,11 +164,11 @@ fn looping(part: &Part<'_>) -> Option<Vec<usize>> {
             body[inner[node]] = true;
         }
     }
-    let is_start = |a: usize| part.starts[a] > 0;
-    let is_end = |a: usize| part.ends[a] > 0;
+    let is_start = |a: usize| part.starts()[a] > 0;
+    let is_end = |a: usize| part.ends()[a] > 0;
     let starts: Vec<usize> = (0..nodes).filter(|&a| is_start(a)).collect();
     let ends: Vec<usize> = (0..nodes).filter(|&a| is_end(a)).collect();
-    for &(a, b, _) in &part.arcs {
+    for &(a, b, _) in part.arcs() {
         // The body goes on from a start that is no end, and into an end
         // that is no start.
         if is_start(a) && !is_end(a) {
