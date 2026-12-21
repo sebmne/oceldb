@@ -4,11 +4,10 @@
 //! activities, not the log it was discovered from. It can outlive that log,
 //! and graphs of two logs can be compared.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fmt::{self, Formatter};
 use std::time::Duration;
-
-use super::Involvement;
-use crate::discovery::graph::strongest;
 
 /// An object-centric directly-follows graph.
 ///
@@ -445,6 +444,156 @@ impl<'a> Pair<'a> {
     fn ends_here(self) -> Ends {
         self.row().map(|row| row.ends).unwrap_or_default()
     }
+}
+
+/// How the events of one activity involve the objects of one type.
+///
+/// An activity is called convergent, deficient or divergent for a type if
+/// the count of that name is not zero. The counts tell how often that
+/// happens, so that rare exceptions can be told apart.
+///
+/// Each [`Pair`] of a [`DFG`] has one.
+///
+/// # Examples
+///
+/// ```
+/// use oceldb::discovery::DirectlyFollowsMiner;
+/// use oceldb::{OCEL, Timestamp};
+///
+/// // One forklift weighs two containers, one after the other.
+/// let ocel = OCEL::builder()
+///     .object("f1", "forklift")
+///     .object("c1", "container")
+///     .object("c2", "container")
+///     .event("e1", "weigh", Timestamp::from_unix_micros(0))
+///     .event("e2", "weigh", Timestamp::from_unix_micros(1))
+///     .link("e1", "f1", None)
+///     .link("e1", "c1", None)
+///     .link("e2", "f1", None)
+///     .link("e2", "c2", None)
+///     .build()?;
+///
+/// let dfg = DirectlyFollowsMiner::new().mine(&ocel);
+/// let forklift = dfg.pairs().find(|p| p.otype() == "forklift").unwrap().involvement();
+/// assert_eq!(forklift.participations(), 2);
+/// assert!(!forklift.is_convergent() && !forklift.is_deficient());
+/// // Both events have the same forklift but other containers.
+/// assert!(forklift.is_divergent());
+/// assert_eq!(forklift.divergent_events(), 1);
+/// # Ok::<(), oceldb::BuildError>(())
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Involvement {
+    pub(crate) participations: u64,
+    pub(crate) related: u64,
+    pub(crate) convergent: u64,
+    pub(crate) deficient: u64,
+    pub(crate) divergent: u64,
+}
+
+impl Involvement {
+    /// Returns how often an object of the type takes part in an event of
+    /// the activity.
+    ///
+    /// Several objects in one event count separately, several links
+    /// between one event and one object count once.
+    pub fn participations(self) -> u64 {
+        self.participations
+    }
+
+    /// Returns the number of events of the activity with at least one
+    /// object of the type.
+    pub fn related_events(self) -> u64 {
+        self.related
+    }
+
+    /// Returns the number of events with several objects of the type.
+    ///
+    /// The activity is convergent for the type if this is not zero: one
+    /// event handles many objects at once, such as an order with several
+    /// items.
+    pub fn convergent_events(self) -> u64 {
+        self.convergent
+    }
+
+    /// Returns the number of events of the activity without an object of
+    /// the type.
+    ///
+    /// The activity is deficient for the type if this is not zero: the type
+    /// is optional for the activity. Together with
+    /// [`related_events`](Self::related_events) this is the number of events
+    /// of the activity.
+    pub fn deficient_events(self) -> u64 {
+        self.deficient
+    }
+
+    /// Returns the number of events that make the type divergent for the
+    /// activity.
+    ///
+    /// The type is divergent if two events have the same objects of the
+    /// type, but not the same objects in total. This is the smallest number
+    /// of events to leave out so that no such two events remain.
+    ///
+    /// For example, a forklift weighs a different container in each of 100
+    /// events. Then 99 events are divergent for the type of the forklift and
+    /// none for the type of the containers.
+    pub fn divergent_events(self) -> u64 {
+        self.divergent
+    }
+
+    /// Returns whether some event has several objects of the type.
+    pub fn is_convergent(self) -> bool {
+        self.convergent > 0
+    }
+
+    /// Returns whether some event of the activity has no object of the
+    /// type.
+    pub fn is_deficient(self) -> bool {
+        self.deficient > 0
+    }
+
+    /// Returns whether the type is divergent for the activity.
+    ///
+    /// See [`divergent_events`](Self::divergent_events).
+    pub fn is_divergent(self) -> bool {
+        self.divergent > 0
+    }
+}
+
+/// The positions of arcs that form a strongest path to every node that can
+/// be reached.
+///
+/// An arc is a node it leaves, a node it enters and a weight, with nodes
+/// given by their positions. A path enters the graph at a node with the strength in `entries` and is as
+/// strong as its weakest part. Among equally strong paths, heavier arcs are
+/// preferred. This is Dijkstra's algorithm with the minimum in place of the
+/// sum.
+fn strongest(entries: &[u64], arcs: &[(usize, usize, u64)]) -> Vec<usize> {
+    let mut leaving = vec![Vec::new(); entries.len()];
+    for (i, &(from, _, _)) in arcs.iter().enumerate() {
+        leaving[from].push(i);
+    }
+    // The strength of a path, the weight of its last part, the node it leads
+    // to, and its last arc unless it enters the graph there.
+    let mut paths = BinaryHeap::new();
+    for (node, &strength) in entries.iter().enumerate() {
+        if strength > 0 {
+            paths.push((strength, strength, Reverse(node), None));
+        }
+    }
+    let mut reached = vec![false; entries.len()];
+    let mut kept = Vec::new();
+    while let Some((strength, _, Reverse(node), last)) = paths.pop() {
+        if std::mem::replace(&mut reached[node], true) {
+            continue;
+        }
+        kept.extend(last);
+        for &i in &leaving[node] {
+            let (_, to, weight) = arcs[i];
+            paths.push((strength.min(weight), weight, Reverse(to), Some(i)));
+        }
+    }
+    kept
 }
 
 impl fmt::Debug for DFG {

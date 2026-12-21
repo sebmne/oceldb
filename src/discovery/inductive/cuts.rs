@@ -11,7 +11,6 @@
 use rapidhash::RapidHashMap;
 
 use super::part::{Part, Split};
-use crate::discovery::graph::{groups, reachable};
 use crate::models::Operator;
 
 /// The first cut that fits the part, with the parts it splits it into.
@@ -255,4 +254,57 @@ fn renumber(group: Vec<usize>) -> Vec<usize> {
 
 fn at_least_two(group: Vec<usize>) -> Option<Vec<usize>> {
     group.iter().any(|&g| g > 0).then_some(group)
+}
+
+/// The group of each node, if two nodes are in a group whenever `joined`
+/// holds for them. Groups are numbered in the order of their first node.
+fn groups(nodes: usize, mut joined: impl FnMut(usize, usize) -> bool) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..nodes).collect();
+    fn root(parent: &mut [usize], mut node: usize) -> usize {
+        while parent[node] != node {
+            parent[node] = parent[parent[node]];
+            node = parent[node];
+        }
+        node
+    }
+    for a in 0..nodes {
+        for b in a + 1..nodes {
+            if joined(a, b) {
+                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                parent[ra.max(rb)] = ra.min(rb);
+            }
+        }
+    }
+    let mut number = vec![usize::MAX; nodes];
+    let mut next = 0;
+    (0..nodes)
+        .map(|node| {
+            let r = root(&mut parent, node);
+            if number[r] == usize::MAX {
+                number[r] = next;
+                next += 1;
+            }
+            number[r]
+        })
+        .collect()
+}
+
+/// For each node, which nodes a path of at least one arc leads to.
+fn reachable(nodes: usize, arcs: &[(usize, usize)]) -> Vec<Vec<bool>> {
+    let mut next = vec![Vec::new(); nodes];
+    for &(from, to) in arcs {
+        next[from].push(to);
+    }
+    (0..nodes)
+        .map(|start| {
+            let mut seen = vec![false; nodes];
+            let mut todo: Vec<usize> = next[start].clone();
+            while let Some(node) = todo.pop() {
+                if !std::mem::replace(&mut seen[node], true) {
+                    todo.extend(&next[node]);
+                }
+            }
+            seen
+        })
+        .collect()
 }
