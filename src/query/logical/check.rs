@@ -1,0 +1,237 @@
+//! Check role visibility, step directions and scalar types before reading
+//! the OCEL. Resolving names against the catalogue comes afterwards.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use super::expr::{
+    Attribute, Expr, MAX_EXISTS_DEPTH, Predicate, Property, RoleRef, Term, Test, TimeSource,
+};
+use super::{Op, Plan, Retention, Role, Scan, Sort};
+use crate::DataType;
+use crate::query::QueryError;
+use crate::query::QueryError::InvalidPlan;
+
+type Result<T> = std::result::Result<T, QueryError>;
+
+impl fmt::Display for Sort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Event => "event",
+            Self::Object => "object",
+            Self::Link => "link",
+            Self::Relation => "relation",
+        })
+    }
+}
+
+/// Only the main traversal introduces names. Validate references in order
+/// before sharing this table with the planner. Names borrow the logical plan.
+#[derive(Default)]
+pub(in crate::query) struct Symbols<'a> {
+    names: HashMap<&'a str, (Role, Sort)>,
+}
+
+impl Symbols<'_> {
+    pub(in crate::query) fn resolve(&self, reference: &RoleRef) -> Result<Role> {
+        match reference {
+            RoleRef::Local(role) => Ok(*role),
+            RoleRef::Named(name, expected) => match self.names.get(name.as_ref()) {
+                Some((role, actual)) if expected == actual => Ok(*role),
+                Some((_, actual)) => Err(InvalidPlan(format!(
+                    "binding {name:?} has kind {actual}, expected {expected}"
+                ))),
+                None => Err(InvalidPlan(format!(
+                    "unknown {expected} binding {name:?}. Call bind() before referring to it in a filter"
+                ))),
+            },
+        }
+    }
+}
+
+impl Plan {
+    /// Check every branch and determine the final role even for an empty result.
+    pub(in crate::query) fn validate(&self) -> Result<(Role, Sort, Symbols<'_>)> {
+        let (root, sort) = match self.scan {
+            Scan::Events(role) => (role, Sort::Event),
+            Scan::Objects(role) => (role, Sort::Object),
+        };
+        let mut scope = Scope {
+            symbols: Symbols::default(),
+            slots: vec![Slot::Free; self.role_count],
+            result: (root, sort),
+            locals: Vec::new(),
+        };
+        scope.slots[root.0] = Slot::Visible(sort);
+        scope.apply(&self.ops)?;
+        Ok((scope.result.0, scope.result.1, scope.symbols))
+    }
+}
+
+/// A projected role stays reserved for earlier instructions in the same path.
+#[derive(Clone, Copy)]
+enum Slot {
+    Free,
+    Visible(Sort),
+    Kept(Sort),
+    Projected,
+}
+
+struct Scope<'a> {
+    symbols: Symbols<'a>,
+    slots: Vec<Slot>,
+    // Only the main traversal changes the output role.
+    result: (Role, Sort),
+    // Each existential branch pushes its local roles and pops them on exit.
+    locals: Vec<Role>,
+}
+
+impl<'a> Scope<'a> {
+    fn sort(&self, role: Role) -> Result<Sort> {
+        match self.slots[role.0] {
+            Slot::Kept(sort) | Slot::Visible(sort) => Ok(sort),
+            Slot::Free | Slot::Projected => Err(InvalidPlan(
+                "a filter references a variable outside its scope. Variables introduced \
+                 inside exists() are local to that path"
+                    .into(),
+            )),
+        }
+    }
+
+    fn require(&self, role: Role, expected: Sort) -> Result<()> {
+        let actual = self.sort(role)?;
+        if actual != expected {
+            return Err(InvalidPlan(format!("expected {expected}, found {actual}")));
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, ops: &'a [Op]) -> Result<()> {
+        for op in ops {
+            match *op {
+                Op::Bind {
+                    role,
+                    sort,
+                    ref name,
+                } => {
+                    if name.is_empty() || name.contains('.') {
+                        return Err(InvalidPlan(format!(
+                            "binding name {name:?} must be nonempty and contain no dots"
+                        )));
+                    }
+                    if self.symbols.names.insert(name, (role, sort)).is_some() {
+                        return Err(InvalidPlan(format!("duplicate binding name {name:?}")));
+                    }
+                    self.require(role, sort)?;
+                    if matches!(self.slots[role.0], Slot::Kept(_)) {
+                        return Err(InvalidPlan(format!(
+                            "cannot bind {name:?} because this role already has a name"
+                        )));
+                    }
+                    self.slots[role.0] = Slot::Kept(sort);
+                }
+                Op::Navigate {
+                    from,
+                    step,
+                    to,
+                    retention,
+                } => {
+                    let (expected, output) = step.sorts();
+                    self.require(from, expected)?;
+                    if !matches!(self.slots[to.0], Slot::Free) {
+                        return Err(InvalidPlan(
+                            "a path introduces the same variable twice".into(),
+                        ));
+                    }
+                    self.slots[to.0] = Slot::Visible(output);
+                    match retention {
+                        Retention::Replace => {
+                            if !matches!(self.slots[from.0], Slot::Kept(_)) {
+                                self.slots[from.0] = Slot::Projected;
+                            }
+                            self.result = (to, output);
+                        }
+                        Retention::Extend => self.locals.push(to),
+                    }
+                }
+                Op::Filter(ref predicate) => self.predicate(predicate)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn predicate(&mut self, predicate: &'a Predicate) -> Result<()> {
+        if predicate.depth() > MAX_EXISTS_DEPTH {
+            return Err(InvalidPlan(format!(
+                "exists() can be nested at most {MAX_EXISTS_DEPTH} levels deep"
+            )));
+        }
+        for term in predicate.terms() {
+            if let Term::Test(test) = term {
+                self.test(test)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn test(&mut self, test: &'a Test) -> Result<()> {
+        match test {
+            Test::Compare(left, _, right) => {
+                let expected = self.scalar(left)?;
+                let actual = self.scalar(right)?;
+                if expected != actual {
+                    return Err(InvalidPlan(format!(
+                        "cannot compare {expected} with {actual}"
+                    )));
+                }
+                Ok(())
+            }
+            Test::IsNull(expr) => self.scalar(expr).map(|_| ()),
+            Test::Exists(ops) => {
+                let base = self.locals.len();
+                self.apply(ops)?;
+                for role in self.locals.drain(base..) {
+                    self.slots[role.0] = Slot::Free;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn scalar(&self, expr: &Expr) -> Result<DataType> {
+        Ok(match expr {
+            Expr::Property(role, property) => {
+                match (self.sort(self.symbols.resolve(role)?)?, property) {
+                    (Sort::Event, Property::Time) => DataType::Time,
+                    (Sort::Event | Sort::Object, Property::Id)
+                    | (Sort::Event, Property::Activity)
+                    | (Sort::Object, Property::OType)
+                    | (Sort::Link | Sort::Relation, Property::Qualifier) => DataType::String,
+                    (sort, _) => {
+                        return Err(InvalidPlan(format!(
+                            "the requested property is unavailable on {sort} records"
+                        )));
+                    }
+                }
+            }
+            Expr::Attribute(attribute) => match attribute.as_ref() {
+                Attribute::Event(role, field) => {
+                    self.require(self.symbols.resolve(role)?, Sort::Event)?;
+                    field.data_type
+                }
+                Attribute::Object(role, field, time) => {
+                    self.require(self.symbols.resolve(role)?, Sort::Object)?;
+                    if let TimeSource::Event(event) = time {
+                        self.require(self.symbols.resolve(event)?, Sort::Event)?;
+                    }
+                    field.data_type
+                }
+            },
+            Expr::String(_) => DataType::String,
+            Expr::Time(_) => DataType::Time,
+            Expr::Integer(_) => DataType::Integer,
+            Expr::Float(_) => DataType::Float,
+            Expr::Boolean(_) => DataType::Boolean,
+        })
+    }
+}

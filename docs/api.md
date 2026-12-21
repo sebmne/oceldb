@@ -16,7 +16,7 @@ contained items. Two links give `i1` different qualifiers. A second
 shipment `e6` involves only `i3` and must fall outside the result.
 
 ```rust
-use oceldb::{DataType, Direction, EffectiveTime, OCEL, Timestamp, Value};
+use oceldb::{DataType, Direction, EffectiveTime, OCEL, Query, Timestamp, Value};
 use std::collections::BTreeSet;
 
 let shipped = Timestamp::from_unix_micros(10);
@@ -64,29 +64,22 @@ for id in shipments {
 }
 let last = order.history("status")?.last();
 assert_eq!(last, Some((paid.into(), Value::String("paid"))));
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
 
-**Target API · planned.** The same query uses a reusable selection. The
-projection to events takes care of deduplication. The `?` reports any
-selection or execution error when the caller asks for a count.
-
-```rust,ignore
-let order = ocel.object("o1").unwrap();
-let shipments = order
+// The same traversal as a query. Projection to events handles deduplication.
+let shipments = Query::new(&ocel)
+    .objects()
+    .filter(|o| o.id().eq("o1"))
     .relations(Direction::Outgoing)
-    .with_qualifier("contains")
+    .filter(|r| r.qualifier().eq("contains"))
     .targets()
-    .with_otype("item")
+    .filter(|o| o.otype().eq("item"))
+    .links()
     .events()
-    .with_activity("ship");
+    .filter(|e| e.activity().eq("ship"))
+    .collect()?;
 
-assert_eq!(shipments.count().await?, 1);
-for shipment in shipments.collect().await? {
-    assert_eq!(shipment.id(), "e3");
-    let status = order.value_at("status", shipment.time())?;
-    assert_eq!(status, Some(Value::String("open")));
-}
+assert_eq!(shipments.num_rows(), 1);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 There are **three matching links**, **two distinct items** and **one
@@ -222,6 +215,401 @@ initial values first, then by effective time.
 `event.values()` and `object.values_at(t)` yield every field that has a
 value, at most once per field, with its value.
 
+## Typed graph navigation
+
+`Query::new(&ocel)` borrows the OCEL. Each call to `events()` or
+`objects()` starts an independent plan. Building the traversal reads no
+records. Execute it synchronously with `collect()?` for a single Arrow
+batch or `batches()?` for an iterator over batches.
+
+```rust
+use oceldb::{Direction, OCEL, Query};
+use oceldb::query::{ObjectVar, Traversal};
+
+fn related_objects(ocel: &OCEL) -> Traversal<'_, ObjectVar> {
+    Query::new(ocel)
+        .events()
+        .links()
+        .objects()
+        .relations(Direction::Outgoing)
+        .targets()
+}
+```
+
+In `Traversal<'a, S>`, `'a` is the lifetime of the borrowed OCEL. The
+variable type `S` determines which steps Rust accepts at this position.
+For example, `targets()` is available only on relations. Each step takes
+ownership of the preceding traversal. Use `clone()` to copy a plan before
+following two paths from the same point.
+
+| Current role | Step | Next role |
+|---|---|---|
+| `EventVar` or `ObjectVar` | `links()` | `LinkVar` |
+| `LinkVar` | `events()` | `EventVar` |
+| `LinkVar` | `objects()` | `ObjectVar` |
+| `ObjectVar` | `relations(Direction::Outgoing)` or `relations(Direction::Incoming)` | `RelationVar` |
+| `RelationVar` | `sources()` or `targets()` | `ObjectVar` |
+
+By default each [traversal step](algebra.md#logical-plan) keeps each
+destination once. Two links to one object remain distinct at `links()` and reach
+one object at `objects()`. For incoming relations the current object is
+the recorded target, so `sources()` visits its predecessors.
+
+### Retaining roles with `bind()`
+
+Use `bind()` to keep the current record while continuing along the same
+path. For example, to find shipments after payment, retain the payment
+so the filter can read its time. Retain the order as well to get a row
+per payment, order and shipment.
+
+```rust
+use oceldb::{OCEL, Query, Timestamp};
+use oceldb::query::binding;
+
+let ocel = OCEL::builder()
+    .event("p", "pay", Timestamp::from_unix_micros(1))
+    .event("s", "ship", Timestamp::from_unix_micros(2))
+    .object("a", "order")
+    .object("b", "order")
+    .link("p", "a", None)
+    .link("p", "b", None)
+    .link("s", "a", None)
+    .link("s", "b", None)
+    .build()?;
+
+let payment = binding::event("payment");
+let shipments = Query::new(&ocel).events()
+    .filter(|e| e.activity().eq("pay"))
+    .bind(payment)
+    .links().objects()
+    .filter(|o| o.otype().eq("order"))
+    .bind("order")
+    .links().events()
+    .filter(|e| e.activity().eq("ship").and(e.time().gt(payment.time())))
+    .bind("shipment")
+    .collect()?;
+
+assert_eq!(shipments.num_rows(), 2);
+assert!(shipments.column_by_name("payment.time").is_some());
+assert!(shipments.column_by_name("order.id").is_some());
+assert!(shipments.column_by_name("shipment.id").is_some());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Omitting `.bind("order")` yields one payment–shipment pair. Retaining a
+link or relation distinguishes parallel occurrences even when all their
+output columns are identical. A binding preserves the current matches.
+It cannot recover occurrences discarded by an earlier projection.
+
+A name labels the current role. For example, `objects().bind("order")`
+includes every object type. Add `filter(|o| o.otype().eq("order"))` to
+restrict the result to orders.
+
+Pass `&str`, `&String` or `String` for an output name. To read a retained
+role in a later filter, including inside `exists()`, use `binding::event`, `binding::object`,
+`binding::link` or `binding::relation`. The handle exposes the same scalar
+properties and attributes as a filter variable of that kind. For example,
+`order.value_at("status", payment.time())` reads a retained object's state
+at the retained payment's time.
+
+Handles refer to names within a traversal. The plan owns each name.
+Only the main traversal can bind a role, and each role can be bound once.
+Names must be nonempty, unique and contain no dots. A reference needs a
+preceding binding of the same kind and name. Both execution methods report
+violations as `QueryError::InvalidPlan` before scanning the OCEL.
+
+### Collecting an Arrow batch
+
+`collect(&self)` returns `Result<RecordBatch, QueryError>`. Each call runs
+the traversal again. The batch owns its buffers and can outlive the OCEL.
+The entire output must fit in memory.
+
+```rust
+use oceldb::{OCEL, Query, Timestamp};
+
+let ocel = OCEL::builder()
+    .event("e1", "create", Timestamp::from_unix_micros(10))
+    .object("o1", "order")
+    .link("e1", "o1", Some("creates"))
+    .link("e1", "o1", Some("creates"))
+    .build()?;
+
+let links = Query::new(&ocel).events().links()
+    .filter(|l| l.qualifier().eq("creates"));
+assert_eq!(links.collect()?.num_rows(), 2);
+
+let occurrences = links.clone().with_occurrence_ids().collect()?;
+assert!(occurrences.column_by_name("occurrence_id").is_some());
+
+let orders = links.objects().collect()?;
+assert_eq!(orders.num_rows(), 1);
+assert!(orders.column_by_name("otype").is_some());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Each binding contributes its columns in binding order, prefixed with its
+name and a dot. An unbound final role adds its columns last without a
+prefix. A bound final role appears once. Empty batches have the same schema.
+
+| Role | Columns in order |
+|---|---|
+| Event | `id`, `activity`, `time` |
+| Object | `id`, `otype` |
+| Link | `event`, `object`, `qualifier` |
+| Relation | `source`, `target`, `qualifier` |
+
+Use `with_occurrence_ids()` anywhere on the traversal to append a
+non-null `UInt32` column to each link and relation in the result. For
+example, `links().bind("line").objects().with_occurrence_ids()` includes
+`line.occurrence_id`. The ID identifies one recorded occurrence within
+the same store and edge kind, in either direction and across batches.
+Link IDs and relation IDs have separate namespaces. Reimporting the
+data can assign different IDs. This option only affects the schema.
+Bind an edge before following it to keep it in the result.
+
+Endpoints contain external IDs. All text uses Arrow `LargeUtf8` so a
+column can hold more than 2 GiB of text. Only `qualifier` is nullable.
+`time` has type `Timestamp(Microsecond, UTC)`. Attributes vary by
+declaration and are outside the default schema. Results follow first
+encounter during traversal. A path through objects can therefore return
+events in a different order than an event scan.
+
+Before visiting records, execution checks every branch for unknown
+activity and object type literals. These return `QueryError::UnknownActivity`
+or `QueryError::UnknownOType` even when the input is empty. An unknown
+ID or qualifier matches no records.
+
+### Streaming Arrow batches
+
+`batches(&self)` prepares the traversal once. Each call to `next()`
+produces up to 4,096 rows. Only the last batch can be shorter. An empty
+result yields no batches. The iterator implements `Send` and can move to
+a scoped worker thread. It borrows the traversal, while each batch owns
+its buffers and can outlive the OCEL.
+
+```rust
+use oceldb::{OCEL, Query, QueryError};
+use oceldb::query::RecordBatch;
+
+fn visit_links(ocel: &OCEL, mut visit: impl FnMut(RecordBatch)) -> Result<(), QueryError> {
+    let links = Query::new(ocel).events().links();
+    for batch in links.batches()? {
+        visit(batch?);
+    }
+    Ok(())
+}
+```
+
+Planning errors are returned by `batches()` before iteration starts.
+If Arrow rejects a batch, the iterator yields that error once and ends.
+Dropping the iterator stops execution immediately.
+
+The batches have the same schema and row order as `collect()`. Projection
+to events or objects deduplicates per combination of retained records,
+including across batch boundaries. Processing and releasing each batch in turn
+limits the number of output rows held at once. Memory use also depends
+on string lengths and the sets of destinations already reached.
+
+### Scalar filters
+
+`filter` restricts the current role. Its closure runs once while building
+the plan. It receives a symbolic variable and returns a condition. The
+plan owns the comparison values, so a borrowed string can be dropped
+after the call.
+
+```rust
+use oceldb::{OCEL, Query, Timestamp};
+use oceldb::query::{ObjectVar, Traversal};
+
+fn created_orders(ocel: &OCEL, start: Timestamp, end: Timestamp) -> Traversal<'_, ObjectVar> {
+    Query::new(ocel)
+        .events()
+        .filter(|e| e.activity().eq("create"))
+        .filter(|e| e.time().ge(start).and(e.time().lt(end)))
+        .links()
+        .filter(|link| link.qualifier().eq("creates"))
+        .objects()
+        .filter(|o| o.otype().eq("Order"))
+}
+```
+
+The time window includes `start` and excludes `end`. The qualifier belongs
+to the link, so its filter precedes `objects()`.
+
+| Role | Properties | Comparisons |
+|---|---|---|
+| Event | `id()`, `activity()` | `eq` |
+| Event | `time()` | `eq`, `lt`, `le`, `gt`, `ge` |
+| Event | `value(name)` | [Attribute comparisons](#attribute-filters) |
+| Object | `id()`, `otype()` | `eq` |
+| Object | `value_at(name, time)` | [Attribute comparisons](#attribute-filters) |
+| Link or relation | `qualifier()` | `eq`, `is_null` |
+
+Negate equality with `!`, as in `filter(|e| !e.activity().eq("cancel"))`.
+With `use std::ops::Not;` in scope, `e.activity().eq("cancel").not()`
+builds the same condition.
+
+Use `and` and `or` to combine conditions within one filter. A comparison
+involving a missing qualifier is unknown. Negation preserves that unknown
+value. As in SQL, false dominates `and`, true dominates `or`, and filters
+keep only true results. To include missing qualifiers, use `is_null()`.
+For example, `r.qualifier().is_null().or(r.qualifier().eq(""))` covers
+both missing and empty qualifiers. Each `Traversal::filter` has its own scope.
+Reuse a condition by passing a function that builds it from the current
+variable.
+
+### Attribute filters
+
+Use `e.value(name)` on events and `o.value_at(name, time)` on objects.
+The time can be a `Timestamp` or the time of an event visible in the
+same filter. The [history rules](#missing-values) also apply to queries.
+The following traversal keeps payments over 100 for an order that was
+open at the time of payment.
+
+```rust
+use oceldb::{DataType, EffectiveTime, OCEL, Query, Timestamp, Value};
+
+let t = Timestamp::from_unix_micros;
+let ocel = OCEL::builder()
+    .event_field("pay", "amount", DataType::Float)
+    .object_field("order", "status", DataType::String)
+    .object("o1", "order")
+    .object_value("o1", "status", EffectiveTime::Initial, Value::String("open"))
+    .object_value("o1", "status", t(20), Value::String("closed"))
+    .event("p1", "pay", t(10))
+    .event("p2", "pay", t(20))
+    .event_value("p1", "amount", Value::Float(120.0))
+    .event_value("p2", "amount", Value::Float(150.0))
+    .link("p1", "o1", None)
+    .link("p2", "o1", None)
+    .build()?;
+
+let payments = Query::new(&ocel).events()
+    .filter(|e| e.activity().eq("pay"))
+    .filter(|e| e.value("amount").gt(100.0))
+    .filter(|e| {
+        e.links().objects()
+            .filter(|o| o.otype().eq("order"))
+            .filter(|o| o.value_at("status", e.time()).eq("open"))
+            .exists()
+    });
+assert_eq!(payments.collect()?.num_rows(), 1);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The planner resolves a bare name across all declaring activities for an
+event or all declaring object types for an object. Both catalogues are
+independent. If the name has several types, choose one explicitly with
+`oceldb::query::field`. The selection applies to every declaration of
+that name and type. Values keep their original types.
+
+| OCEL type | Rust type | Explicit selector | Comparisons |
+|---|---|---|---|
+| Integer | `i64` | `field::integer("quantity")` | `eq`, `lt`, `le`, `gt`, `ge` |
+| Float | `f64` | `field::float("amount")` | `eq`, `lt`, `le`, `gt`, `ge` |
+| Boolean | `bool` | `field::boolean("approved")` | `eq` |
+| String | `String` | `field::string("status")` | `eq` |
+| Time | `Timestamp` | `field::time("deadline")` | `eq`, `lt`, `le`, `gt`, `ge` |
+
+```rust
+use oceldb::{DataType, OCEL, Query, QueryError, Timestamp, Value};
+use oceldb::query::field;
+
+let ocel = OCEL::builder()
+    .event_field("pay", "amount", DataType::Float)
+    .event_field("adjust", "amount", DataType::Integer)
+    .event("p", "pay", Timestamp::from_unix_micros(1))
+    .event_value("p", "amount", Value::Float(150.0))
+    .build()?;
+let events = Query::new(&ocel).events();
+let mixed = events.clone().filter(|e| e.value("amount").gt(100.0));
+assert!(matches!(mixed.collect(), Err(QueryError::AmbiguousField(_))));
+
+let large = events.filter(|e| e.value(field::float("amount")).gt(100.0));
+assert_eq!(large.collect()?.num_rows(), 1);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The comparison usually determines the expected Rust type. For a null
+test or a comparison between two attributes, supply a type where needed,
+as in `e.value::<String>("note").is_null()` or
+`e.value::<i64>("count").ge(e.value("minimum"))`. A Rust type annotation
+still requires the bare name to be unambiguous.
+
+| State on the current record | Comparison | `is_null()` |
+|---|---|---|
+| Selected field with a value, including zero, false or empty text | Compare the value | False |
+| Selected field with no value at the requested time | Unknown | True |
+| No matching declaration on this activity or object type | Unknown | Unknown |
+
+Negation preserves unknown. A filter keeps only true results.
+Both `collect()` and `batches()` check all branches before scanning, even
+on empty inputs. Other filters do not narrow the catalogue used for
+validation. An absent name yields `QueryError::UnknownField`, conflicting
+types on a bare name yield `QueryError::AmbiguousField`, and an unavailable
+requested type yields `QueryError::FieldTypeMismatch`.
+
+### Existence predicates
+
+Navigation from a variable inside `filter` builds a relative `Path`.
+`exists()` turns it into a condition on the current match. A path with
+no matches makes the condition false. Multiple matches still keep the
+outer match only once.
+
+```rust
+use oceldb::{OCEL, Query};
+use oceldb::query::{EventVar, Traversal};
+
+fn order_creations(ocel: &OCEL) -> Traversal<'_, EventVar> {
+    Query::new(ocel).events().filter(|e| {
+        e.links()
+            .filter(|link| link.qualifier().eq("creates"))
+            .objects()
+            .filter(|o| o.otype().eq("Order"))
+            .exists()
+    })
+}
+```
+
+The link marked `creates` must lead to the order. Two separate `exists()`
+conditions joined with `and` could use different links. Negate the whole
+condition to express absence. For example, `!e.links().exists()` keeps
+events without any links.
+
+A nested filter can refer to an outer variable. Here a shipment qualifies
+if at least one directly linked order has a strictly earlier payment.
+A payment at the very same timestamp does not qualify.
+
+```rust
+use oceldb::{OCEL, Query};
+use oceldb::query::{EventVar, Traversal};
+
+fn shipments_paid_earlier(ocel: &OCEL) -> Traversal<'_, EventVar> {
+    Query::new(ocel)
+        .events()
+        .filter(|e| e.activity().eq("ship"))
+        .filter(|ship| {
+            ship.links()
+                .objects()
+                .filter(|o| o.otype().eq("Order"))
+                .links()
+                .events()
+                .filter(|pay| pay.activity().eq("pay").and(pay.time().lt(ship.time())))
+                .exists()
+        })
+}
+```
+
+A role introduced in a path is local to that branch. Only the condition
+is visible outside it.
+
+An `exists()` inside another path's filter adds a level of nesting.
+At more than 64 levels, both `collect()` and `batches()` return
+`QueryError::InvalidPlan`.
+This limit applies only to nested subqueries. A long navigation path,
+many independent `exists()` conditions and chains of `and`, `or` and `!`
+can all be built in a loop.
+
 ## Changes still planned
 
 | Operation | Today | Target |
@@ -229,8 +617,9 @@ value, at most once per field, with its value.
 | `events()`, `objects()`, `links()`, `relations(direction)`, `fields()` | Iterators | Reusable selections with explicit execution |
 | `Direction` | `Outgoing`, `Incoming` | Also `Both` |
 
-The sections below describe the **target contract**. Examples illustrate
-the intended calls. Exact type signatures may still change.
+The sections below describe an earlier **selection proposal** for the
+record API. Its asynchronous methods do not apply to [typed graph
+traversals](#typed-graph-navigation).
 
 ## Selections and navigation
 

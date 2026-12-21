@@ -61,6 +61,11 @@
 //! To count distinct endpoints, collect the handles into a
 //! [`HashSet`](std::collections::HashSet).
 //!
+//! [`Query`] builds a typed graph traversal without reading any records.
+//! Use [`collect`](query::Traversal::collect) for a single Arrow
+//! [`RecordBatch`](query::RecordBatch) or [`batches`](query::Traversal::batches)
+//! to process up to 4,096 rows at a time.
+//!
 //! # Reading fields
 //!
 //! Resolve a [`Field`] once for repeated reads or pass its name directly.
@@ -97,6 +102,7 @@
 //   models/     process models as plain data, such as the DFG
 //   discovery/  functions from a log to a model, and graph algorithms
 //   display/    how logs and models print, as tables
+//   query/      typed graph traversals, execution and Arrow output
 //   store/      how a log is stored: the attributed C-set, read.rs (the
 //               typed reads api/ uses), and build/, the only code that
 //               writes one (OCELBuilder, sorting on disk past its limit)
@@ -114,6 +120,7 @@ mod display;
 pub mod io;
 pub mod models;
 mod ocel;
+pub mod query;
 mod store;
 
 pub use api::{
@@ -122,6 +129,7 @@ pub use api::{
     Timestamp, Value, Values,
 };
 pub use ocel::OCEL;
+pub use query::{Query, QueryError};
 pub use store::{BuildError, OCELBuilder};
 
 // Existing bindings and benchmark crates still import the original name.

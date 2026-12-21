@@ -1,0 +1,161 @@
+//! Scalar expressions and predicates over the roles visible at one step.
+
+use std::collections::VecDeque;
+
+use super::{Op, Role, Sort};
+use crate::{DataType, Timestamp};
+
+/// Built-in properties. Activity and object type refer to declaration names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::query) enum Property {
+    Id,
+    Activity,
+    OType,
+    Time,
+    Qualifier,
+}
+
+/// Filter variables carry slots. Named references are resolved in scope
+/// when validating a traversal, including references inside relative paths.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::query) enum RoleRef {
+    Local(Role),
+    Named(Box<str>, Sort),
+}
+
+/// A scalar read from a bound role or a literal owned by the plan.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::query) enum Expr {
+    Property(RoleRef, Property),
+    Attribute(Box<Attribute>),
+    String(String),
+    Time(Timestamp),
+    Integer(i64),
+    Float(f64),
+    Boolean(bool),
+}
+
+/// A bare name must be unambiguous even if Rust inferred its expected type.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::query) struct Field {
+    pub(in crate::query) name: String,
+    pub(in crate::query) data_type: DataType,
+    pub(in crate::query) explicit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::query) enum Attribute {
+    Event(RoleRef, Field),
+    Object(RoleRef, Field, TimeSource<RoleRef>),
+}
+
+/// A history lookup always has a definite instant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::query) enum TimeSource<R> {
+    Literal(Timestamp),
+    Event(R),
+}
+
+/// Scalar comparison between operands of the same type.
+/// Greater-than comparisons swap operands. Keeping `Le` preserves inclusive
+/// bounds in a single comparison, including for partially ordered values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::query) enum Comparison {
+    Eq,
+    Lt,
+    Le,
+}
+
+/// A leaf in a boolean expression.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::query) enum Test {
+    Compare(Expr, Comparison, Expr),
+    IsNull(Expr),
+    Exists(Vec<Op>),
+}
+
+/// Prefix notation keeps boolean expressions flat during construction,
+/// validation, cloning and drop. A binary operator records how many tests
+/// its left operand contains, so the planner can jump to the right one.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::query) enum Term {
+    Test(Test),
+    And(usize),
+    Or(usize),
+    Not,
+}
+
+/// Only nested subqueries recurse through the planner and the cursor.
+pub(in crate::query) const MAX_EXISTS_DEPTH: usize = 64;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::query) struct Predicate {
+    terms: VecDeque<Term>,
+    tests: usize,
+    depth: usize,
+}
+
+impl Predicate {
+    pub(in crate::query) fn test(test: Test) -> Self {
+        Self {
+            terms: VecDeque::from([Term::Test(test)]),
+            tests: 1,
+            depth: 0,
+        }
+    }
+
+    pub(in crate::query) fn exists(ops: Vec<Op>) -> Self {
+        let depth = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Filter(p) => Some(p.depth),
+                Op::Bind { .. } | Op::Navigate { .. } => None,
+            })
+            .max()
+            .unwrap_or(0)
+            + 1;
+
+        // Stop growing the recursive part while building. Even an invalid
+        // traversal must be safe to clone and drop before execution.
+        if depth > MAX_EXISTS_DEPTH {
+            return Self {
+                terms: VecDeque::new(),
+                tests: 0,
+                depth,
+            };
+        }
+        Self {
+            depth,
+            ..Self::test(Test::Exists(ops))
+        }
+    }
+
+    pub(in crate::query) fn terms(&self) -> impl Iterator<Item = &Term> {
+        self.terms.iter()
+    }
+
+    pub(in crate::query) fn depth(&self) -> usize {
+        self.depth
+    }
+
+    pub(in crate::query) fn negate(mut self) -> Self {
+        self.terms.push_front(Term::Not);
+        self
+    }
+
+    pub(in crate::query) fn combine(mut self, op: fn(usize) -> Term, mut rhs: Self) -> Self {
+        // Grow the longer sequence in place for both left and right folds.
+        if self.terms.len() >= rhs.terms.len() {
+            self.terms.append(&mut rhs.terms);
+        } else {
+            for term in self.terms.drain(..).rev() {
+                rhs.terms.push_front(term);
+            }
+            self.terms = rhs.terms;
+        }
+        self.terms.push_front(op(self.tests));
+        self.tests += rhs.tests;
+        self.depth = self.depth.max(rhs.depth);
+        self
+    }
+}

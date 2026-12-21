@@ -4,10 +4,10 @@ How many shipments involved an item in an order? How many ways can we
 reach each shipment through the order's items? Both questions follow the
 same relations and links. They differ in what counts as one result.
 
-This is a **design note** for the [planned selections](api.md#selections-and-navigation)
-and future graph queries. The current Rust API exposes iterators. Semirings
-describe how to evaluate a query internally. Callers work with OCEL records
-and ask for the result they need.
+This is a **design note** for [typed graph navigation](api.md#typed-graph-navigation)
+and [planned selections](api.md#selections-and-navigation). The Rust API
+can build navigation plans and provides iterators for reading records.
+Semirings describe how to evaluate a query internally.
 
 | Layer | Responsibility |
 |---|---|
@@ -47,37 +47,210 @@ predicate that needs it, such as a check of its status at shipment time.
 
 ## Logical plan
 
-The internal [Rust model](../src/query/plan.rs) describes a query over a
+The internal [Rust model](../src/query/logical/mod.rs) describes a query over a
 single OCEL. A **role** is a variable ranging over events, objects, links
 or relations. Two roles can refer to the same record, for example when
-following a self-loop. The ordered tuple of visible roles is the result
-key. Its order determines positions in the tuple. Row order is independent.
+following a self-loop. A `Scan` binds the first role to each event or
+each object. The rest of the plan consists of three operations.
 
-| Operator | Effect on matches | Effect on the key |
+| Operation | Effect on a match |
+|---|---|
+| `Navigate` | Follow an endpoint function or its preimage from a visible role. Bind a fresh role for each destination. |
+| `Bind` | Name the current role and retain it in subsequent projections and the result. |
+| `Filter` | Keep the match if the predicate is true. Its bindings stay unchanged. |
+
+Each navigation records how it changes the bindings. For example, an
+order can reach an item through two parallel `contains` relations.
+
+| Retention | After `relations(Outgoing)` | After `targets()` |
 |---|---|---|
-| `Scan` | Start with all events or all objects. | Introduce one role. |
-| `Expand` | Follow one endpoint function or its preimage from a visible role. No match drops the row. | Append a fresh role. |
-| `Filter` | Keep rows that satisfy a predicate. | Unchanged. |
-| `Project` | Collapse rows with identical retained identities. | Keep the listed roles in order. |
+| `Replace` in a traversal | Two distinct relation occurrences | One item |
+| `Extend` in a relative path | Two `(order, relation)` matches | Two `(order, relation, item)` matches |
 
-For example, to find the items contained in each order, start at objects
-of type `Order`, follow the preimage of `RelationSource`, filter those
-occurrences by qualifier, and follow `RelationTarget`. The current key is
-`(order, relation, item)`. Projecting to `(order, item)` merges parallel
-relations. Projecting to `(item)` also merges items shared across orders.
-The final `Output::Select` renders scalar columns once per retained key.
-Selecting only the item ID from a pair still yields one row per pair.
+`Replace` combines expansion and projection onto the retained roles
+and the destination. The first encounter of each tuple determines its
+position in the result. `Extend` keeps the earlier bindings available
+to later predicates.
+For example, a payment reached through an order can be compared with the
+shipment time that started the path. An [existence predicate](../src/query/logical/expr.rs)
+needs just one such match. Its local roles go out of scope when it returns.
 
-An [existence predicate](../src/query/expr.rs) starts a branch with the
-current row. It can compare a payment reached from the order with the
-time of the shipment in that same row. Its local roles never appear in
-the outer key. A projection within the branch applies per outer row.
+The [structural check](../src/query/logical/check.rs) verifies scopes, step
+directions, properties and scalar types without reading the OCEL. Each
+role has its own slot. Checking a branch temporarily adds its local roles
+to the surrounding scope. Sibling branches cannot read them.
 
-The [structural check](../src/query/check.rs) verifies scopes, step
-directions, properties and statically known scalar types without a log.
-Known comparison operands must have the same type. Resolving names and
-checking field types require a later catalogue pass. The model has no
-executor yet.
+### Attribute expressions
+
+An [attribute filter](api.md#attribute-filters) reads a scalar without
+changing the result key. An event field reads from the current event.
+An object field also requires an instant, either a literal timestamp
+or the time of a visible event role. The same scope check applies to
+that event as to any other reference in a correlated predicate.
+
+The [planner](../src/query/planner/field.rs) resolves each selector once
+per run. For events it constructs a partial map from activities to event
+fields. For objects it maps object types to object fields. A bare name
+requires one common data type across its declarations. A typed selector
+restricts the map to declarations of the requested type. Resolving both
+maps independently of the scan preserves errors under filter reordering.
+
+The [executor](../src/query/execute/operand.rs) first looks up the
+declaration, then reads the value by the record's rank within its owner.
+An absent declaration makes the predicate unknown. An unset declared
+field makes comparisons unknown and `is_null()` true.
+
+### Retained roles
+
+With [`bind()`](api.md#retaining-roles-with-bind), let $B$ be the ordered
+tuple of retained roles and $x$ the current role. Following a step to $y$
+projects the expanded matches onto $(B, y)$ with distinct tuple semantics.
+Binding $x$ before the step changes that key to $(B, x, y)$. For example,
+keeping the order and item merges parallel relations between the same
+two records while distinguishing orders that share an item. Binding the
+relation itself preserves each occurrence.
+
+The [public API](../src/query/api/mod.rs) builds scalar expressions
+from local variables and typed names. The structural check adds each
+binding to a symbol table as it visits the plan. A filter may read only
+names already present, including in its nested paths. The planner uses
+the validated table to replace these names with numeric role slots.
+Execution reads the same slots for scalar expressions and Arrow output.
+Binding the final role names its columns without duplicating them.
+
+### Planning and executing a traversal
+
+Each call to `collect()` or `batches()` asks the [planner](../src/query/planner/mod.rs)
+to prepare the logical plan for the borrowed OCEL. The planner checks
+every branch, resolves names, chooses the starting index and rewrites
+the program. The resulting [execution plan](../src/query/physical.rs)
+borrows the snapshot and the query literals. It describes the root scan,
+the instructions and the output roles.
+
+The [executor](../src/query/execute/mod.rs) opens a fresh root iterator
+per run. When there are remaining instructions, a
+[cursor](../src/query/execute/cursor.rs)
+holds the role bindings and an iterator for each open fibre. An
+existential branch can read outer roles and stop at its first complete
+match. It leaves the outer iterators in place.
+
+`collect()` writes all matches directly into a single [Arrow batch](api.md#collecting-an-arrow-batch).
+The [batch iterator](api.md#streaming-arrow-batches) owns the prepared plan
+and keeps its root iterator and cursor between calls to `next()`. Only the
+Arrow builders start fresh for each batch. When a batch fills in the middle
+of a fibre, the cursor resumes with the next edge. It advances to a new
+root only after exhausting all open fibres.
+
+Occurrences reached from distinct records through one endpoint belong
+to disjoint fibres. Only a step from occurrences to endpoints can reach
+the same destination twice. The planner assigns each such projection
+a slot. The cursor keeps a separate [membership set](../src/query/execute/seen.rs)
+per slot. Before the first binding, each set spans the entire run.
+
+The depth-first cursor completes one retained tuple before visiting the
+next. Within a fixed tuple, testing membership of $y$ suffices to decide
+membership of $(B, y)$. Each `Begin` instruction resets the sets for the
+steps up to and including the projection that produces the next bound
+role. Sets for earlier steps survive backtracking within their tuple.
+Batch boundaries leave all sets intact. A new run starts with empty sets.
+
+The set stores up to seven distinct positions inline. From the eighth
+position on, it uses a sparse hash set until it reaches the bitmap
+threshold. For $N$ possible destinations, the switch happens at
+$\max(8, \lceil N / 1024 \rceil)$ distinct positions. Small domains
+therefore go straight from inline storage to a bitmap. The bitmap uses
+one bit per possible destination. During conversion, the old hash set
+and the new bitmap briefly coexist.
+
+Each change of representation copies the positions already reached.
+Duplicates never advance the threshold. The cursor emits a record on
+its first successful insertion, so hash table order cannot affect results.
+
+### Choosing the starting point
+
+The [scan planner](../src/query/planner/scan.rs) uses an ID lookup when
+available. Otherwise it can start from an activity or object type index.
+Events are ordered by time both globally and within each activity. The
+planner records literal time bounds on the root event. When opening the
+[scan](../src/query/execute/scan.rs), the executor cuts the ordered
+sequence by binary search. Splitting before or after all events at the
+bound handles ties without adding a microsecond to a timestamp. A
+comparison between two roles stays in the cursor.
+
+At a filter boundary, `a AND b` keeps exactly the rows that survive both
+filters in sequence. This exposes indexable conditions inside a conjunction.
+Conditions inside a disjunction, negation or nested path retain their scope.
+All branches are bound before a lookup can return an empty result.
+
+The first literal ID constraint on the main path can also change the
+direction of the search. Consider `events().links().objects()` followed by
+`filter(|o| o.id().eq("o1"))`. Only one object can survive. Look up `o1`
+and check whether it has a link to a qualifying event. Each reversed
+step keeps its original endpoint function, occurrence filters and role
+bindings. The remaining traversal sees the same empty or singleton input,
+so both membership and first-encounter order are preserved. Reversing
+an unrestricted path could change that order.
+
+The prefix can end at a named destination. Both
+`targets().bind("item").filter(|o| o.id().eq("i1"))` and the same steps
+with the filter first permit a point lookup. A binding before that
+destination must survive, since one item can belong to many orders.
+The rewrite also requires the destination to be the current role at
+the ID filter. A filter on an earlier role after another navigation
+step stays in the cursor.
+
+### Boolean filters
+
+The [logical predicate](../src/query/logical/expr.rs) stores tests and operators
+in a flat sequence, with each operator before its operands. For example,
+`a.or(b.and(!c))` becomes `OR a AND b NOT c`. Each binary operator records
+the number of tests in its left operand. This locates the first test on
+the right without walking the subtree.
+
+The [planner](../src/query/planner/predicate.rs) uses an explicit stack
+to turn each compound filter into a list of decisions. In the example,
+if `a` is true the row survives immediately. Otherwise `b` must be true
+and `c` must be false. The [cursor](../src/query/execute/predicate.rs)
+follows these decisions in order, skipping tests when the outcome is known.
+
+Each decision asks for a particular truth value. An unknown comparison
+satisfies neither a request for true nor a request for false. Negation
+changes the requested value. For example, `!(a.and(b))` keeps a row
+when at least one operand is false, even if the other is unknown.
+
+Only an existential subquery starts a nested traversal. The builder tracks
+the maximum nesting depth and stops retaining deeper branches after 64
+levels so cloning and dropping an invalid query are also bounded. Validation
+reports the error before the planner can execute any part of the query.
+
+### Looking for a witness
+
+An equality or missing-value test on the current occurrence can run while
+visiting its fibre. A missing qualifier and an unknown lookup text remain
+distinct. The latter cannot match any occurrence. The shortcut applies
+only to a positive filter on that edge. A negated comparison still uses
+three-valued logic.
+
+Every link and relation has both endpoints. Following one as the last
+step of an existential path therefore leaves the truth value unchanged.
+For a single incident-edge test, the store can answer from the fibre
+length or the occurrence keys and their qualifiers alone. More complex
+paths use the cursor and can refer to outer bindings as before.
+
+### Convenience methods
+
+Prefer composing existing operations when adding a query method. The
+builder should produce the same plan as the explicit expression, with
+the same result key, scope and validation rules. Add a plan operator
+when the existing ones cannot express the semantics or would hide
+information needed for efficient execution.
+
+For example, [scalar filters](api.md#scalar-filters) use just `Eq`, `Lt`
+and `Le` internally. The builder translates `a.gt(b)` to `Lt(b, a)` and
+`a.ge(b)` to `Le(b, a)`. Each produces a single comparison. A time window
+such as `time.ge(start).and(time.lt(end))` therefore has the form
+`start <= time AND time < end`. A planner looking for time bounds must
+recognize the timestamp on either side of the comparison.
 
 ## One traversal step
 

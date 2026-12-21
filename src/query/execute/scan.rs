@@ -1,0 +1,59 @@
+//! Open fresh root iterators for one run of a prepared scan.
+
+use super::Record;
+use crate::query::physical::{RootScan, Source, TimeBound};
+use crate::store::{E, Keys, Snapshot};
+
+impl RootScan {
+    pub(super) fn open<'a>(
+        &self,
+        store: &'a Snapshot,
+    ) -> Box<dyn Iterator<Item = Record> + Send + 'a> {
+        match &self.source {
+            Source::Event(key) => self.candidates(store, key.map(Record::Event).into_iter()),
+            Source::Object(key) => self.candidates(store, key.map(Record::Object).into_iter()),
+            Source::Events { activity, bounds } => {
+                let events = activity.map_or_else(|| store.events(), |a| store.events_of(a));
+                let events = window(store, events, bounds);
+                self.candidates(store, events.map(Record::Event))
+            }
+            Source::Objects(otype) => {
+                let objects = otype.map_or_else(|| store.objects(), |t| store.objects_of(t));
+                self.candidates(store, objects.map(Record::Object))
+            }
+        }
+    }
+
+    fn candidates<'a>(
+        &self,
+        store: &'a Snapshot,
+        roots: impl Iterator<Item = Record> + Send + 'a,
+    ) -> Box<dyn Iterator<Item = Record> + Send + 'a> {
+        match self.required_edge {
+            Some((endpoint, filter)) => {
+                Box::new(roots.filter(move |r| r.has_edge(store, endpoint, filter)))
+            }
+            None => Box::new(roots),
+        }
+    }
+}
+
+/// Both event scans and activity fibres are time ordered. Split before
+/// or after ties without adjusting a timestamp at either i64 extreme.
+fn window<'a>(store: &Snapshot, mut events: Keys<'a, E>, bounds: &[TimeBound]) -> Keys<'a, E> {
+    for bound in bounds {
+        let before = |t| events.split_at_partition(|e| store.time(e) < t);
+        let through = |t| events.split_at_partition(|e| store.time(e) <= t);
+        events = match *bound {
+            TimeBound::Before(t) => before(t).0,
+            TimeBound::Through(t) => through(t).0,
+            TimeBound::After(t) => through(t).1,
+            TimeBound::From(t) => before(t).1,
+            TimeBound::At(t) => {
+                let (_, tail) = before(t);
+                tail.split_at_partition(|e| store.time(e) <= t).0
+            }
+        };
+    }
+    events
+}

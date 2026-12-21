@@ -121,7 +121,7 @@ use column::{Column, Strings, invalid};
 pub(crate) use disk::Mapped;
 use fibre::Fibres;
 use index::NameIndex;
-pub(crate) use key::{A, E, FE, FO, Key, Keys, L, O, R, Rank, T};
+pub(crate) use key::{A, E, FE, FO, Key, Keys, L, O, Q, R, Rank, T};
 pub(crate) use read::{Entries, Owner, Walk};
 use tempfile::TempDir;
 

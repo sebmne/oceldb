@@ -12,7 +12,7 @@
 use std::marker::PhantomData;
 use std::ops::Range;
 
-use super::key::{A, E, FE, FO, Key, Keys, L, O, R, Rank, T};
+use super::key::{A, E, FE, FO, Key, Keys, L, O, Q, R, Rank, T};
 use super::{NONE, Snapshot, count_at_most};
 use crate::{DataType, EffectiveTime, Timestamp, Value};
 
@@ -178,22 +178,38 @@ impl Snapshot {
         Walk::new(into.span(o.pos()), into.members(), source, End::fixed(o))
     }
 
+    /// Looks up a text in the shared dictionary of recorded qualifiers.
+    pub(crate) fn qualifier(&self, name: &str) -> Option<Key<Q>> {
+        let q = &self.qualifiers;
+        q.name_index.find(&q.name, name).map(Key::at)
+    }
+
+    /// Reads the optional qualifier key without decoding the label.
+    #[inline]
+    pub(crate) fn link_qualifier_key(&self, l: Key<L>) -> Option<Key<Q>> {
+        let q = self.links.qualifier.get(l.pos());
+        (q != NONE).then(|| Key::at(q))
+    }
+
+    /// Reads the qualifier key of the recorded relation in either direction.
+    #[inline]
+    pub(crate) fn relation_qualifier_key(&self, r: Key<R>) -> Option<Key<Q>> {
+        let q = self.relations.qualifier.get(r.pos());
+        (q != NONE).then(|| Key::at(q))
+    }
+
     /// Resolves the label of one link by its original occurrence key.
     #[inline]
     pub(crate) fn link_qualifier(&self, l: Key<L>) -> Option<&str> {
-        self.qualifier(self.links.qualifier.get(l.pos()))
+        self.link_qualifier_key(l)
+            .map(|q| self.qualifiers.name.get(q.pos()))
     }
 
     /// Resolves a relation's label independently of traversal direction.
     #[inline]
     pub(crate) fn relation_qualifier(&self, r: Key<R>) -> Option<&str> {
-        self.qualifier(self.relations.qualifier.get(r.pos()))
-    }
-
-    /// Decodes the absent sentinel before looking up text in the shared dictionary.
-    #[inline]
-    fn qualifier(&self, q: u32) -> Option<&str> {
-        (q != NONE).then(|| self.qualifiers.name.get(q))
+        self.relation_qualifier_key(r)
+            .map(|q| self.qualifiers.name.get(q.pos()))
     }
 
     // Fields.
@@ -366,6 +382,13 @@ pub(crate) struct Walk<'a, X, S, Tg> {
 }
 
 impl<'a, X, S, Tg> Walk<'a, X, S, Tg> {
+    /// Remaining occurrence keys in walk order, without reading either
+    /// endpoint column. Useful when only the presence or label matters.
+    #[inline]
+    pub(crate) fn keys(self) -> Keys<'a, X> {
+        Keys::new(self.next as u32..self.end as u32, self.occurrence)
+    }
+
     /// Constructs a walk whose endpoint streams and occurrence permutation share one range.
     #[inline]
     fn new(

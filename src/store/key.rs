@@ -26,6 +26,8 @@ pub(crate) enum O {}
 pub(crate) enum L {}
 /// Object–object relations, R.
 pub(crate) enum R {}
+/// Interned qualifier texts, Q.
+pub(crate) enum Q {}
 /// Event fields, F_E.
 pub(crate) enum FE {}
 /// Object fields, F_O.
@@ -133,6 +135,32 @@ impl<'a, X> Keys<'a, X> {
             sort: PhantomData,
         }
     }
+
+    #[inline]
+    fn key_at(&self, i: u32) -> Key<X> {
+        Key::at(self.members.map_or(i, |members| members[i as usize]))
+    }
+
+    /// Binary search over the remaining keys, including indirect fibres.
+    /// The predicate must be true for a prefix and false thereafter.
+    pub(crate) fn split_at_partition(
+        &self,
+        mut predicate: impl FnMut(Key<X>) -> bool,
+    ) -> (Self, Self) {
+        let (mut lo, mut hi) = (self.next, self.end);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if predicate(self.key_at(mid)) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        (
+            Self::new(self.next..lo, self.members),
+            Self::new(lo..self.end, self.members),
+        )
+    }
 }
 
 impl<X> Clone for Keys<'_, X> {
@@ -151,10 +179,7 @@ impl<X> Iterator for Keys<'_, X> {
         }
         let i = self.next;
         self.next += 1;
-        Some(Key::at(match self.members {
-            None => i,
-            Some(members) => members[i as usize],
-        }))
+        Some(self.key_at(i))
     }
 
     /// Advances in constant time without touching the skipped member positions.

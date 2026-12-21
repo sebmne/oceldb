@@ -21,6 +21,8 @@ categories = ["data-structures", "parser-implementations"]
 include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE"]
 
 [dependencies]
+arrow-array = "60"
+arrow-schema = "60"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 memmap2 = "0.9.12"
 rapidhash = "4.5.1"
