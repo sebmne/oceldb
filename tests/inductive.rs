@@ -213,7 +213,7 @@ fn noise_is_left_out_in_each_part() {
 }
 
 #[test]
-fn only_types_that_take_part_skip() {
+fn only_types_that_take_part_skip_and_choose() {
     // Orders are placed and shipped, boxes packed and shipped. Boxes start
     // at pack, but take no part in place, so place is no choice.
     let t = Timestamp::from_unix_micros;
@@ -229,8 +229,9 @@ fn only_types_that_take_part_skip() {
         .link("e3", "b", None)
         .build()
         .unwrap();
+    // Place and pack share no type, so they are independent, not a choice.
     let tree = InductiveMiner::new().mine(&ocel).notation();
-    assert!(!tree.contains('τ'), "{tree}");
+    assert_eq!(tree, "→(∧(pack, place), ship)");
 }
 
 #[test]

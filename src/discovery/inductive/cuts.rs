@@ -1,5 +1,12 @@
-//! The cuts of the Inductive Miner on a graph: `×`, `→`, `∧` and `↺`, tried
-//! in this order.
+//! The cuts of the Inductive Miner on a graph: independence, `×`, `→`, `∧`
+//! and `↺`, tried in this order.
+//!
+//! A cut must fit each object type that takes part in more than one of its
+//! groups; a type in one group only does not constrain it. Independence is
+//! the cut that no type constrains: groups that share no type. The other
+//! cuts look at the edges of all types together where this is the same:
+//! two groups that no edge connects are a choice for every type, and an
+//! order of the groups that all edges keep is one for every type.
 
 use rapidhash::RapidHashMap;
 
@@ -9,8 +16,11 @@ use crate::models::Operator;
 
 /// The first cut that fits the part, with the parts it splits it into.
 pub(super) fn find<'a>(part: &Part<'a>) -> Option<(Operator, Vec<Part<'a>>)> {
-    choice(part)
-        .map(|groups| (Operator::Choice, part.split(&groups, Split::Apart)))
+    independence(part)
+        .map(|groups| (Operator::Concurrency, part.split(&groups, Split::Apart)))
+        .or_else(|| {
+            choice(part).map(|groups| (Operator::Choice, part.split(&groups, Split::Apart)))
+        })
         .or_else(|| {
             sequence(part).map(|groups| (Operator::Sequence, part.split(&groups, Split::Sequence)))
         })
@@ -21,7 +31,18 @@ pub(super) fn find<'a>(part: &Part<'a>) -> Option<(Operator, Vec<Part<'a>>)> {
         .or_else(|| looping(part).map(|groups| (Operator::Loop, part.split(&groups, Split::Loop))))
 }
 
-/// `×`: the groups that no edge connects.
+/// `∧`: groups that no object type takes part in together. What happens
+/// in one says nothing about the other: no object sees both.
+fn independence(part: &Part<'_>) -> Option<Vec<usize>> {
+    let group = groups(part.names().len(), |a, b| {
+        part.flows().any(|f| f.is_here(a) && f.is_here(b))
+    });
+    at_least_two(group)
+}
+
+/// `×`: the groups that no edge connects. As the groups are not
+/// independent, a type takes part in more than one of them and its objects
+/// choose.
 fn choice(part: &Part<'_>) -> Option<Vec<usize>> {
     let group = groups(part.names().len(), |a, b| {
         part.has_arc(a, b) || part.has_arc(b, a)
@@ -128,19 +149,50 @@ fn strict(part: &Part<'_>, mut group: Vec<usize>, count: usize) -> Vec<usize> {
     group
 }
 
-/// `∧`: groups whose nodes all follow each other both ways, each with a
-/// start and an end.
+/// `∧`: groups whose nodes follow each other both ways for each type that
+/// takes part in both, each with a start and an end of each type that takes
+/// part in it. Nodes that share no type need no edges between them. If the
+/// groups do not fit each type, the groups of all edges together may.
 fn concurrency(part: &Part<'_>) -> Option<Vec<usize>> {
     let nodes = part.names().len();
-    let group = groups(nodes, |a, b| !(part.has_arc(a, b) && part.has_arc(b, a)));
+    let typed = groups(nodes, |a, b| {
+        part.flows()
+            .any(|f| f.is_here(a) && f.is_here(b) && !(f.has_arc(a, b) && f.has_arc(b, a)))
+    });
+    let fits = |group: &[usize]| {
+        let count = group.iter().max().map_or(0, |g| g + 1);
+        part.flows().all(|f| {
+            (0..count).all(|g| {
+                let nodes = (0..nodes).filter(|&n| group[n] == g);
+                let mut nodes = nodes.filter(|&n| f.is_here(n)).peekable();
+                nodes.peek().is_none() || {
+                    let (starts, ends) = nodes.fold((false, false), |(s, e), n| {
+                        (s || f.starts_at(n), e || f.ends_at(n))
+                    });
+                    starts && ends
+                }
+            })
+        })
+    };
+    if let Some(group) = whole_groups(part, typed)
+        && fits(&group)
+    {
+        return Some(group);
+    }
+    let all = groups(nodes, |a, b| !(part.has_arc(a, b) && part.has_arc(b, a)));
+    whole_groups(part, all)
+}
+
+/// The groups that have a start and an end; one without joins the first
+/// group with both.
+fn whole_groups(part: &Part<'_>, group: Vec<usize>) -> Option<Vec<usize>> {
     let count = group.iter().max().map_or(0, |g| g + 1);
     let mut starts = vec![false; count];
     let mut ends = vec![false; count];
-    for node in 0..nodes {
-        starts[group[node]] |= part.starts()[node] > 0;
-        ends[group[node]] |= part.ends()[node] > 0;
+    for (node, &g) in group.iter().enumerate() {
+        starts[g] |= part.starts()[node] > 0;
+        ends[g] |= part.ends()[node] > 0;
     }
-    // A group without a start or an end joins the first one with both.
     let whole = (0..count).find(|&g| starts[g] && ends[g])?;
     let group = group
         .into_iter()

@@ -23,6 +23,28 @@ pub(super) struct Flow {
 }
 
 impl Flow {
+    /// Whether the objects take part in the activity of `node`.
+    pub(super) fn is_here(&self, node: usize) -> bool {
+        self.here[node]
+    }
+
+    /// Whether the objects go from `a` to `b`.
+    pub(super) fn has_arc(&self, a: usize, b: usize) -> bool {
+        self.arcs
+            .binary_search_by_key(&(a, b), |&(x, y, _)| (x, y))
+            .is_ok()
+    }
+
+    /// Whether the objects start at `node`.
+    pub(super) fn starts_at(&self, node: usize) -> bool {
+        self.starts[node] > 0
+    }
+
+    /// Whether the objects end at `node`.
+    pub(super) fn ends_at(&self, node: usize) -> bool {
+        self.ends[node] > 0
+    }
+
     /// Whether the objects take part in an activity of the part.
     fn takes_part(&self) -> bool {
         self.here.contains(&true)
@@ -152,6 +174,11 @@ impl<'a> Part<'a> {
     /// How often objects of all types end at each node.
     pub(super) fn ends(&self) -> &[u64] {
         &self.all.ends
+    }
+
+    /// The flows of the types that take part in the part.
+    pub(super) fn flows(&self) -> impl Iterator<Item = &Flow> + Clone {
+        self.types.iter().map(|(_, f)| f)
     }
 
     /// How often objects of all types go past the part without an event

@@ -7,9 +7,13 @@
 //! part. A part remembers how often objects skip it, which a graph alone
 //! cannot show after the split.
 //!
-//! The object-centric part follows van Detten et al.
-//! ([ICPM 2024](https://doi.org/10.1109/ICPM63005.2024.10680659)): the
-//! edges of all object types without divergence form one graph.
+//! The object-centric part starts from van Detten et al.
+//! ([ICPM 2024](https://doi.org/10.1109/ICPM63005.2024.10680659)): one tree
+//! for all object types, from their edges without divergence. Unlike there,
+//! each type counts only where it takes part. Groups of activities that
+//! share no type are independent, `∧`, not a choice; a part may be skipped
+//! only by a type that takes part in it; and resource types do not shape
+//! the tree.
 
 //!
 //! `part.rs` holds a part of the graph and how a cut splits it, `cuts.rs`
