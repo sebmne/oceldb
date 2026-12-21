@@ -5,7 +5,7 @@ use std::fmt::{self, Display, Formatter};
 
 use rapidhash::RapidHashMap;
 
-use super::{Involvement, Involvements};
+use super::{DFG, Involvement};
 
 /// A process tree: activities combined by operators.
 ///
@@ -18,13 +18,14 @@ use super::{Involvement, Involvements};
 /// - The children of `×` and `∧` are sorted, as their order means nothing.
 /// - `×` has at most one `τ`, and `×(τ, τ)` is `τ`.
 ///
-/// An activity may occur in several leaves. A leaf has the object types of
-/// its activity once the tree is [annotated](Self::annotate). A silent leaf,
+/// An activity may occur in several leaves. In a tree from
+/// [`InductiveMiner`](crate::discovery::InductiveMiner), a leaf has the
+/// object types of its activity. A silent leaf,
 /// `τ`, has the object types that may take it, which the notation does not
 /// show.
 ///
 /// A tree is a recursive value. One that is tens of thousands of levels
-/// deep can exhaust the stack when it is compared, annotated, written or
+/// deep can exhaust the stack when it is compared, written or
 /// dropped. A tree from [`InductiveMiner`](crate::discovery::InductiveMiner)
 /// is at most about twice as deep as there are activities.
 ///
@@ -117,9 +118,9 @@ pub enum Kind<'a> {
 /// A leaf of a [`ProcessTree`]: an activity, or `τ`, which executes
 /// nothing.
 ///
-/// Obtained from [`ProcessTree::leaves`] or [`Kind::Leaf`]. After
-/// [`ProcessTree::annotate`], a leaf knows how its activity involves each
-/// object type. A `τ` has the object types that may take it, such as the
+/// Obtained from [`ProcessTree::leaves`] or [`Kind::Leaf`]. In a tree from
+/// [`InductiveMiner`](crate::discovery::InductiveMiner), a leaf knows how
+/// its activity involves each object type. A `τ` has the object types that may take it, such as the
 /// types that may skip a part of the tree.
 ///
 /// # Examples
@@ -181,9 +182,8 @@ impl Leaf {
     }
 
     /// Returns the object types the activity involves, sorted by name, with
-    /// how it involves them. Empty unless the tree is
-    /// [annotated](ProcessTree::annotate). For `τ`, the types that may take
-    /// it, with no events.
+    /// how it involves them. Empty for a leaf that was not mined. For `τ`,
+    /// the types that may take it, with no events.
     pub fn types(&self) -> impl ExactSizeIterator<Item = (&str, Involvement)> + Clone {
         self.types
             .iter()
@@ -191,7 +191,7 @@ impl Leaf {
     }
 
     /// Returns how the activity takes objects of `otype`, or `None` if it
-    /// does not involve the type or the tree is not annotated. A `τ` takes
+    /// does not involve the type or the leaf was not mined. A `τ` takes
     /// one object of each of its types.
     ///
     /// # Examples
@@ -232,9 +232,8 @@ type Involved = (Box<str>, Involvement, Arc);
 ///
 /// An arc is variable if an event of the activity may take several
 /// objects of the type, and optional if an event may take none.
-/// [`ProcessTree::annotate`] counts a single such event;
-/// [`InductiveMiner`](crate::discovery::InductiveMiner) leaves out rare ones
-/// with its noise threshold.
+/// [`InductiveMiner`](crate::discovery::InductiveMiner) leaves out events
+/// rarer than its noise threshold; without one, a single event counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Arc {
     variable: bool,
@@ -544,43 +543,14 @@ impl ProcessTree {
         })
     }
 
-    /// Returns the tree whose leaves have the object types their activity
-    /// involves, with how it involves them.
-    ///
-    /// A leaf whose activity involves no type gets none. Types the tree had
-    /// before are replaced, except those of `τ`, which has no events. As annotated leaves sort differently, the order
-    /// of the children of `×` and `∧` may change.
-    /// [`InductiveMiner`](crate::discovery::InductiveMiner) returns an
-    /// annotated tree.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use oceldb::models::Involvements;
-    /// use oceldb::models::ProcessTree as T;
-    /// use oceldb::{OCEL, Timestamp};
-    ///
-    /// let ocel = OCEL::builder()
-    ///     .object("o1", "order")
-    ///     .event("e1", "pay", Timestamp::from_unix_micros(0))
-    ///     .link("e1", "o1", None)
-    ///     .build()?;
-    ///
-    /// let tree = T::choice([T::activity("pay"), T::activity("refund")]);
-    /// let annotated = tree.annotate(&Involvements::new(&ocel));
-    /// let types: Vec<usize> = annotated.leaves().map(|leaf| leaf.types().len()).collect();
-    /// assert_eq!(types, [1, 0]);
-    /// # Ok::<(), oceldb::BuildError>(())
-    /// ```
-    pub fn annotate(&self, involvements: &Involvements) -> Self {
-        self.annotate_with(involvements, 0.0)
-    }
-
-    /// [`Self::annotate`], with arcs that leave out convergence and
-    /// deficiency rarer than `ratio` of the events.
-    pub(crate) fn annotate_with(&self, involvements: &Involvements, ratio: f64) -> Self {
+    /// The tree whose leaves have the object types their activity involves
+    /// in `dfg`, with arcs that leave out convergence and deficiency rarer
+    /// than `ratio` of the events. `τ` keeps its types.
+    pub(crate) fn annotate(&self, dfg: &DFG, ratio: f64) -> Self {
         let mut types: RapidHashMap<&str, Vec<Involved>> = RapidHashMap::default();
-        for (otype, activity, involvement) in involvements {
+        for pair in dfg.pairs() {
+            let (otype, activity, involvement) =
+                (pair.otype(), pair.activity(), pair.involvement());
             let arc = Arc::of(involvement, ratio);
             types
                 .entry(activity)

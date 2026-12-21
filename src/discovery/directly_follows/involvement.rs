@@ -3,44 +3,7 @@
 use rapidhash::RapidHashMap;
 
 use super::rows::Rows;
-use crate::OCEL;
-use crate::models::involvement::Row;
-use crate::models::{Involvement, Involvements};
-use crate::store::{A, Key, O, Snapshot, T};
-
-/// The involvements of `ocel`, for [`Involvements::new`].
-pub(crate) fn involvement(ocel: &OCEL) -> Involvements {
-    let store = &ocel.store;
-    let mut rows = Rows::default();
-    for activity in store.activities() {
-        rows.involvement(store, activity);
-    }
-    of(
-        store,
-        rows.pairs
-            .into_iter()
-            .map(|(pair, counts)| (pair, counts.involvement)),
-    )
-}
-
-/// The involvements of the pairs, with the names of all types and
-/// activities of `store`.
-pub(super) fn of(
-    store: &Snapshot,
-    pairs: impl Iterator<Item = ((Key<T>, Key<A>), Involvement)>,
-) -> Involvements {
-    let rows = pairs.map(|((otype, activity), involvement)| Row {
-        otype: otype.pos(),
-        activity: activity.pos(),
-        involvement,
-    });
-    let otypes = store.otypes().map(|t| store.otype_name(t).into()).collect();
-    let activities = store
-        .activities()
-        .map(|a| store.activity_name(a).into())
-        .collect();
-    Involvements::from_rows(otypes, activities, rows.collect())
-}
+use crate::store::{A, Key, O, Snapshot};
 
 impl Rows {
     /// Counts how the events of one activity involve each object type.

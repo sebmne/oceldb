@@ -7,7 +7,7 @@ use oceldb::{discovery, models};
 use pyo3::exceptions::PyIndexError;
 use pyo3::prelude::*;
 
-use crate::convert::{drawing, html, text};
+use crate::convert::{drawing, text};
 use crate::ocel::Ocel;
 
 /// Discovers the object-centric directly-follows graph of a log.
@@ -43,62 +43,6 @@ impl DirectlyFollowsMiner {
     }
 }
 
-/// How each activity involves each object type.
-///
-/// Iterating gives the object type, the activity and the ``Involvement``,
-/// sorted by object type and activity in the order of the log. An activity
-/// and a type that no event links have no entry.
-///
-/// ``Involvements(ocel)`` discovers them from a log. That is the same as
-/// ``DirectlyFollowsMiner().mine(ocel).involvements()``, without counting
-/// the steps. Use it to annotate a tree that was not mined from a graph.
-#[pyclass(frozen, eq, module = "oceldb")]
-#[derive(PartialEq)]
-pub(crate) struct Involvements(pub(crate) Arc<models::Involvements>);
-
-#[pymethods]
-impl Involvements {
-    #[new]
-    fn new(py: Python<'_>, ocel: &Ocel) -> Self {
-        let ocel = ocel.0.clone();
-        Self(Arc::new(py.detach(|| models::Involvements::new(&ocel))))
-    }
-
-    /// How ``activity`` involves ``otype``, or ``None`` if no event of the
-    /// activity has an object of the type.
-    fn get(&self, otype: &str, activity: &str) -> Option<Involvement> {
-        self.0.get(otype, activity).map(Involvement)
-    }
-
-    /// The object types ``activity`` involves, with how it involves them.
-    fn of(&self, activity: &str) -> Vec<(String, Involvement)> {
-        let of = self.0.of(activity);
-        of.map(|(otype, of)| (otype.to_owned(), Involvement(of)))
-            .collect()
-    }
-
-    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let rows: Vec<_> = self
-            .0
-            .iter()
-            .map(|(t, a, of)| (t.to_owned(), a.to_owned(), Involvement(of)))
-            .collect();
-        Ok(rows.into_pyobject(py)?.try_iter()?.into_any().unbind())
-    }
-
-    fn __len__(&self) -> usize {
-        self.0.iter().len()
-    }
-
-    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        text(py, &*self.0)
-    }
-
-    fn _repr_html_(&self) -> String {
-        html(&*self.0)
-    }
-}
-
 /// An object-centric directly-follows graph.
 ///
 /// The nodes are activities. An ``Edge`` leads from one activity to the next
@@ -118,11 +62,6 @@ impl PartialEq for Dfg {
 
 #[pymethods]
 impl Dfg {
-    /// How each activity involves each object type.
-    fn involvements(&self) -> Involvements {
-        Involvements(Arc::new(self.0.involvements().clone()))
-    }
-
     /// The edges, sorted by object type, source and target.
     fn edges(&self) -> Vec<Edge> {
         let edge = |index| Edge {

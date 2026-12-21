@@ -141,7 +141,7 @@ impl ProcessTree {
     ///
     /// Operators are circles with their symbol, activities are boxes and
     /// `τ` is a dashed box. The children of a node are in their order, and
-    /// the edge to the redo part of a loop is dashed. An annotated leaf
+    /// the edge to the redo part of a loop is dashed. A mined leaf
     /// lists its object types in their colors, with how the activity
     /// involves them.
     ///

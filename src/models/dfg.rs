@@ -7,7 +7,7 @@
 use std::fmt::{self, Formatter};
 use std::time::Duration;
 
-use super::{Involvement, Involvements};
+use super::Involvement;
 use crate::discovery::graph::strongest;
 
 /// An object-centric directly-follows graph.
@@ -47,12 +47,14 @@ use crate::discovery::graph::strongest;
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct DFG {
-    /// With the names of object types and activities.
-    involvements: Involvements,
+    /// The names of all object types of the log, in its order.
+    otypes: Vec<Box<str>>,
+    /// The names of all activities of the log, in its order.
+    activities: Vec<Box<str>>,
     /// Sorted by object type, source and target.
     edges: Vec<EdgeRow>,
-    /// The starts and ends of the rows of the involvements, in their order.
-    pairs: Vec<Ends>,
+    /// Sorted by object type and activity.
+    pairs: Vec<PairRow>,
 }
 
 /// An edge. Object types and activities are positions in the names.
@@ -62,6 +64,15 @@ pub(crate) struct EdgeRow {
     pub(crate) source: u32,
     pub(crate) target: u32,
     pub(crate) steps: Steps,
+}
+
+/// A pair. The object type and the activity are positions in the names.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PairRow {
+    pub(crate) otype: u32,
+    pub(crate) activity: u32,
+    pub(crate) ends: Ends,
+    pub(crate) involvement: Involvement,
 }
 
 /// The steps of one edge and the microseconds they took.
@@ -81,16 +92,19 @@ pub(crate) struct Ends {
 }
 
 impl DFG {
-    /// A graph of edges in any order, whose positions are in the names of
-    /// the involvements. `pairs` follows the rows of the involvements.
+    /// A graph of edges and pairs in any order, whose positions are in the
+    /// names.
     pub(crate) fn new(
-        involvements: Involvements,
+        otypes: Vec<Box<str>>,
+        activities: Vec<Box<str>>,
         mut edges: Vec<EdgeRow>,
-        pairs: Vec<Ends>,
+        mut pairs: Vec<PairRow>,
     ) -> Self {
         edges.sort_unstable_by_key(|e| (e.otype, e.source, e.target));
+        pairs.sort_unstable_by_key(|p| (p.otype, p.activity));
         Self {
-            involvements,
+            otypes,
+            activities,
             edges,
             pairs,
         }
@@ -99,17 +113,21 @@ impl DFG {
     /// The same graph with other edges.
     fn with_edges(&self, edges: Vec<EdgeRow>) -> Self {
         Self {
-            involvements: self.involvements.clone(),
+            otypes: self.otypes.clone(),
+            activities: self.activities.clone(),
             edges,
             pairs: self.pairs.clone(),
         }
     }
 
-    /// Returns how each activity involves each object type.
-    ///
-    /// The filters keep them, so they always describe the whole log.
-    pub fn involvements(&self) -> &Involvements {
-        &self.involvements
+    fn otype(&self, position: u32) -> &str {
+        self.otypes.get(position as usize).map_or("", |name| name)
+    }
+
+    fn activity(&self, position: u32) -> &str {
+        self.activities
+            .get(position as usize)
+            .map_or("", |name| name)
     }
 
     /// Returns the edges, sorted by object type, source and target in the
@@ -123,7 +141,8 @@ impl DFG {
     /// sorted like [`edges`](Self::edges).
     ///
     /// A pair has the starts and ends of the type at the activity, and how
-    /// the activity involves the type.
+    /// the activity involves the type. The filters keep the pairs, so they
+    /// always describe the whole log.
     pub fn pairs(&self) -> impl ExactSizeIterator<Item = Pair<'_>> + Clone {
         (0..self.pairs.len()).map(move |index| Pair { dfg: self, index })
     }
@@ -171,7 +190,7 @@ impl DFG {
     pub fn without_divergence(&self) -> Self {
         let diverges = |otype: u32, activity: u32| {
             let key = (otype, activity);
-            let rows = self.involvements.rows();
+            let rows = &self.pairs;
             let found = rows.binary_search_by_key(&key, |r| (r.otype, r.activity));
             found.is_ok_and(|i| rows[i].involvement.is_divergent())
         };
@@ -236,12 +255,11 @@ impl DFG {
     /// Whether to keep each of the edges, which are all those of one type.
     fn frequent(&self, edges: &[EdgeRow], ratio: f64) -> Vec<bool> {
         let otype = edges[0].otype;
-        let rows = self.involvements.rows();
-        let start = rows.partition_point(|r| r.otype < otype);
-        let end = rows.partition_point(|r| r.otype <= otype);
-        let (rows, pairs) = (&rows[start..end], &self.pairs[start..end]);
+        let start = self.pairs.partition_point(|r| r.otype < otype);
+        let end = self.pairs.partition_point(|r| r.otype <= otype);
+        let pairs = &self.pairs[start..end];
         // Both ends of an edge have a pair, at the position of the activity.
-        let node = |a: u32| rows.partition_point(|r| r.activity < a);
+        let node = |a: u32| pairs.partition_point(|r| r.activity < a);
         let arcs: Vec<_> = edges
             .iter()
             .map(|e| (node(e.source), node(e.target), e.steps.count))
@@ -256,8 +274,8 @@ impl DFG {
             .map(|&(source, _, count)| count as f64 >= ratio * highest[source] as f64)
             .collect();
 
-        let starts: Vec<_> = pairs.iter().map(|p| p.starts).collect();
-        let ends: Vec<_> = pairs.iter().map(|p| p.ends).collect();
+        let starts: Vec<_> = pairs.iter().map(|p| p.ends.starts).collect();
+        let ends: Vec<_> = pairs.iter().map(|p| p.ends.ends).collect();
         // A path to the end is one from the end with all arcs turned around.
         let turned: Vec<_> = arcs.iter().map(|&(from, to, n)| (to, from, n)).collect();
         for i in strongest(&starts, &arcs) {
@@ -313,17 +331,17 @@ pub struct Edge<'a> {
 impl<'a> Edge<'a> {
     /// Returns the name of the type of the objects that take these steps.
     pub fn otype(self) -> &'a str {
-        self.dfg.involvements.otype(self.row.otype)
+        self.dfg.otype(self.row.otype)
     }
 
     /// Returns the name of the activity that comes first.
     pub fn source(self) -> &'a str {
-        self.dfg.involvements.activity(self.row.source)
+        self.dfg.activity(self.row.source)
     }
 
     /// Returns the name of the activity that directly follows.
     pub fn target(self) -> &'a str {
-        self.dfg.involvements.activity(self.row.target)
+        self.dfg.activity(self.row.target)
     }
 
     /// Returns how many steps there are, over all objects.
@@ -387,7 +405,7 @@ impl<'a> Edge<'a> {
 #[derive(Clone, Copy)]
 pub struct Pair<'a> {
     dfg: &'a DFG,
-    /// In the pairs and in the rows of the involvements.
+    /// In the pairs.
     index: usize,
 }
 
@@ -395,13 +413,13 @@ impl<'a> Pair<'a> {
     /// Returns the name of the object type.
     pub fn otype(self) -> &'a str {
         let otype = self.row().map_or(u32::MAX, |row| row.otype);
-        self.dfg.involvements.otype(otype)
+        self.dfg.otype(otype)
     }
 
     /// Returns the name of the activity.
     pub fn activity(self) -> &'a str {
         let activity = self.row().map_or(u32::MAX, |row| row.activity);
-        self.dfg.involvements.activity(activity)
+        self.dfg.activity(activity)
     }
 
     /// Returns how many objects of the type have their first event here.
@@ -420,12 +438,12 @@ impl<'a> Pair<'a> {
         self.row().map(|row| row.involvement).unwrap_or_default()
     }
 
-    fn row(self) -> Option<&'a super::involvement::Row> {
-        self.dfg.involvements.rows().get(self.index)
+    fn row(self) -> Option<&'a PairRow> {
+        self.dfg.pairs.get(self.index)
     }
 
     fn ends_here(self) -> Ends {
-        self.dfg.pairs.get(self.index).copied().unwrap_or_default()
+        self.row().map(|row| row.ends).unwrap_or_default()
     }
 }
 

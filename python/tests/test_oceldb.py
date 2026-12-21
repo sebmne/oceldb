@@ -11,7 +11,6 @@ from oceldb import (
     Direction,
     DirectlyFollowsMiner,
     InductiveMiner,
-    Involvements,
     ProcessTree,
     RejectedError,
 )
@@ -256,15 +255,10 @@ def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
     assert str(dfg).startswith("edges: 1\n")
     assert dfg == DirectlyFollowsMiner().mine(OCEL.read(path))
 
-    tree = ProcessTree.looping(ProcessTree.activity("weigh"), ProcessTree.tau()).annotate(Involvements(ocel))
+    tree = ProcessTree.looping(ProcessTree.activity("weigh"), ProcessTree.tau())
     body, redo = tree.children()
     assert (tree.kind(), body.leaf().activity(), redo.leaf().is_silent()) == ("loop", "weigh", True)
-    assert [(t, of.is_divergent()) for t, of in body.leaf().types()] == [("box", False), ("fork", True)]
-    assert repr(tree).startswith("↺(weigh, τ)\ntypes: 2\n")
-    assert dfg.involvements() == Involvements(ocel)
-    assert [(t, a) for t, a, _ in Involvements(ocel)] == [("fork", "weigh"), ("box", "weigh")]
-    assert Involvements(ocel).get("box", "weigh") == box.involvement()
-    assert Involvements(ocel).get("box", "nothing") is None
+    assert repr(tree) == "↺(weigh, τ)\n"
     assert dfg.to_dot().startswith("digraph DFG {")
     assert "<svg" in dfg._repr_html_() or "<pre" in dfg._repr_html_()
     mined = InductiveMiner().mine(ocel)
@@ -277,7 +271,9 @@ def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
     assert repr(miner) == 'InductiveMiner().divergence_threshold(0.5).resources(["truck"])'
     assert "<b>weigh</b>" in mined.to_dot()
     assert (mined.kind(), mined.leaf().activity()) == ("leaf", "weigh")
-    assert mined.leaf().types() == body.leaf().types()
+    assert [(t, of.is_divergent()) for t, of in mined.leaf().types()] == [("box", False), ("fork", True)]
+    assert mined.leaf().types()[0][1] == box.involvement()
+    assert repr(mined).startswith("weigh\ntypes: 2\n")
 
 
 def test_process_trees_are_in_normal_form():

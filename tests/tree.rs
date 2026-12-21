@@ -1,7 +1,8 @@
-//! Process trees: their normal form, how to read them, and annotations.
+//! Process trees: their normal form, how to read them, and the types of
+//! their leaves.
 
-use oceldb::discovery::DirectlyFollowsMiner;
-use oceldb::models::{Involvements, Kind, Operator, ProcessTree as T};
+use oceldb::discovery::InductiveMiner;
+use oceldb::models::{Kind, Operator, ProcessTree as T};
 use oceldb::{OCEL, Timestamp};
 
 fn a(name: &str) -> T {
@@ -99,9 +100,8 @@ fn log() -> OCEL {
 }
 
 #[test]
-fn annotating_gives_the_leaves_their_types() {
-    let involvements = Involvements::new(&log());
-    let tree = T::sequence([a("place"), a("pick"), a("other")]).annotate(&involvements);
+fn mined_leaves_have_their_types() {
+    let tree = InductiveMiner::new().mine(&log());
     let types: Vec<_> = tree
         .leaves()
         .map(|leaf| {
@@ -114,51 +114,13 @@ fn annotating_gives_the_leaves_their_types() {
     let expected = [
         ("place", vec![("item", 2, true), ("order", 1, false)]),
         ("pick", vec![("item", 2, false)]),
-        ("other", vec![]),
     ];
     assert_eq!(types, expected);
-    assert_eq!(tree.annotate(&involvements), tree);
-    assert_ne!(tree, T::sequence([a("place"), a("pick"), a("other")]));
+    assert_ne!(tree, T::sequence([a("place"), a("pick")]));
 
     let shown = tree.to_string();
-    assert!(
-        shown.starts_with("→(place, pick, other)\ntypes: 3\n"),
-        "{shown}"
-    );
+    assert!(shown.starts_with("→(place, pick)\ntypes: 3\n"), "{shown}");
     assert_eq!(T::tau().to_string(), "τ\n");
-}
-
-#[test]
-fn annotations_keep_the_normal_form() {
-    // Before annotating, the leaves `pick` differ only by their types, which
-    // decide the order. Afterwards they are equal, and `y` and `x` decide.
-    let involvements = Involvements::new(&log());
-    let annotated = T::sequence([a("pick"), a("x")]).annotate(&involvements);
-    let left = T::choice([T::sequence([a("pick"), a("y")]), annotated]);
-    let tree = left.annotate(&involvements);
-    let right = T::choice([
-        T::sequence([a("pick"), a("x")]),
-        T::sequence([a("pick"), a("y")]),
-    ]);
-    assert_eq!(tree, right.annotate(&involvements));
-    assert_eq!(tree.notation(), "×(→(pick, x), →(pick, y))");
-}
-
-#[test]
-fn involvements_are_part_of_the_graph() {
-    let involvements = Involvements::new(&log());
-    assert_eq!(
-        DirectlyFollowsMiner::new().mine(&log()).involvements(),
-        &involvements
-    );
-    let place: Vec<_> = involvements.of("place").map(|(otype, _)| otype).collect();
-    assert_eq!(place, ["order", "item"]);
-    let item = involvements.get("item", "place").unwrap();
-    assert_eq!((item.participations(), item.related_events()), (2, 1));
-    assert_eq!(involvements.get("order", "pick"), None);
-    assert_eq!(involvements.get("order", "nothing"), None);
-    assert_eq!((&involvements).into_iter().count(), 3);
-    assert!(involvements.to_string().starts_with("involvements: 3\n"));
 }
 
 #[test]

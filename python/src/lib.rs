@@ -20,7 +20,7 @@ use pyo3::prelude::*;
 #[pymodule]
 mod oceldb {
     #[pymodule_export]
-    use crate::discovery::{Dfg, DirectlyFollowsMiner, Edge, Involvement, Involvements, Pair};
+    use crate::discovery::{Dfg, DirectlyFollowsMiner, Edge, Involvement, Pair};
     #[pymodule_export]
     use crate::io::{Importer, RejectedError, Report, Warning};
     #[pymodule_export]

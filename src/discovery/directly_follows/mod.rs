@@ -15,12 +15,11 @@
 mod involvement;
 mod rows;
 
-pub(crate) use involvement::involvement;
 use rows::Rows;
 
 use crate::OCEL;
 use crate::models::DFG;
-use crate::models::dfg::EdgeRow;
+use crate::models::dfg::{EdgeRow, PairRow};
 
 /// Discovers the object-centric directly-follows graph of a log.
 ///
@@ -67,9 +66,15 @@ use crate::models::dfg::EdgeRow;
 /// assert_eq!(edges, ["order: place → ship", "item: place → pick", "item: pick → ship"]);
 /// # Ok::<(), oceldb::BuildError>(())
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DirectlyFollowsMiner {}
+
+impl Default for DirectlyFollowsMiner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl DirectlyFollowsMiner {
     /// Returns a miner with the default options.
@@ -101,15 +106,20 @@ impl DirectlyFollowsMiner {
             });
         // An object starts and ends where it takes part, so every pair has
         // its involvement.
-        let mut pairs: Vec<_> = rows.pairs.into_iter().collect();
-        pairs.sort_unstable_by_key(|((otype, activity), _)| (otype.pos(), activity.pos()));
-        let ends = pairs.iter().map(|(_, counts)| counts.ends).collect();
-        let involvements = involvement::of(
-            store,
-            pairs
-                .into_iter()
-                .map(|(pair, counts)| (pair, counts.involvement)),
-        );
-        DFG::new(involvements, edges.collect(), ends)
+        let pairs = rows
+            .pairs
+            .into_iter()
+            .map(|((otype, activity), counts)| PairRow {
+                otype: otype.pos(),
+                activity: activity.pos(),
+                ends: counts.ends,
+                involvement: counts.involvement,
+            });
+        let otypes = store.otypes().map(|t| store.otype_name(t).into()).collect();
+        let activities = store
+            .activities()
+            .map(|a| store.activity_name(a).into())
+            .collect();
+        DFG::new(otypes, activities, edges.collect(), pairs.collect())
     }
 }

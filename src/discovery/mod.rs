@@ -13,5 +13,4 @@ pub(crate) mod graph;
 mod inductive;
 
 pub use directly_follows::DirectlyFollowsMiner;
-pub(crate) use directly_follows::involvement;
 pub use inductive::InductiveMiner;

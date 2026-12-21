@@ -27,7 +27,7 @@ use part::Part;
 
 use super::DirectlyFollowsMiner;
 use crate::OCEL;
-use crate::models::{Involvements, ProcessTree};
+use crate::models::{DFG, ProcessTree};
 
 /// Discovers a process tree from a log.
 ///
@@ -40,7 +40,7 @@ use crate::models::{Involvements, ProcessTree};
 ///
 /// [Resource types](Self::divergence_threshold), such as forklifts, do not
 /// shape the tree. The leaves of the tree have the
-/// [involvements](crate::models::Involvements) of all types, so they show
+/// [involvements](crate::models::Involvement) of all types, so they show
 /// which resources do an activity.
 ///
 /// Where no cut fits, a graph with edges from its ends back to its starts
@@ -261,20 +261,20 @@ impl InductiveMiner {
     /// Returns the process tree of `ocel`.
     pub fn mine(&self, ocel: &OCEL) -> ProcessTree {
         let dfg = DirectlyFollowsMiner::new().mine(ocel);
-        let resources = self.resources_of(dfg.involvements());
+        let resources = self.resources_of(&dfg);
         let part = Part::of(&dfg, |otype| resources.binary_search(&otype).is_ok());
-        self.mine_part(part)
-            .annotate_with(dfg.involvements(), self.noise)
+        self.mine_part(part).annotate(&dfg, self.noise)
     }
 
     /// The resource types of a log, sorted.
-    fn resources_of<'i>(&'i self, involvements: &'i Involvements) -> Vec<&'i str> {
+    fn resources_of<'i>(&'i self, dfg: &'i DFG) -> Vec<&'i str> {
         if let Some(types) = &self.resources {
             return types.iter().map(|t| &**t).collect();
         }
         // The related and the divergent events of each type.
         let mut events: Vec<(&str, u64, u64)> = Vec::new();
-        for (otype, _, involvement) in involvements {
+        for pair in dfg.pairs() {
+            let (otype, involvement) = (pair.otype(), pair.involvement());
             match events.last_mut() {
                 Some((last, related, divergent)) if *last == otype => {
                     *related += involvement.related_events();

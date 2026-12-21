@@ -8,7 +8,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::convert::{drawing, text};
-use crate::discovery::{Involvement, Involvements};
+use crate::discovery::Involvement;
 use crate::ocel::Ocel;
 
 /// Discovers a process tree from a log with the Inductive Miner (IMd).
@@ -210,17 +210,11 @@ impl ProcessTree {
         self.0.notation()
     }
 
-    /// The tree whose leaves have the object types their activity involves,
-    /// with how it involves them.
-    fn annotate(&self, involvements: &Involvements) -> Self {
-        Self::new(self.0.annotate(&involvements.0))
-    }
-
     /// The tree in the DOT language of Graphviz.
     ///
     /// Operators are circles with their symbol, activities are boxes and
     /// ``τ`` is a dashed box. The edge to the redo part of a loop is dashed.
-    /// An annotated leaf lists its object types in their colors, with how
+    /// A mined leaf lists its object types in their colors, with how
     /// the activity involves them.
     fn to_dot(&self) -> String {
         self.0.to_dot()
@@ -252,13 +246,13 @@ impl Leaf {
     }
 
     /// The object types the activity involves, sorted by name, with how it
-    /// involves them. Empty unless the tree is annotated.
+    /// involves them. Empty for a leaf that was not mined.
     fn types(&self) -> Vec<(&str, Involvement)> {
         self.0.types().map(|(t, of)| (t, Involvement(of))).collect()
     }
 
     /// How the activity takes objects of ``otype``, or ``None`` if it does
-    /// not involve the type or the tree is not annotated.
+    /// not involve the type or the leaf was not mined.
     fn arc(&self, otype: &str) -> Option<Arc> {
         self.0.arc(otype).map(Arc)
     }
@@ -275,9 +269,9 @@ impl Leaf {
 /// object-centric Petri net.
 ///
 /// An arc is variable if an event of the activity may take several objects
-/// of the type, and optional if an event may take none. ``annotate`` counts
-/// a single such event; the inductive miner leaves out rare ones with its
-/// noise threshold.
+/// of the type, and optional if an event may take none. The inductive miner
+/// leaves out events rarer than its noise threshold; without one, a single
+/// event counts.
 #[pyclass(frozen, eq, hash, module = "oceldb")]
 #[derive(PartialEq, Eq, Hash)]
 pub(crate) struct Arc(models::Arc);

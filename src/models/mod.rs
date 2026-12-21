@@ -9,5 +9,5 @@ pub(crate) mod involvement;
 mod tree;
 
 pub use dfg::{DFG, Edge, Pair};
-pub use involvement::{Involvement, Involvements, InvolvementsIter};
+pub use involvement::Involvement;
 pub use tree::{Arc, ArityError, Kind, Leaf, Operator, ProcessTree};
