@@ -14,11 +14,13 @@ use crate::ocel::Ocel;
 /// Discovers a process tree from a log with the Inductive Miner (IMd).
 ///
 /// Mines the directly-follows graph of the log without the edges that
-/// divergence explains. The edges, starts and ends of all object types form
-/// one graph, which is split following Leemans' thesis. Where no cut fits,
-/// the tree allows every order of what is left. Every activity that some
-/// object takes part in is in exactly one leaf, and the leaves have the
-/// involvements of the log.
+/// divergence explains, following Leemans' thesis. Each object type counts
+/// only where it takes part: a part may be skipped only if objects of a
+/// type that takes part in it go past it. Resource types, such as
+/// forklifts, do not shape the tree. Where no cut fits, the tree allows
+/// every order of what is left. Every activity that some object takes part
+/// in is in exactly one leaf, and the leaves have the involvements of all
+/// types.
 ///
 /// To leave out rare behaviour, set a noise threshold.
 #[pyclass(frozen, eq, module = "oceldb")]
@@ -35,25 +37,67 @@ impl InductiveMiner {
 
     /// Sets how rare an edge may be before the miner leaves it out.
     ///
-    /// The miner keeps an edge of the graph if it was taken at least
-    /// ``ratio`` times as often as the most frequent edge with the same
-    /// source and object type. ``0`` keeps all edges, ``1`` only the most
-    /// frequent ones. No activity gets lost.
+    /// As in the Inductive Miner – infrequent, the miner first looks for a
+    /// cut in each part of the graph. Only if there is none, it leaves out,
+    /// for each object type on its own, the starts rarer than ``ratio``
+    /// times the most frequent start, and from each activity the edges and
+    /// the end rarer than ``ratio`` times the most frequent of them, and
+    /// looks again. A single activity that each type does about once
+    /// becomes the activity alone. ``0`` keeps all behaviour.
     fn noise_threshold(&self, ratio: f64) -> Self {
-        Self(self.0.noise_threshold(ratio))
+        Self(self.0.clone().noise_threshold(ratio))
+    }
+
+    /// The noise threshold, ``0`` unless set.
+    fn noise(&self) -> f64 {
+        self.0.noise()
+    }
+
+    /// Sets how divergent a type must be to count as a resource.
+    ///
+    /// A type is a resource if at least ``ratio`` of the events it takes
+    /// part in are divergent for it. Resources do not shape the tree, but
+    /// stay in the involvements of its leaves. The default is ``0.9``; it
+    /// is ignored if the resources are set.
+    fn divergence_threshold(&self, ratio: f64) -> Self {
+        Self(self.0.clone().divergence_threshold(ratio))
+    }
+
+    /// The divergence threshold, ``0.9`` unless set.
+    fn divergence(&self) -> f64 {
+        self.0.divergence()
+    }
+
+    /// Sets the resource types instead of finding them by their divergence.
+    fn resources(&self, types: Vec<String>) -> Self {
+        Self(self.0.clone().resources(types))
+    }
+
+    /// The resource types, sorted, if set.
+    fn resource_types(&self) -> Option<Vec<String>> {
+        let types = self.0.resource_types()?;
+        Some(types.iter().map(|t| t.to_string()).collect())
     }
 
     /// The process tree of ``ocel``.
     fn mine(&self, py: Python<'_>, ocel: &Ocel) -> ProcessTree {
-        let (miner, ocel) = (self.0, ocel.0.clone());
+        let (miner, ocel) = (self.0.clone(), ocel.0.clone());
         ProcessTree::new(py.detach(|| miner.mine(&ocel)))
     }
 
     fn __repr__(&self) -> String {
-        match self.0.noise() {
-            0.0 => "InductiveMiner()".to_owned(),
-            ratio => format!("InductiveMiner().noise_threshold({ratio})"),
+        let mut text = "InductiveMiner()".to_owned();
+        if self.0.noise() != 0.0 {
+            text += &format!(".noise_threshold({})", self.0.noise());
         }
+        if self.0.divergence() != discovery::InductiveMiner::new().divergence() {
+            text += &format!(".divergence_threshold({})", self.0.divergence());
+        }
+        if let Some(types) = self.0.resource_types() {
+            let types: Vec<String> = types.iter().map(|t| format!("{t:?}")).collect();
+            text += &format!(".resources([{}])", types.join(", "));
+        }
+        text
     }
 }
 

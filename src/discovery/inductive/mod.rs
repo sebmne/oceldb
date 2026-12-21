@@ -23,15 +23,21 @@ use part::Part;
 
 use super::DirectlyFollowsMiner;
 use crate::OCEL;
-use crate::models::ProcessTree;
+use crate::models::{Involvements, ProcessTree};
 
 /// Discovers a process tree from a log.
 ///
 /// Mines the [directly-follows graph](super::DirectlyFollowsMiner) of the
 /// log without the edges that divergence explains, as
-/// [`DFG::without_divergence`](crate::models::DFG::without_divergence) gives it. The edges of all object types form
-/// one graph, with the starts and ends of all types. The leaves of the tree
-/// have the [involvements](crate::models::Involvements) of the log.
+/// [`DFG::without_divergence`](crate::models::DFG::without_divergence)
+/// gives it. The cuts look at the edges, starts and ends of all object types
+/// together, but each type counts only where it takes part: a part may be
+/// skipped only if objects of a type that takes part in it go past it.
+///
+/// [Resource types](Self::divergence_threshold), such as forklifts, do not
+/// shape the tree. The leaves of the tree have the
+/// [involvements](crate::models::Involvements) of all types, so they show
+/// which resources do an activity.
 ///
 /// Where no cut fits, a graph with edges from its ends back to its starts
 /// becomes a loop of what remains, `↺(…, τ)`. Otherwise every activity may
@@ -76,9 +82,18 @@ use crate::models::ProcessTree;
 /// assert_eq!(tree.notation(), "→(place, ×(pay, τ), ship)");
 /// # Ok::<(), oceldb::BuildError>(())
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InductiveMiner {
     noise: f64,
+    divergence: f64,
+    /// The resource types, sorted, if set instead of found.
+    resources: Option<Vec<Box<str>>>,
+}
+
+impl Default for InductiveMiner {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InductiveMiner {
@@ -86,23 +101,29 @@ impl InductiveMiner {
     ///
     /// Equivalent to [`Self::default`].
     pub const fn new() -> Self {
-        Self { noise: 0.0 }
+        Self {
+            noise: 0.0,
+            divergence: 0.9,
+            resources: None,
+        }
     }
 
     /// Sets how rare an edge may be before the miner leaves it out.
     ///
-    /// The miner filters in each part of the graph, as the Inductive Miner
-    /// – infrequent (IMf) of Leemans does:
+    /// The miner filters in each part of the graph and for each object type
+    /// on its own, as the Inductive Miner – infrequent (IMf) of Leemans does
+    /// for one type:
     ///
     /// - The miner first looks for a cut in the part as it is. Only if
     ///   there is none, it leaves out the starts rarer than `ratio` times
-    ///   the most frequent start, and from each activity the edges and the
-    ///   end rarer than `ratio` times the most frequent of them, and looks
-    ///   again.
-    /// - A single activity that objects do about once, that is skip about
-    ///   as often as they repeat it, becomes the activity alone instead of
-    ///   a loop or a choice with τ. "About" is within `ratio` of an even
-    ///   share.
+    ///   the most frequent start of the type, and from each activity the
+    ///   edges and the end of the type rarer than `ratio` times the most
+    ///   frequent of them, and looks again. A type with many objects thus
+    ///   does not make the behaviour of a type with few look rare.
+    /// - A single activity that the objects of each type do about once,
+    ///   that is skip about as often as they repeat it, becomes the
+    ///   activity alone instead of a loop or a choice with τ. "About" is
+    ///   within `ratio` of an even share.
     ///
     /// Edges that divergence explains are never part of the graph.
     ///
@@ -149,10 +170,125 @@ impl InductiveMiner {
         self.noise
     }
 
+    /// Sets how divergent a type must be to count as a resource.
+    ///
+    /// A resource, such as a forklift or a clerk, takes part in the events
+    /// of many cases one after the other. The order of its events thus says
+    /// nothing about the process, as a swimlane in BPMN. A type is a
+    /// resource if at least `ratio` of the events it takes part in are
+    /// [divergent](crate::models::Involvement::divergent_events) for it.
+    /// Resources do not shape the tree, but stay in the involvements of its
+    /// leaves.
+    ///
+    /// The default 0.9 finds types that hardly ever do two events for the
+    /// same case. A `ratio` above 1 finds none. Ignored if the
+    /// [resources](Self::resources) are set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::discovery::InductiveMiner;
+    /// use oceldb::{OCEL, Timestamp};
+    ///
+    /// // Three containers are weighed and stored. The forklift that does
+    /// // it starts its day storing the first one.
+    /// let mut builder = OCEL::builder().object("f", "forklift");
+    /// for i in 0..3 {
+    ///     let (container, weigh, store) = (format!("c{i}"), format!("w{i}"), format!("s{i}"));
+    ///     builder = builder
+    ///         .object(&container, "container")
+    ///         .event(&weigh, "weigh", Timestamp::from_unix_micros(2 * i))
+    ///         .event(&store, "store", Timestamp::from_unix_micros(2 * i + 1))
+    ///         .link(&weigh, &container, None)
+    ///         .link(&store, &container, None)
+    ///         .link(&store, "f", None);
+    ///     if i > 0 {
+    ///         builder = builder.link(&weigh, "f", None);
+    ///     }
+    /// }
+    /// let ocel = builder.build()?;
+    ///
+    /// // 3 of its 5 events are divergent, too few for 0.9: the forklift
+    /// // seems to skip weighing.
+    /// let tree = InductiveMiner::new().mine(&ocel);
+    /// assert_eq!(tree.notation(), "→(×(weigh, τ), store)");
+    /// let tree = InductiveMiner::new().divergence_threshold(0.5).mine(&ocel);
+    /// assert_eq!(tree.notation(), "→(weigh, store)");
+    /// # Ok::<(), oceldb::BuildError>(())
+    /// ```
+    pub fn divergence_threshold(mut self, ratio: f64) -> Self {
+        self.divergence = ratio;
+        self
+    }
+
+    /// Returns the divergence threshold, 0.9 unless
+    /// [set](Self::divergence_threshold).
+    pub fn divergence(&self) -> f64 {
+        self.divergence
+    }
+
+    /// Sets the resource types instead of finding them by their
+    /// [divergence](Self::divergence_threshold).
+    ///
+    /// No other type is a resource then; an empty list makes every type
+    /// shape the tree.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::discovery::InductiveMiner;
+    ///
+    /// let miner = InductiveMiner::new().resources(["truck", "forklift"]);
+    /// assert_eq!(miner.resource_types(), Some(&["forklift".into(), "truck".into()][..]));
+    /// ```
+    pub fn resources<S: AsRef<str>>(mut self, types: impl IntoIterator<Item = S>) -> Self {
+        let mut types: Vec<Box<str>> = types.into_iter().map(|t| t.as_ref().into()).collect();
+        types.sort_unstable();
+        types.dedup();
+        self.resources = Some(types);
+        self
+    }
+
+    /// Returns the resource types, sorted, if [set](Self::resources).
+    pub fn resource_types(&self) -> Option<&[Box<str>]> {
+        self.resources.as_deref()
+    }
+
     /// Returns the process tree of `ocel`.
     pub fn mine(&self, ocel: &OCEL) -> ProcessTree {
         let dfg = DirectlyFollowsMiner::new().mine(ocel);
-        self.mine_part(Part::of(&dfg)).annotate(dfg.involvements())
+        let resources = self.resources_of(dfg.involvements());
+        let part = Part::of(&dfg, |otype| resources.binary_search(&otype).is_ok());
+        self.mine_part(part).annotate(dfg.involvements())
+    }
+
+    /// The resource types of a log, sorted.
+    fn resources_of<'i>(&'i self, involvements: &'i Involvements) -> Vec<&'i str> {
+        if let Some(types) = &self.resources {
+            return types.iter().map(|t| &**t).collect();
+        }
+        // The related and the divergent events of each type.
+        let mut events: Vec<(&str, u64, u64)> = Vec::new();
+        for (otype, _, involvement) in involvements {
+            match events.last_mut() {
+                Some((last, related, divergent)) if *last == otype => {
+                    *related += involvement.related_events();
+                    *divergent += involvement.divergent_events();
+                }
+                _ => events.push((
+                    otype,
+                    involvement.related_events(),
+                    involvement.divergent_events(),
+                )),
+            }
+        }
+        let resource = |&&(_, related, divergent): &&(&str, u64, u64)| {
+            related > 0 && divergent as f64 >= self.divergence * related as f64
+        };
+        let mut types: Vec<&str> = events.iter().filter(resource).map(|&(t, _, _)| t).collect();
+        types.sort_unstable();
+        types.dedup();
+        types
     }
 
     /// The tree of one part: a base case, a cut, a cut after leaving out

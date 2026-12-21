@@ -17,15 +17,24 @@ pub(super) struct Flow {
     ends: Vec<u64>,
     /// How often objects go past the part without an event in it.
     skips: u64,
+    /// Whether the objects take part in the activity of each node, even
+    /// if only by edges that divergence explains.
+    here: Vec<bool>,
 }
 
 impl Flow {
+    /// Whether the objects take part in an activity of the part.
+    fn takes_part(&self) -> bool {
+        self.here.contains(&true)
+    }
+
     fn empty(nodes: usize) -> Self {
         Self {
             arcs: Vec::new(),
             starts: vec![0; nodes],
             ends: vec![0; nodes],
             skips: 0,
+            here: vec![false; nodes],
         }
     }
 
@@ -42,6 +51,9 @@ impl Flow {
             }
             for &(a, b, n) in &flow.arcs {
                 *arcs.entry((a, b)).or_default() += n;
+            }
+            for (any, &here) in all.here.iter_mut().zip(&flow.here) {
+                *any |= here;
             }
             all.skips += flow.skips;
         }
@@ -67,9 +79,9 @@ pub(super) struct Part<'a> {
 }
 
 impl<'a> Part<'a> {
-    /// The whole graph without the edges that divergence explains, as one
-    /// part.
-    pub(super) fn of(dfg: &'a DFG) -> Self {
+    /// The whole graph without the edges that divergence explains and
+    /// without the types that are resources, as one part.
+    pub(super) fn of(dfg: &'a DFG, resource: impl Fn(&str) -> bool) -> Self {
         let free = dfg.without_divergence();
         // Both ends of an edge have a pair, so the pairs give all nodes.
         let mut names: Vec<&str> = Vec::new();
@@ -81,7 +93,8 @@ impl<'a> Part<'a> {
             });
         }
         let nodes = names.len();
-        let mut otypes: Vec<&'a str> = dfg.pairs().map(|pair| pair.otype()).collect();
+        let otypes = dfg.pairs().map(|pair| pair.otype());
+        let mut otypes: Vec<&'a str> = otypes.filter(|&t| !resource(t)).collect();
         otypes.sort_unstable();
         otypes.dedup();
         let mut types: Vec<(&'a str, Flow)> =
@@ -93,6 +106,7 @@ impl<'a> Part<'a> {
             let (Some(t), Some(&i)) = (index(pair.otype()), position.get(pair.activity())) else {
                 continue;
             };
+            types[t].1.here[i] = true;
             types[t].1.starts[i] += pair.starts();
             types[t].1.ends[i] += pair.ends();
         }
@@ -112,7 +126,10 @@ impl<'a> Part<'a> {
         Self::new(names, types)
     }
 
-    fn new(names: Vec<&'a str>, types: Vec<(&'a str, Flow)>) -> Self {
+    /// The part of the flows. A type that takes part in none of the nodes
+    /// does not belong to the part: going past it is no skip.
+    fn new(names: Vec<&'a str>, mut types: Vec<(&'a str, Flow)>) -> Self {
+        types.retain(|(_, f)| f.takes_part());
         let all = Flow::sum(names.len(), types.iter().map(|(_, f)| f));
         Self { names, types, all }
     }
@@ -188,15 +205,8 @@ impl<'a> Part<'a> {
         let mut covered = vec![false; nodes];
         let mut types: Vec<(&'a str, Flow)> = Vec::with_capacity(self.types.len());
         for (otype, f) in &self.types {
-            let mut here: Vec<bool> = (0..nodes)
-                .map(|n| f.starts[n] > 0 || f.ends[n] > 0)
-                .collect();
-            for &(a, b, _) in &f.arcs {
-                here[a] = true;
-                here[b] = true;
-            }
-            let ones: Vec<u64> = here.iter().map(|&h| u64::from(h)).collect();
-            for (c, h) in covered.iter_mut().zip(&here) {
+            let ones: Vec<u64> = f.here.iter().map(|&h| u64::from(h)).collect();
+            for (c, h) in covered.iter_mut().zip(&f.here) {
                 *c |= h;
             }
             let flow = Flow {
@@ -204,6 +214,7 @@ impl<'a> Part<'a> {
                 starts: ones.clone(),
                 ends: ones,
                 skips: 0,
+                here: f.here.clone(),
             };
             types.push((otype, flow));
         }
@@ -213,6 +224,7 @@ impl<'a> Part<'a> {
             for node in (0..nodes).filter(|&n| !covered[n]) {
                 first.starts[node] = 1;
                 first.ends[node] = 1;
+                first.here[node] = true;
             }
         }
         Self::new(self.names.clone(), types)
@@ -276,6 +288,7 @@ impl<'a> Part<'a> {
         for (node, &g) in group.iter().enumerate() {
             parts[g].starts[local[node]] = flow.starts[node];
             parts[g].ends[local[node]] = flow.ends[node];
+            parts[g].here[local[node]] = flow.here[node];
         }
         for &(a, b, n) in &flow.arcs {
             let (ga, gb) = (group[a], group[b]);
@@ -335,55 +348,55 @@ impl<'a> Part<'a> {
         parts
     }
 
-    /// Whether objects do the only activity of the part about once, for
-    /// the single activity base case of IMf.
+    /// Whether the objects of each type do the only activity of the part
+    /// about once, for the single activity base case of IMf.
     ///
-    /// Of the objects that pass the part, each either skips it, does the
+    /// Of the objects of a type that pass the part, each either skips it, does the
     /// activity once, or repeats it. Leemans estimates p̂ as the passes
     /// divided by the passes and activities together. It is ½ if all do
     /// the activity exactly once, and the activity is about once if p̂ is
     /// within `ratio` of ½.
     pub(super) fn about_once(&self, ratio: f64) -> bool {
-        let entries: u64 = self.all.starts.iter().sum();
-        let again: u64 = self.all.arcs.iter().map(|&(_, _, n)| n).sum();
-        let passes = (entries + self.all.skips) as f64;
-        let activities = (entries + again) as f64;
-        (passes / (passes + activities) - 0.5).abs() < ratio
+        let once = |f: &Flow| {
+            let entries: u64 = f.starts.iter().sum();
+            let again: u64 = f.arcs.iter().map(|&(_, _, n)| n).sum();
+            let passes = (entries + f.skips) as f64;
+            let activities = (entries + again) as f64;
+            (passes / (passes + activities) - 0.5).abs() < ratio
+        };
+        !self.types.is_empty() && self.types.iter().all(|(_, f)| once(f))
     }
 
-    /// The part without rare behaviour, for the filter of IMf.
+    /// The part without rare behaviour, for the filter of IMf, for each
+    /// type on its own.
     ///
-    /// Keeps a start if it is at least `ratio` times the most frequent
-    /// start. From each node, keeps an edge and the end if they are at
-    /// least `ratio` times the most frequent of the edges and the end of
-    /// that node. The most frequent ones always stay.
+    /// Keeps a start of a type if it is at least `ratio` times the most
+    /// frequent start of the type. From each node, keeps an edge and the
+    /// end of a type if they are at least `ratio` times the most frequent
+    /// of the edges and the end of the type at that node. The most frequent
+    /// ones always stay.
     pub(super) fn without_rare(&self, ratio: f64) -> Self {
-        let all = &self.all;
-        // The end counts as one of the ways to leave a node.
-        let mut highest = all.ends.clone();
-        for &(a, _, n) in &all.arcs {
-            highest[a] = n.max(highest[a]);
-        }
         let frequent = |n: u64, most: u64| n as f64 >= ratio * most as f64;
-        let most_starts = all.starts.iter().copied().max().unwrap_or(0);
-        // What stays is decided on the sum, and each type keeps the same.
-        let start = |node: usize| frequent(all.starts[node], most_starts);
-        let end = |node: usize| frequent(all.ends[node], highest[node]);
-        let kept: Vec<(usize, usize)> = (all.arcs.iter())
-            .filter(|&&(a, _, n)| frequent(n, highest[a]))
-            .map(|&(a, b, _)| (a, b))
-            .collect();
-        self.map(|f| Flow {
-            arcs: (f.arcs.iter().copied())
-                .filter(|&(a, b, _)| kept.binary_search(&(a, b)).is_ok())
-                .collect(),
-            starts: (f.starts.iter().enumerate())
-                .map(|(node, &n)| if start(node) { n } else { 0 })
-                .collect(),
-            ends: (f.ends.iter().enumerate())
-                .map(|(node, &n)| if end(node) { n } else { 0 })
-                .collect(),
-            skips: f.skips,
+        self.map(|f| {
+            // The end counts as one of the ways to leave a node.
+            let mut highest = f.ends.clone();
+            for &(a, _, n) in &f.arcs {
+                highest[a] = n.max(highest[a]);
+            }
+            let most_starts = f.starts.iter().copied().max().unwrap_or(0);
+            Flow {
+                arcs: (f.arcs.iter().copied())
+                    .filter(|&(a, _, n)| frequent(n, highest[a]))
+                    .collect(),
+                starts: (f.starts.iter())
+                    .map(|&n| if frequent(n, most_starts) { n } else { 0 })
+                    .collect(),
+                ends: (f.ends.iter().zip(&highest))
+                    .map(|(&n, &most)| if frequent(n, most) { n } else { 0 })
+                    .collect(),
+                skips: f.skips,
+                here: f.here.clone(),
+            }
         })
     }
 }

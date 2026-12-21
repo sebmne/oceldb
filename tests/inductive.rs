@@ -94,8 +94,8 @@ fn tangled_behaviour_and_repetition() {
 #[test]
 fn types_are_mined_together_without_divergence() {
     // A forklift weighs one box after the other. Its edge from `weigh` to
-    // `weigh` is divergence, not a loop. It starts at `weigh`, so `load`
-    // may be skipped.
+    // `weigh` is divergence, not a loop. It is a resource, and even if it
+    // were not, it does not skip `load`: it takes no part in it.
     let t = Timestamp::from_unix_micros;
     let ocel = OCEL::builder()
         .object("f1", "forklift")
@@ -114,7 +114,9 @@ fn types_are_mined_together_without_divergence() {
         .build()
         .unwrap();
     let tree = InductiveMiner::new().mine(&ocel);
-    assert_eq!(tree.notation(), "→(×(load, τ), weigh)");
+    assert_eq!(tree.notation(), "→(load, weigh)");
+    let not_resource = InductiveMiner::new().divergence_threshold(2.0);
+    assert_eq!(not_resource.mine(&ocel), tree);
     let Kind::Sequence([_, weigh]) = tree.kind() else {
         panic!("{tree:?}");
     };
@@ -208,4 +210,39 @@ fn noise_is_left_out_in_each_part() {
     let again = orders(1, &["place", "pay", "ship", "pay"]);
     assert_eq!(mine(&again, 0.0), "→(place, ↺(→(pay, ×(ship, τ)), τ))");
     assert_eq!(mine(&again, 0.2), "→(place, pay, ship)");
+}
+
+#[test]
+fn only_types_that_take_part_skip() {
+    // Orders are placed and shipped, boxes packed and shipped. Boxes start
+    // at pack, but take no part in place, so place is no choice.
+    let t = Timestamp::from_unix_micros;
+    let ocel = OCEL::builder()
+        .object("o", "order")
+        .object("b", "box")
+        .event("e1", "place", t(0))
+        .event("e2", "pack", t(1))
+        .event("e3", "ship", t(2))
+        .link("e1", "o", None)
+        .link("e2", "b", None)
+        .link("e3", "o", None)
+        .link("e3", "b", None)
+        .build()
+        .unwrap();
+    let tree = InductiveMiner::new().mine(&ocel).notation();
+    assert!(!tree.contains('τ'), "{tree}");
+}
+
+#[test]
+fn set_resources_replace_the_divergent_ones() {
+    let miner = InductiveMiner::new().resources(["truck", "forklift", "truck"]);
+    let types: Vec<&str> = miner
+        .resource_types()
+        .unwrap()
+        .iter()
+        .map(|t| &**t)
+        .collect();
+    assert_eq!(types, ["forklift", "truck"]);
+    assert_eq!(InductiveMiner::new().resource_types(), None);
+    assert_eq!(InductiveMiner::new().divergence(), 0.9);
 }
