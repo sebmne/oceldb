@@ -152,7 +152,8 @@ Occurrences reached from distinct records through one endpoint belong
 to disjoint fibres. Endpoint projections and repeated object paths can
 reach the same destination twice. The planner assigns each projection
 that needs deduplication across inputs a slot. The cursor keeps a separate [membership set](../src/query/execute/seen.rs)
-per slot. Before the first binding, each set spans the entire run.
+per slot. On the main traversal, sets before the first binding span the
+entire run.
 
 The depth-first cursor completes one retained tuple before visiting the
 next. Within a fixed tuple, testing membership of $y$ suffices to decide
@@ -186,6 +187,22 @@ queue holds only object keys that still have a step left. A counter tracks
 how many inputs remain in the current layer, so a batch boundary can fall
 anywhere within a layer. Each cursor can reuse one finished search and
 up to 16 KiB of queue storage, including after a predicate stops early.
+
+Within one expansion, the [planner](../src/query/planner/projection.rs)
+can skip repeated intermediate endpoints. For example, in
+`o.targets().targets()`, parallel relations to the same middle object
+need only one scan of its outgoing relations. This is safe when no later
+operation reads an earlier local role. A filter that compares the two
+relations' qualifiers still needs both witnesses. Validation tracks these
+reads even in nested predicates and attribute time expressions. The step
+input and outer bindings stay constant throughout the expansion.
+
+On the first hop, an object's links are [ordered by event and its incoming
+relations by source](ocel.md#order-and-equality). For these projections
+the cursor only compares adjacent endpoints. Other eligible projections
+use a membership set. Both reset for each expanded object and survive
+batch boundaries. The search itself deduplicates final destinations after
+all filters have run.
 
 A bound start, a direct object ID lookup, or a relative path uses a local
 visited set. The first visit gives the shortest positive distance. The

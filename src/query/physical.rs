@@ -83,6 +83,15 @@ pub(super) struct EdgeCount {
 #[derive(Clone, Copy)]
 pub(super) struct Projection(pub(super) usize);
 
+/// How to handle multiple occurrences reaching the same endpoint.
+#[derive(Clone, Copy)]
+pub(super) enum FollowProjection {
+    KeepAll,
+    Distinct(Projection),
+    /// Equal endpoints are adjacent in a single ordered fibre.
+    Consecutive,
+}
+
 /// A single prepared object-to-object step, reused at every depth.
 pub(super) struct Reach<'a> {
     pub(super) input: Role,
@@ -98,7 +107,9 @@ pub(super) enum Instruction<'a> {
         to: Role,
         step: Box<Reach<'a>>,
     },
-    /// Enter a new retained tuple. Reset only its local endpoint sets.
+    /// Clear the previous endpoint before visiting a new ordered fibre.
+    ResetPrevious(Role),
+    /// Enter a new retained tuple or repeated step input. Reset its local sets.
     Begin(std::ops::Range<usize>),
     Filter(BoundPredicate<'a>),
     /// Short-circuit a compound filter, starting at its first test.
@@ -113,7 +124,7 @@ pub(super) enum Instruction<'a> {
         from: Role,
         endpoint: Endpoint,
         to: Role,
-        projection: Option<Projection>,
+        projection: FollowProjection,
     },
 }
 

@@ -7,7 +7,7 @@ use super::expansions::Expansions;
 use super::reach::{Search, SearchCache};
 use super::seen::Seen;
 use crate::query::logical::{Endpoint, Role};
-use crate::query::physical::{EdgeCount, EdgeFilter, ExecutionPlan, Instruction};
+use crate::query::physical::{EdgeCount, EdgeFilter, ExecutionPlan, FollowProjection, Instruction};
 use crate::store::{E, L, O, R, Snapshot, Walk};
 
 /// A suspended search sits above the unfinished fibres of its current
@@ -204,9 +204,9 @@ impl<'a> Cursor<'a> {
     fn advance(&mut self, ops: &[Instruction<'_>], start: usize) -> bool {
         for (index, op) in ops.iter().enumerate().skip(start) {
             match op {
+                Instruction::ResetPrevious(role) => self.slots[role.0] = None,
                 Instruction::Begin(range) => {
-                    // Depth-first search finishes a tuple before starting
-                    // the next. Backtracking within it resumes after Begin.
+                    // Backtracking within this scope resumes after Begin.
                     self.projections[range.clone()].fill_with(ProjectionState::default);
                 }
                 Instruction::Filter(test) => {
@@ -250,9 +250,14 @@ impl<'a> Cursor<'a> {
                     projection,
                 } => {
                     let record = self.get(*from).follow(*endpoint);
-                    if let Some(slot) = projection
-                        && !self.projections[slot.0].seen.insert(self.store, record)
-                    {
+                    let fresh = match projection {
+                        FollowProjection::KeepAll => true,
+                        FollowProjection::Consecutive => self.slots[to.0] != Some(record),
+                        FollowProjection::Distinct(slot) => {
+                            self.projections[slot.0].seen.insert(self.store, record)
+                        }
+                    };
+                    if !fresh {
                         return false;
                     }
                     self.set(*to, record);

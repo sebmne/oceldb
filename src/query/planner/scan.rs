@@ -67,7 +67,9 @@ fn take_index<'a>(root: Role, program: &mut Vec<Instruction<'a>>) -> Option<Boun
     let mut index = None;
     for (i, op) in program.iter().enumerate() {
         let test = match op {
-            Instruction::Begin(_) | Instruction::Branch(_) => continue,
+            Instruction::Begin(_) | Instruction::Branch(_) | Instruction::ResetPrevious(_) => {
+                continue;
+            }
             Instruction::Filter(test) => test,
             Instruction::Incident { .. }
             | Instruction::Follow { .. }

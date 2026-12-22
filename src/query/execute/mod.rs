@@ -18,7 +18,7 @@ use super::{QueryError, RecordBatch};
 use crate::store::{E, Key, L, O, R};
 
 /// One binding. The walks already supply both endpoints in recorded order.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Record {
     Event(Key<E>),
     Object(Key<O>),

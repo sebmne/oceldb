@@ -9,6 +9,8 @@ use oceldb::{Direction, OCEL, Query, QueryError, Timestamp};
 mod cardinality;
 #[path = "query/convenience.rs"]
 mod convenience;
+#[path = "query/intermediate.rs"]
+mod intermediate;
 #[path = "query/reachable.rs"]
 mod reachable;
 

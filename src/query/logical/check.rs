@@ -29,10 +29,23 @@ impl fmt::Display for Sort {
 /// before sharing this table with the planner. Names borrow the logical plan.
 #[derive(Default)]
 pub(in crate::query) struct Symbols<'a> {
+    usage: Vec<RoleUsage>,
     names: HashMap<&'a str, (Role, Sort)>,
 }
 
+/// Positions in validation order, including tests in nested paths.
+/// Only repeated paths use this information during planning.
+#[derive(Clone, Copy, Default)]
+pub(in crate::query) struct RoleUsage {
+    pub(in crate::query) defined_at: usize,
+    pub(in crate::query) last_read: usize,
+}
+
 impl Symbols<'_> {
+    pub(in crate::query) fn usage(&self, role: Role) -> RoleUsage {
+        self.usage[role.0]
+    }
+
     pub(in crate::query) fn resolve(&self, reference: &RoleRef) -> Result<Role> {
         match reference {
             RoleRef::Local(role) => Ok(*role),
@@ -58,6 +71,7 @@ impl Plan {
         };
         let mut scope = Scope {
             symbols: Symbols::default(),
+            position: 0,
             slots: vec![Slot::Free; self.role_count],
             result: (root, sort),
             locals: Vec::new(),
@@ -80,6 +94,7 @@ enum Slot {
 struct Scope<'a> {
     symbols: Symbols<'a>,
     slots: Vec<Slot>,
+    position: usize,
     // Only the main traversal changes the output role.
     result: (Role, Sort),
     // Each relative path pushes its local roles and pops them on exit.
@@ -87,7 +102,10 @@ struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    fn sort(&self, role: Role) -> Result<Sort> {
+    fn read(&mut self, role: Role) -> Result<Sort> {
+        if let Some(usage) = self.symbols.usage.get_mut(role.0) {
+            usage.last_read = self.position;
+        }
         match self.slots[role.0] {
             Slot::Kept(sort) | Slot::Visible(sort) => Ok(sort),
             Slot::Free | Slot::Projected => Err(InvalidPlan(
@@ -98,8 +116,8 @@ impl<'a> Scope<'a> {
         }
     }
 
-    fn require(&self, role: Role, expected: Sort) -> Result<()> {
-        let actual = self.sort(role)?;
+    fn require(&mut self, role: Role, expected: Sort) -> Result<()> {
+        let actual = self.read(role)?;
         if actual != expected {
             return Err(InvalidPlan(format!("expected {expected}, found {actual}")));
         }
@@ -108,6 +126,7 @@ impl<'a> Scope<'a> {
 
     fn apply(&mut self, ops: &'a [Op]) -> Result<()> {
         for op in ops {
+            self.position += 1;
             match *op {
                 Op::Bind {
                     role,
@@ -142,6 +161,11 @@ impl<'a> Scope<'a> {
                     self.require(from, expected)?;
                     if let Step::Reach(repeat) = step {
                         Self::check_depth(repeat.nesting)?;
+                        if self.symbols.usage.is_empty() {
+                            self.symbols
+                                .usage
+                                .resize(self.slots.len(), RoleUsage::default());
+                        }
                         let base = self.locals.len();
                         self.slots[repeat.input.0] = Slot::Visible(Sort::Object);
                         self.locals.push(repeat.input);
@@ -155,6 +179,9 @@ impl<'a> Scope<'a> {
                         ));
                     }
                     self.slots[to.0] = Slot::Visible(output);
+                    if let Some(usage) = self.symbols.usage.get_mut(to.0) {
+                        usage.defined_at = self.position;
+                    }
                     match retention {
                         Retention::Replace => {
                             if !matches!(self.slots[from.0], Slot::Kept(_)) {
@@ -171,7 +198,7 @@ impl<'a> Scope<'a> {
         Ok(())
     }
 
-    fn output_fields(&self, name: &str, sort: Sort, fields: &[Included]) -> Result<()> {
+    fn output_fields(&mut self, name: &str, sort: Sort, fields: &[Included]) -> Result<()> {
         let mut names = HashSet::new();
         for field in fields {
             let reserved = match (sort, &field.at) {
@@ -241,10 +268,10 @@ impl<'a> Scope<'a> {
         }
     }
 
-    fn scalar(&self, expr: &Expr) -> Result<DataType> {
+    fn scalar(&mut self, expr: &Expr) -> Result<DataType> {
         Ok(match expr {
             Expr::Property(role, property) => {
-                match (self.sort(self.symbols.resolve(role)?)?, property) {
+                match (self.read(self.symbols.resolve(role)?)?, property) {
                     (Sort::Event, Property::Time) => DataType::Time,
                     (Sort::Event | Sort::Object, Property::Id)
                     | (Sort::Event, Property::Activity)
