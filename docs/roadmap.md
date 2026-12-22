@@ -25,12 +25,11 @@ let orders = Query::new(&ocel).events()
 per outer match. For example, `orders.filter(|o| o.events().with_activity("pay").exactly(1))`
 keeps orders with one payment. Use `at_least(n)` and `at_most(n)` for one-sided bounds.
 
-## 3. Include attributes in Arrow results
+## 3. Include attributes in Arrow results (implemented)
 
-Let callers request event values and object state at a bound event's time.
-Reuse the [typed field selectors](api.md#attribute-filters). Define how
-missing values and conflicting field types affect the schema. Keep the
-default output unchanged and verify that `collect()` and `batches()` agree.
+[Binding attributes](api.md#including-attributes-in-arrow-results) add
+event values with `include` and object state with `include_at`. Both
+execution methods use the same nullable Arrow types and column order.
 
 ## 4. Explore bounded object traversal
 

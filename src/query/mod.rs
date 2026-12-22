@@ -16,6 +16,9 @@
 //! of retained roles. For example, `objects().bind("obj").events()`
 //! yields one row per object and event. Use a typed [binding] to read a
 //! retained record's properties in a later filter.
+//! Request extra Arrow columns with `bind(payment.include("amount"))`
+//! or `bind(order.include_at("status", payment.time()))`. Each field
+//! follows its binding's standard columns and can contain nulls.
 //!
 //! Use `with_id`, `with_activity`, `with_otype` or `with_qualifier` for
 //! equality on the current role. Use [`Traversal::filter`] for other

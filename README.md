@@ -165,6 +165,7 @@ warnings, and how initial values are encoded.
 | [Query linked objects](docs/api.md#shortcuts-for-filters-and-navigation) | `Query::new(&ocel).events().with_activity("ship").objects_via("item")` | Follow links qualified as `item` from shipments to distinct objects. |
 | [Filter by cardinality](docs/api.md#cardinality-filters) | `orders.filter(\|o\| o.events().with_activity("pay").exactly(1))` | Keep orders with one distinct payment event. |
 | [Retain a role](docs/api.md#retaining-roles-with-bind) | `traversal.bind("order")` | Keep each destination once per retained tuple. Use `binding::object("order")` to read the order in later filters. |
+| [Include attributes in Arrow](docs/api.md#including-attributes-in-arrow-results) | `.bind(payment.include("amount"))`, `.bind(order.include_at("status", payment.time()))` | Append `payment.amount` and the order's status at payment time as `order.status`. |
 | Read [query results](docs/api.md#streaming-arrow-batches) | `traversal.collect()?`, `traversal.batches()?` | Return one Arrow batch or process up to 4,096 rows at a time. |
 | [Filter by attributes](docs/api.md#attribute-filters) | `e.value("amount").gt(100.0)`, `o.value_at("status", e.time()).eq("open")` | Use a typed selector such as `field::float("amount")` for names with multiple types. |
 | Read an attribute | `event.value(name)`, `object.value_at(name, time)` | An unset field returns `Ok(None)`. An undeclared field returns `Err(FieldError::Undeclared(_))`. |

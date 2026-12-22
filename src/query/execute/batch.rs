@@ -1,6 +1,8 @@
 //! Materialize one group of Arrow columns per output role. The batch
 //! owns its buffers and never borrows the memory-mapped store.
 
+mod attribute;
+
 use std::sync::Arc;
 
 use arrow_array::builder::{LargeStringBuilder, TimestampMicrosecondBuilder, UInt32Builder};
@@ -8,12 +10,29 @@ use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::ArrowError;
 
 use super::{Cursor, Record};
-use crate::query::logical::Sort;
+use crate::query::logical::{Role, Sort};
 use crate::query::physical::Output;
 use crate::store::Snapshot;
+use attribute::AttributeColumn;
 
 pub(super) struct Batch<'a> {
-    groups: Vec<(&'a Output<'a>, Columns)>,
+    groups: Vec<Group<'a>>,
+}
+
+struct Group<'a> {
+    output: &'a Output<'a>,
+    columns: Columns,
+    attributes: Vec<AttributeColumn>,
+}
+
+impl Group<'_> {
+    fn push(&mut self, store: &Snapshot, get: impl Fn(Role) -> Record) {
+        self.columns.push(store, get(self.output.role));
+        for (field, column) in self.output.fields.iter().zip(&mut self.attributes) {
+            // Unset values and owners without this declaration both produce null.
+            column.push(field.attribute.read(store, &get).flatten());
+        }
+    }
 }
 
 impl<'a> Batch<'a> {
@@ -21,32 +40,45 @@ impl<'a> Batch<'a> {
         Self {
             groups: outputs
                 .iter()
-                .map(|o| (o, Columns::new(o.sort, occurrence_ids)))
+                .map(|output| Group {
+                    output,
+                    columns: Columns::new(output.sort, occurrence_ids),
+                    attributes: output
+                        .fields
+                        .iter()
+                        .map(|f| AttributeColumn::new(f.data_type))
+                        .collect(),
+                })
                 .collect(),
         }
     }
 
     /// A scan with no remaining instructions outputs only its root role.
     pub(super) fn push_root(&mut self, store: &Snapshot, record: Record) {
-        self.groups[0].1.push(store, record);
+        self.groups[0].push(store, |_| record);
     }
 
     pub(super) fn push(&mut self, cursor: &Cursor<'_>) {
-        for (output, columns) in &mut self.groups {
-            columns.push(cursor.store, cursor.get(output.role));
+        for group in &mut self.groups {
+            group.push(cursor.store, |role| cursor.get(role));
         }
     }
 
     pub(super) fn finish(self) -> Result<RecordBatch, ArrowError> {
         let mut columns = Vec::new();
-        for (output, group) in self.groups {
-            group.finish(|field, array, nullable| {
+        for group in self.groups {
+            let output = group.output;
+            let mut append = |field: &str, array, nullable| {
                 let name = match output.name {
                     Some(prefix) => format!("{prefix}.{field}"),
                     None => field.to_owned(),
                 };
                 columns.push((name, array, nullable));
-            });
+            };
+            group.columns.finish(&mut append);
+            for (field, column) in output.fields.iter().zip(group.attributes) {
+                append(field.name, column.finish(), true);
+            }
         }
         RecordBatch::try_from_iter_with_nullable(columns)
     }

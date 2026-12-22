@@ -11,6 +11,32 @@ use std::marker::PhantomData;
 use crate::query::logical::expr::Field;
 use crate::{DataType, Timestamp};
 
+/// An attribute requested for Arrow output. Pass a name for catalogue
+/// inference or a typed selector such as [`float("amount")`](float).
+#[derive(Clone, Debug)]
+pub struct OutputSelector {
+    pub(super) name: String,
+    pub(super) data_type: Option<DataType>,
+}
+
+impl<S: Into<String>> From<S> for OutputSelector {
+    fn from(name: S) -> Self {
+        Self {
+            name: name.into(),
+            data_type: None,
+        }
+    }
+}
+
+impl<T> From<Selector<T>> for OutputSelector {
+    fn from(selector: Selector<T>) -> Self {
+        Self {
+            name: selector.field.name,
+            data_type: Some(selector.field.data_type),
+        }
+    }
+}
+
 /// An owned field name for [`value`](super::Var::value) or
 /// [`value_at`](super::Var::value_at). The comparison usually infers `T`.
 #[derive(Clone, Debug)]

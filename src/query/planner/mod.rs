@@ -34,6 +34,7 @@ pub(super) fn prepare<'a>(
             role: result,
             sort,
             name: None,
+            fields: Vec::new(),
         });
     }
     Ok(ExecutionPlan {
@@ -91,11 +92,17 @@ impl<'a> Planner<'a> {
                     role,
                     sort,
                     ref name,
+                    ref fields,
                 } => {
+                    let fields = fields
+                        .iter()
+                        .map(|field| self.output_field(role, field))
+                        .collect::<Result<_, _>>()?;
                     self.outputs.push(Output {
                         role,
                         sort,
                         name: Some(name),
+                        fields,
                     });
                     let start = self.projection_count;
                     program.push(Instruction::Begin(start..start));

@@ -361,6 +361,74 @@ Names must be nonempty, unique and contain no dots. A reference needs a
 preceding binding of the same kind and name. Both execution methods report
 violations as `QueryError::InvalidPlan` before scanning the OCEL.
 
+### Including attributes in Arrow results
+
+Use `include` on an event binding and `include_at` on an object binding.
+Each call appends a nullable column after the binding's standard columns
+in the order requested. The binding handle remains available to later
+filters and time references.
+
+This order changes state between two payments. Each row shows the status
+at its own payment time, including a change at that exact instant.
+
+```rust
+use arrow_array::LargeStringArray;
+use oceldb::{DataType, EffectiveTime, OCEL, Query, Timestamp, Value};
+use oceldb::query::binding;
+
+let t = Timestamp::from_unix_micros;
+let ocel = OCEL::builder()
+    .event_field("pay", "amount", DataType::Float)
+    .event_field("pay", "currency", DataType::String)
+    .object_field("order", "status", DataType::String)
+    .object("o", "order")
+    .object_value("o", "status", EffectiveTime::Initial, Value::String("open"))
+    .object_value("o", "status", t(5), Value::String("paid"))
+    .event("p1", "pay", t(4))
+    .event("p2", "pay", t(5))
+    .event_value("p1", "amount", Value::Float(10.0))
+    .event_value("p2", "amount", Value::Float(20.0))
+    .event_value("p1", "currency", Value::String("EUR"))
+    .link("p1", "o", None)
+    .link("p2", "o", None)
+    .build()?;
+
+let payment = binding::event("payment");
+let order = binding::object("order");
+let rows = Query::new(&ocel)
+    .events().with_activity("pay")
+    .bind(payment.include("amount").include("currency"))
+    .objects().with_otype("order")
+    .bind(order.include_at("status", payment.time()))
+    .collect()?;
+
+let status = rows.column_by_name("order.status").unwrap()
+    .as_any().downcast_ref::<LargeStringArray>().unwrap();
+assert_eq!(status.iter().collect::<Vec<_>>(), [Some("open"), Some("paid")]);
+assert_eq!(rows.column_by_name("payment.currency").unwrap().null_count(), 1);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`include_at` accepts a `Timestamp` or the time of a previously bound event.
+Each field name must be unique within its binding, including the standard
+columns. A duplicate column or an invalid time reference yields
+`QueryError::InvalidPlan`.
+
+A bare field name must have a single type across its catalogue. For mixed
+types, use a [typed selector](#attribute-filters) such as
+`payment.include(field::float("amount"))`. Unset values and records without
+a matching declaration both produce Arrow nulls. The filter API still
+distinguishes these cases. Unknown names, ambiguous names and type mismatches
+produce the same errors as attribute filters, even on an empty result.
+
+| OCEL type | Arrow type |
+|---|---|
+| Integer | `Int64` |
+| Float | `Float64` |
+| Boolean | `Boolean` |
+| String | `LargeUtf8` |
+| Time | `Timestamp(Microsecond, UTC)` |
+
 ### Collecting an Arrow batch
 
 `collect(&self)` returns `Result<RecordBatch, QueryError>`. Each call runs
@@ -411,7 +479,7 @@ data can assign different IDs. This option only affects the schema.
 Bind an edge before following it to keep it in the result.
 
 Endpoints contain external IDs. All text uses Arrow `LargeUtf8` so a
-column can hold more than 2 GiB of text. Only `qualifier` is nullable.
+column can hold more than 2 GiB of text. Qualifiers and included attributes are nullable.
 `time` has type `Timestamp(Microsecond, UTC)`. Attributes vary by
 declaration and are outside the default schema. Results follow first
 encounter during traversal. A path through objects can therefore return

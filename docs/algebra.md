@@ -118,6 +118,13 @@ the validated table to replace these names with numeric role slots.
 Execution reads the same slots for scalar expressions and Arrow output.
 Binding the final role names its columns without duplicating them.
 
+[Included attributes](api.md#including-attributes-in-arrow-results) are
+functions of the retained tuple. An object state can depend on both the
+object and a bound event's time. Adding a field to a binding preserves
+the tuple key, row count and encounter order. The planner resolves
+fields against the same catalogue as filters. The batch writer reads
+the requested values only when emitting a completed match.
+
 ### Planning and executing a traversal
 
 Each call to `collect()` or `batches()` asks the [planner](../src/query/planner/mod.rs)

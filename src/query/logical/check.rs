@@ -1,13 +1,13 @@
 //! Check role visibility, step directions and scalar types before reading
 //! the OCEL. Resolving names against the catalogue comes afterwards.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::expr::{
     Attribute, Expr, MAX_PATH_DEPTH, Predicate, Property, RoleRef, Term, Test, TimeSource,
 };
-use super::{Op, Plan, Retention, Role, Scan, Sort};
+use super::{Included, Op, Plan, Retention, Role, Scan, Sort};
 use crate::DataType;
 use crate::query::QueryError;
 use crate::query::QueryError::InvalidPlan;
@@ -42,7 +42,7 @@ impl Symbols<'_> {
                     "binding {name:?} has kind {actual}, expected {expected}"
                 ))),
                 None => Err(InvalidPlan(format!(
-                    "unknown {expected} binding {name:?}. Call bind() before referring to it in a filter"
+                    "unknown {expected} binding {name:?}. Call bind() before referring to it"
                 ))),
             },
         }
@@ -113,12 +113,14 @@ impl<'a> Scope<'a> {
                     role,
                     sort,
                     ref name,
+                    ref fields,
                 } => {
                     if name.is_empty() || name.contains('.') {
                         return Err(InvalidPlan(format!(
                             "binding name {name:?} must be nonempty and contain no dots"
                         )));
                     }
+                    self.output_fields(name, sort, fields)?;
                     if self.symbols.names.insert(name, (role, sort)).is_some() {
                         return Err(InvalidPlan(format!("duplicate binding name {name:?}")));
                     }
@@ -155,6 +157,29 @@ impl<'a> Scope<'a> {
                     }
                 }
                 Op::Filter(ref predicate) => self.predicate(predicate)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn output_fields(&self, name: &str, sort: Sort, fields: &[Included]) -> Result<()> {
+        let mut names = HashSet::new();
+        for field in fields {
+            let reserved = match (sort, &field.at) {
+                (Sort::Event, None) => matches!(field.name.as_str(), "id" | "activity" | "time"),
+                (Sort::Object, Some(at)) => {
+                    if let TimeSource::Event(event) = at {
+                        self.require(self.symbols.resolve(event)?, Sort::Event)?;
+                    }
+                    matches!(field.name.as_str(), "id" | "otype")
+                }
+                _ => return Err(InvalidPlan(format!("invalid attribute request on {sort}"))),
+            };
+            if reserved || !names.insert(&field.name) {
+                return Err(InvalidPlan(format!(
+                    "duplicate output column {name}.{}",
+                    field.name
+                )));
             }
         }
         Ok(())

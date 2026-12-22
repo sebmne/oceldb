@@ -20,7 +20,7 @@ pub enum QueryError {
     AmbiguousField(String),
     /// The field exists, but none of its declarations has the requested type.
     FieldTypeMismatch {
-        /// The field name used in the filter.
+        /// The requested field name.
         name: String,
         /// The type requested by the expression.
         expected: DataType,

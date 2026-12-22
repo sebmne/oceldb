@@ -108,7 +108,9 @@ impl<'a, S> Traversal<'a, S> {
     /// | Relation | `source`, `target`, `qualifier` |
     ///
     /// Endpoints are external IDs. Text uses `LargeUtf8`, time is a UTC
-    /// timestamp in microseconds, and only qualifiers can be null.
+    /// timestamp in microseconds. Qualifiers and included attributes are
+    /// nullable. Each binding's attributes follow its standard columns in
+    /// request order, with the same prefix.
     /// Parallel occurrences can produce identical rows. Use
     /// [`with_occurrence_ids`](Self::with_occurrence_ids) to distinguish them.
     /// Following them to the same endpoint returns it once per tuple
@@ -121,7 +123,7 @@ impl<'a, S> Traversal<'a, S> {
     /// # Errors
     ///
     /// Returns a [`QueryError`] for an invalid plan, an undeclared activity
-    /// or object type, an unknown, ambiguous or mistyped field in a filter,
+    /// or object type, an unknown, ambiguous or mistyped field,
     /// or a failure to build the Arrow batch.
     /// More than 64 nested relative paths yield [`QueryError::InvalidPlan`].
     /// Unknown IDs and qualifier texts simply match no records.
@@ -207,13 +209,18 @@ macro_rules! bind_role {
             /// Subsequent destinations are distinct per combination of retained
             /// records. The plan owns the name and accepts `String`, `&String` and `&str`.
             ///
+            /// Event and object bindings can request extra Arrow columns with
+            /// [`include`](super::binding::Binding::include) and
+            /// [`include_at`](super::binding::Binding::include_at).
             /// Bind each role at most once. Names must be unique, nonempty and
             /// contain no dots. Execution reports violations as [`QueryError::InvalidPlan`].
             pub fn bind(mut self, binding: impl IntoBinding<$marker>) -> Self {
+                let binding = binding.into_spec();
                 self.plan.ops.push(Op::Bind {
                     role: self.current.0,
                     sort: Sort::$sort,
-                    name: binding.into_name(),
+                    name: binding.name,
+                    fields: binding.fields,
                 });
                 self
             }

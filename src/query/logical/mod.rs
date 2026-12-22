@@ -3,8 +3,9 @@
 mod check;
 pub(super) mod expr;
 
+use crate::DataType;
 pub(super) use check::Symbols;
-use expr::Predicate;
+use expr::{Predicate, RoleRef, TimeSource};
 
 /// A variable in a plan, independent of record IDs and output names.
 /// Two roles of the same sort may bind the very same record.
@@ -76,6 +77,15 @@ pub(super) enum Retention {
     Extend,
 }
 
+/// One requested output column. The enclosing binding supplies its owner.
+/// A bare name gets its type from the catalogue during planning.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Included {
+    pub(super) name: String,
+    pub(super) data_type: Option<DataType>,
+    pub(super) at: Option<TimeSource<RoleRef>>,
+}
+
 /// One step or restriction in evaluation order.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Op {
@@ -84,6 +94,7 @@ pub(super) enum Op {
         role: Role,
         sort: Sort,
         name: String,
+        fields: Vec<Included>,
     },
     /// Follow an endpoint or its preimage and bind the destination.
     Navigate {

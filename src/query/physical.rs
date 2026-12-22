@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use super::logical::expr::{Cardinality, Comparison, Property, TimeSource};
 use super::logical::{Endpoint, Role, Sort};
-use crate::Value;
 use crate::store::{A, E, FE, FO, Key, O, Q, Snapshot, T};
+use crate::{DataType, Value};
 
 /// One prepared traversal. A run supplies its own cursor and output buffers.
 pub(super) struct ExecutionPlan<'a> {
@@ -25,6 +25,14 @@ pub(super) struct Output<'a> {
     pub(super) role: Role,
     pub(super) sort: Sort,
     pub(super) name: Option<&'a str>,
+    pub(super) fields: Vec<OutputField<'a>>,
+}
+
+/// One additional column with a fixed type even if all values are missing.
+pub(super) struct OutputField<'a> {
+    pub(super) name: &'a str,
+    pub(super) data_type: DataType,
+    pub(super) attribute: BoundAttribute,
 }
 
 /// The first role may change when the planner reverses a prefix.
