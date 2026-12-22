@@ -71,6 +71,71 @@ fn repeated_walks_to_the_same_links_and_relations_use_occurrence_identity() {
 }
 
 #[test]
+fn overlapping_searches_count_shared_objects_and_their_edges_once() {
+    let ocel = OCEL::builder()
+        .object("a", "start")
+        .object("b", "middle")
+        .object("c", "middle")
+        .object("d", "shared")
+        .relation("a", "b", None)
+        .relation("a", "c", None)
+        .relation("b", "d", None)
+        .relation("c", "d", None)
+        .relation("d", "a", None)
+        .relation("d", "a", None)
+        .build()
+        .unwrap();
+    let start = Query::new(&ocel).objects().with_id("a");
+    // One search visits d once. Its two parallel edges are distinct.
+    let single = start
+        .clone()
+        .filter(|o| {
+            o.reachable(2, |x| x.targets())
+                .with_otype("shared")
+                .exactly(1)
+        })
+        .filter(|o| {
+            o.reachable(2, |x| x.targets())
+                .relations(Outgoing)
+                .exactly(4)
+        });
+    assert_batches(&single, &[1]);
+
+    // Independent searches from b and c both visit d and its two edges.
+    let overlapping = start
+        .filter(|o| o.targets().reachable(1, |x| x.targets()).exactly(1))
+        .filter(|o| o.reachable(1, |x| x.targets()).targets().at_most(1))
+        .filter(|o| {
+            o.reachable(1, |x| x.targets())
+                .reachable(1, |x| x.targets())
+                .relations(Outgoing)
+                .exactly(2)
+        });
+    assert_batches(&overlapping, &[1]);
+}
+
+#[test]
+fn a_correlated_filter_can_leave_repeated_inputs_to_the_same_fibre() {
+    let ocel = orders();
+    let events = Query::new(&ocel).events().with_id("a").filter(|e| {
+        let mut link = None;
+        let links = e.links().filter(|l| {
+            link = Some(l);
+            l.qualifier().eq("main")
+        });
+        // Both main links reach the same order. Their qualifier is still
+        // needed after the endpoint, so both witnesses enter the last hop.
+        let earlier = link.unwrap();
+        links
+            .objects()
+            .links()
+            .filter(|l| l.qualifier().eq(earlier.qualifier()))
+            .exactly(2)
+    });
+    assert_batches(&events, &[1]);
+}
+
+#[test]
 fn thresholds_match_the_distinct_events_reached_over_several_hops() {
     let ocel = OCEL::builder()
         .object("a", "order")

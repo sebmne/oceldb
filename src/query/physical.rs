@@ -177,10 +177,15 @@ pub(super) enum BoundPredicate<'a> {
         path: Vec<Instruction<'a>>,
         expected: bool,
     },
-    /// Deduplicate the final role only after all path filters have passed.
-    Cardinality {
+    /// Every complete match has a distinct destination.
+    Count {
         path: Vec<Instruction<'a>>,
-        end: Role,
+        bounds: Cardinality,
+    },
+    /// Several matches may reach the same final record.
+    CountDistinct {
+        path: Vec<Instruction<'a>>,
+        key: Role,
         bounds: Cardinality,
     },
 }

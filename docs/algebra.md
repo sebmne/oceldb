@@ -300,10 +300,19 @@ $$
 
 A repeated walk to one occurrence contributes one key. Parallel links
 and relations have different keys. Projecting to their common endpoint
-can therefore change the count. A local membership set counts distinct
-final records among complete matches. [Intermediate projections](#intermediate-projections-in-relative-paths)
-can avoid duplicate work along the way. The outer match and its projection
-sets are unchanged.
+can therefore change the count.
+
+The [planner](../src/query/planner/projection.rs) counts complete matches
+directly when their final records are unique. A single breadth-first
+search already visits each destination once. Filters preserve uniqueness,
+as does opening disjoint fibres from distinct inputs. An
+[intermediate projection](#intermediate-projections-in-relative-paths)
+can restore uniqueness after several edges reach the same endpoint.
+
+In `o.targets().reachable(2, |x| x.targets()).exactly(3)`, several
+searches may reach the same object. When duplicates remain possible,
+the counter keeps a local membership set keyed by the final role.
+Only matches that pass all filters enter that set.
 
 For a lower bound alone, traversal can stop at the required count. For a
 finite upper bound, the first distinct key above it rejects the match.

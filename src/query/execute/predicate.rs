@@ -3,7 +3,8 @@
 use super::seen::Seen;
 use super::{Cursor, Record};
 use crate::query::logical::Role;
-use crate::query::physical::{BoundPredicate, Decision, Target};
+use crate::query::logical::expr::Cardinality;
+use crate::query::physical::{BoundPredicate, Decision, Instruction, Target};
 use crate::store::{Key, Q};
 
 /// A compound filter only needs to decide whether the row survives.
@@ -56,23 +57,33 @@ impl BoundPredicate<'_> {
             Self::Compare(a, op, b) => op.test(cursor.read(a)?, cursor.read(b)?),
             Self::EdgeCount(role, test) => cursor.get(*role).matches_edges(store, *test),
             Self::Exists { path, expected } => cursor.walk(path, |_| true) == *expected,
-            Self::Cardinality { path, end, bounds } => {
+            Self::Count { path, bounds } => cursor.count_matches(path, *bounds, |_| true),
+            Self::CountDistinct { path, key, bounds } => {
                 let mut seen = Seen::default();
-                let mut count = 0;
-                let limit = bounds.limit();
-                cursor.walk(path, |row| {
-                    if seen.insert(store, row.get(*end)) {
-                        count += 1;
-                    }
-                    count == limit
-                });
-                bounds.accepts(count)
+                cursor.count_matches(path, *bounds, |row| seen.insert(store, row.get(*key)))
             }
         })
     }
 }
 
 impl Cursor<'_> {
+    fn count_matches(
+        &mut self,
+        path: &[Instruction<'_>],
+        bounds: Cardinality,
+        mut include: impl FnMut(&Self) -> bool,
+    ) -> bool {
+        let mut count = 0;
+        let limit = bounds.limit();
+        self.walk(path, |row| {
+            if include(row) {
+                count += 1;
+            }
+            count == limit
+        });
+        bounds.accepts(count)
+    }
+
     fn qualifier(&self, role: Role) -> Option<Key<Q>> {
         match self.get(role) {
             Record::Link(l, ..) => self.store.link_qualifier_key(l),

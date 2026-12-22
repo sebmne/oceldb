@@ -1,8 +1,48 @@
 //! Choose which endpoint occurrences can share the rest of a traversal.
 
 use super::{Planner, QueryError};
-use crate::query::logical::{Endpoint, Op, Retention, end_after_intermediate};
+use crate::query::logical::{Endpoint, Op, Retention, Role, end_after_intermediate};
 use crate::query::physical::{FollowProjection, Instruction, Projection};
+
+/// Return a key only if counting complete matches could overcount destinations.
+pub(super) fn count_key(path: &[Instruction<'_>]) -> Option<Role> {
+    use Multiplicity::*;
+    enum Multiplicity {
+        AtMostOne,
+        Unique,
+        MayRepeat(Role),
+    }
+
+    let mut records = AtMostOne;
+    for op in path {
+        records = match op {
+            // A search deduplicates its own results. Searches from
+            // different inputs can still reach the same object.
+            Instruction::Reach { to, .. } => match records {
+                AtMostOne => Unique,
+                _ => MayRepeat(*to),
+            },
+            // Distinct inputs have disjoint fibres of edge occurrences.
+            Instruction::Incident { to, .. } => match records {
+                MayRepeat(_) => MayRepeat(*to),
+                _ => Unique,
+            },
+            Instruction::Follow { to, projection, .. } => match (records, projection) {
+                (AtMostOne, _) => AtMostOne,
+                (_, FollowProjection::KeepAll) => MayRepeat(*to),
+                _ => Unique,
+            },
+            Instruction::Filter(_)
+            | Instruction::Branch(_)
+            | Instruction::Begin(_)
+            | Instruction::ResetPrevious(_) => continue,
+        };
+    }
+    match records {
+        MayRepeat(role) => Some(role),
+        AtMostOne | Unique => None,
+    }
+}
 
 /// A projection producing the next bound record still belongs to the
 /// previous tuple. Relative paths also reset their own local sets.

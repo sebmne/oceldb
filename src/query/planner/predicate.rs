@@ -1,6 +1,6 @@
 //! Resolve literal names and push local qualifier tests into their fibre.
 
-use super::Planner;
+use super::{Planner, projection};
 use crate::query::QueryError;
 use crate::query::logical::expr::{Cardinality, Comparison, Expr, Predicate, Property, Term, Test};
 use crate::query::physical::{
@@ -190,16 +190,9 @@ impl<'a> BoundPredicate<'a> {
                 expected: bounds.min == 1,
             };
         }
-        let end = path
-            .iter()
-            .rev()
-            .find_map(|op| match op {
-                Instruction::Reach { to, .. }
-                | Instruction::Follow { to, .. }
-                | Instruction::Incident { to, .. } => Some(*to),
-                _ => None,
-            })
-            .expect("a relative path starts with a navigation step");
-        Self::Cardinality { path, end, bounds }
+        match projection::count_key(&path) {
+            Some(key) => Self::CountDistinct { path, key, bounds },
+            None => Self::Count { path, bounds },
+        }
     }
 }
