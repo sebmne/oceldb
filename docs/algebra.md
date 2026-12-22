@@ -174,6 +174,28 @@ Each change of representation copies the positions already reached.
 Duplicates never advance the threshold. The cursor emits a record on
 its first successful insertion, so hash table order cannot affect results.
 
+### Intermediate projections in relative paths
+
+A relative path runs once per outer match in a predicate or once per
+expanded object in a breadth-first search. During that evaluation, the
+input and all enclosing bindings are fixed. In `o.targets().targets()`,
+parallel relations to the same middle object need only one scan of its
+outgoing relations. This applies both to `o.targets().targets().exactly(1)`
+and to the step in `reachable(1, |o| o.targets().targets())`.
+
+The [planner](../src/query/planner/projection.rs) skips a repeated endpoint
+only when the rest of the path is independent of every earlier local role.
+A filter comparing the two relations' qualifiers still needs both witnesses.
+Validation tracks these reads even in nested predicates and attribute time
+expressions.
+
+In a single fibre, an object's links are [ordered by event and its incoming
+relations by source](ocel.md#order-and-equality). For these first-hop
+projections the cursor only compares adjacent endpoints. Other eligible
+projections use a membership set. Both reset for each new evaluation,
+including after an early exit, and survive batch boundaries. The predicate
+or search handles the final destination after all filters have run.
+
 ### Bounded reachability
 
 For a fixed retained tuple, let $R$ be the Boolean relation defined by one
@@ -187,22 +209,6 @@ queue holds only object keys that still have a step left. A counter tracks
 how many inputs remain in the current layer, so a batch boundary can fall
 anywhere within a layer. Each cursor can reuse one finished search and
 up to 16 KiB of queue storage, including after a predicate stops early.
-
-Within one expansion, the [planner](../src/query/planner/projection.rs)
-can skip repeated intermediate endpoints. For example, in
-`o.targets().targets()`, parallel relations to the same middle object
-need only one scan of its outgoing relations. This is safe when no later
-operation reads an earlier local role. A filter that compares the two
-relations' qualifiers still needs both witnesses. Validation tracks these
-reads even in nested predicates and attribute time expressions. The step
-input and outer bindings stay constant throughout the expansion.
-
-On the first hop, an object's links are [ordered by event and its incoming
-relations by source](ocel.md#order-and-equality). For these projections
-the cursor only compares adjacent endpoints. Other eligible projections
-use a membership set. Both reset for each expanded object and survive
-batch boundaries. The search itself deduplicates final destinations after
-all filters have run.
 
 A bound start, a direct object ID lookup, or a relative path uses a local
 visited set. The first visit gives the shortest positive distance. The
@@ -294,9 +300,10 @@ $$
 
 A repeated walk to one occurrence contributes one key. Parallel links
 and relations have different keys. Projecting to their common endpoint
-can therefore change the count. The executor deduplicates only after a
-complete match, using a local membership set. Earlier roles stay visible
-to correlated filters. The outer match and its projection sets are unchanged.
+can therefore change the count. A local membership set counts distinct
+final records among complete matches. [Intermediate projections](#intermediate-projections-in-relative-paths)
+can avoid duplicate work along the way. The outer match and its projection
+sets are unchanged.
 
 For a lower bound alone, traversal can stop at the required count. For a
 finite upper bound, the first distinct key above it rejects the match.

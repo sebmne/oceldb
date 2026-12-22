@@ -1,4 +1,4 @@
-//! Checks of projection lifetimes and dependencies in repeated paths.
+//! Projection lifetimes and dependencies in relative paths.
 
 use super::{assert_batches, text, time};
 use oceldb::{DataType, Direction, OCEL, Query, Value, query::binding};
@@ -13,6 +13,80 @@ fn parallel() -> OCEL {
         .relation("b", "c", Some("yes"))
         .build()
         .unwrap()
+}
+
+#[test]
+fn nested_counts_can_still_read_an_earlier_parallel_relation() {
+    let ocel = parallel();
+    let rows = Query::new(&ocel)
+        .objects()
+        .filter(|o| {
+            let mut first = None;
+            let edges = o.relations(Direction::Outgoing).filter(|r| {
+                first = Some(r);
+                !r.qualifier().is_null()
+            });
+            let first = first.unwrap();
+            // Both edges lead to b. Only the second qualifier matches b -> c.
+            edges
+                .targets()
+                .filter(|b| {
+                    b.relations(Direction::Outgoing)
+                        .filter(|r| r.qualifier().eq(first.qualifier()))
+                        .exactly(1)
+                })
+                .targets()
+                .exactly(1)
+        })
+        .collect()
+        .unwrap();
+    assert_eq!(text(&rows, "id"), [Some("a")]);
+}
+
+#[test]
+fn early_exit_resets_both_projection_kinds_for_each_outer_match() {
+    let ocel = OCEL::builder()
+        .object("a", "start")
+        .object("b", "start")
+        .object("x", "middle")
+        .relation("a", "x", None)
+        .relation("a", "x", None)
+        .relation("b", "x", None)
+        .relation("x", "a", None)
+        .relation("x", "b", None)
+        .event("e", "shared", time(0))
+        .link("e", "a", None)
+        .link("e", "b", None)
+        .build()
+        .unwrap();
+    let starts = Query::new(&ocel).objects().with_otype("start");
+    let present = starts
+        .clone()
+        .with(|o| o.targets().targets())
+        .filter(|o| o.events().objects().at_least(1))
+        .filter(|o| o.targets().targets().exactly(2));
+    assert_eq!(
+        text(&present.collect().unwrap(), "id"),
+        [Some("a"), Some("b")]
+    );
+    let absent = starts.without(|o| o.events().objects().with_id("a"));
+    assert_eq!(absent.collect().unwrap().num_rows(), 0);
+}
+
+#[test]
+fn a_relative_path_can_start_on_a_fixed_edge_and_count_parallel_occurrences() {
+    let ocel = parallel();
+    let edges = Query::new(&ocel)
+        .objects()
+        .with_id("a")
+        .relations(Direction::Outgoing)
+        .filter(|edge| {
+            edge.targets()
+                .sources()
+                .relations(Direction::Outgoing)
+                .exactly(2)
+        });
+    assert_batches(&edges, &[2]);
 }
 
 #[test]

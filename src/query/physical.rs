@@ -109,7 +109,7 @@ pub(super) enum Instruction<'a> {
     },
     /// Clear the previous endpoint before visiting a new ordered fibre.
     ResetPrevious(Role),
-    /// Enter a new retained tuple or repeated step input. Reset its local sets.
+    /// Reset local sets for a new retained tuple or relative path input.
     Begin(std::ops::Range<usize>),
     Filter(BoundPredicate<'a>),
     /// Short-circuit a compound filter, starting at its first test.

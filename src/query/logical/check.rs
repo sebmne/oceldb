@@ -34,7 +34,7 @@ pub(in crate::query) struct Symbols<'a> {
 }
 
 /// Positions in validation order, including tests in nested paths.
-/// Only repeated paths use this information during planning.
+/// Relative paths use these positions to identify independent suffixes.
 #[derive(Clone, Copy, Default)]
 pub(in crate::query) struct RoleUsage {
     pub(in crate::query) defined_at: usize,
@@ -124,6 +124,16 @@ impl<'a> Scope<'a> {
         Ok(())
     }
 
+    fn relative_path(&mut self, ops: &'a [Op]) -> Result<()> {
+        // Single-hop tests and simple edge counts need no usage table.
+        if self.symbols.usage.is_empty() && super::end_after_intermediate(ops).is_some() {
+            self.symbols
+                .usage
+                .resize(self.slots.len(), RoleUsage::default());
+        }
+        self.apply(ops)
+    }
+
     fn apply(&mut self, ops: &'a [Op]) -> Result<()> {
         for op in ops {
             self.position += 1;
@@ -161,15 +171,10 @@ impl<'a> Scope<'a> {
                     self.require(from, expected)?;
                     if let Step::Reach(repeat) = step {
                         Self::check_depth(repeat.nesting)?;
-                        if self.symbols.usage.is_empty() {
-                            self.symbols
-                                .usage
-                                .resize(self.slots.len(), RoleUsage::default());
-                        }
                         let base = self.locals.len();
                         self.slots[repeat.input.0] = Slot::Visible(Sort::Object);
                         self.locals.push(repeat.input);
-                        self.apply(&repeat.body)?;
+                        self.relative_path(&repeat.body)?;
                         self.require(repeat.end, Sort::Object)?;
                         self.release_locals(base);
                     }
@@ -261,7 +266,7 @@ impl<'a> Scope<'a> {
             Test::IsNull(expr) => self.scalar(expr).map(|_| ()),
             Test::Cardinality(ops, _) => {
                 let base = self.locals.len();
-                self.apply(ops)?;
+                self.relative_path(ops)?;
                 self.release_locals(base);
                 Ok(())
             }

@@ -93,7 +93,7 @@ impl<'a> Planner<'a> {
                         to,
                         step: Box::new(Reach {
                             input: repeat.input,
-                            body: self.repeated_body(repeat)?,
+                            body: self.relative_path(&repeat.body)?,
                             end: repeat.end,
                             max_depth: repeat.max_depth,
                             // A retained start has exactly one search per tuple.

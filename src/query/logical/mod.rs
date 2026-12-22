@@ -134,6 +134,20 @@ pub(super) enum Op {
     Filter(Predicate),
 }
 
+/// Return the final role if the path has an earlier endpoint worth
+/// projecting. A path starts with a navigation from a fixed input, so
+/// following an outer edge as its very first step cannot yield duplicates.
+pub(super) fn end_after_intermediate(ops: &[Op]) -> Option<Role> {
+    let mut steps = ops.iter().skip(1).rev().filter_map(|op| match op {
+        Op::Navigate { step, to, .. } => Some((step, *to)),
+        _ => None,
+    });
+    let (_, end) = steps.next()?;
+    steps
+        .any(|(step, _)| matches!(step, Step::Forward(_)))
+        .then_some(end)
+}
+
 /// Only nested programs consume call frames. Repeating the same step
 /// any number of times contributes just one level.
 fn path_depth(ops: &[Op]) -> usize {

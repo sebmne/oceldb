@@ -147,7 +147,9 @@ impl<'a> Planner<'a> {
                 BoundPredicate::Missing(self.symbols.resolve(role)?)
             }
             IsNull(_) => BoundPredicate::Constant(false),
-            Cardinality(ops, bounds) => BoundPredicate::cardinality(self.compile(ops)?, *bounds),
+            Cardinality(ops, bounds) => {
+                BoundPredicate::cardinality(self.relative_path(ops)?, *bounds)
+            }
         })
     }
 }
