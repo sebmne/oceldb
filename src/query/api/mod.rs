@@ -1,6 +1,7 @@
 //! Public handles and typed constructors for the logical plan.
 
 pub mod binding;
+mod convenience;
 pub mod field;
 mod filter;
 mod path;

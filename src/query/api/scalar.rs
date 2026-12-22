@@ -45,12 +45,26 @@ impl Scalar<'_, Timestamp> {
     }
 }
 
+impl Scalar<'static, Timestamp> {
+    // Only literals and named bindings can be built outside a filter.
+    // A local variable's invariant lifetime prevents it from reaching here.
+    pub(super) fn in_scope<'s>(self) -> Scalar<'s, Timestamp> {
+        Scalar::new(self.expr)
+    }
+}
+
 impl<'s, T> Scalar<'s, Option<T>> {
     /// Tests for a missing qualifier or an unset declared attribute.
     /// An owner outside the selected declarations yields unknown even
     /// under negation. An empty string is present.
     pub fn is_null(self) -> Condition<'s> {
         Condition::new(Predicate::test(Test::IsNull(self.expr)))
+    }
+
+    /// Tests for a present value, including an empty string.
+    /// An owner outside the selected declarations still yields unknown.
+    pub fn is_not_null(self) -> Condition<'s> {
+        !self.is_null()
     }
 }
 
@@ -82,6 +96,26 @@ impl<'s, T: Comparable> Scalar<'s, T> {
     /// yields unknown, including under negation.
     pub fn eq(self, right: impl Into<Scalar<'s, Option<T::Base>>>) -> Condition<'s> {
         compare(self.expr, Comparison::Eq, right.into().expr)
+    }
+
+    /// Tests equality with any of the supplied values, in iteration order.
+    ///
+    /// Builds one equality per value joined by `or`. An empty list is
+    /// always false, even for a missing value. Field and binding references
+    /// are still validated.
+    pub fn is_in(
+        self,
+        values: impl IntoIterator<Item = impl Into<Scalar<'s, Option<T::Base>>>>,
+    ) -> Condition<'s> {
+        let comparisons = values
+            .into_iter()
+            .map(|value| compare(self.expr.clone(), Comparison::Eq, value.into().expr));
+        comparisons.reduce(Condition::or).unwrap_or_else(|| {
+            // FALSE AND ... short-circuits even for unknown values. Keep the
+            // left operand in the plan so an empty list cannot hide errors.
+            let operand = Scalar::<Option<T::Base>>::new(self.expr);
+            Scalar::from(false).eq(true).and(operand.is_null())
+        })
     }
 }
 

@@ -5,26 +5,33 @@
 //!
 //! | Current role | Navigation | Properties in [`filter`](Traversal::filter) |
 //! |---|---|---|
-//! | [`EventVar`] | `links()` | `id()`, `activity()`, `time()`, `value(name)` |
-//! | [`ObjectVar`] | `links()`, `relations(direction)` | `id()`, `otype()`, `value_at(name, time)` |
+//! | [`EventVar`] | `links()`, `objects()` | `id()`, `activity()`, `time()`, `value(name)` |
+//! | [`ObjectVar`] | `links()`, `events()`, `relations(direction)`, `targets()`, `sources()` | `id()`, `otype()`, `value_at(name, time)` |
 //! | [`LinkVar`] | `events()`, `objects()` | `qualifier()` |
 //! | [`RelationVar`] | `sources()`, `targets()` | `qualifier()` |
 //!
 //! A step keeps the identities at its destination. Parallel links and
 //! relations retain their individual identities. Projecting to their
 //! endpoints keeps each reachable event or object once per combination
-//! of retained roles. For example, `objects().bind("obj").links().events()`
+//! of retained roles. For example, `objects().bind("obj").events()`
 //! yields one row per object and event. Use a typed [binding] to read a
 //! retained record's properties in a later filter.
 //!
-//! [`Traversal::filter`] keeps the current role. For example, use
-//! `links().filter(|l| l.qualifier().eq("creates")).objects()` to
-//! constrain the link before moving to the object.
+//! Use `with_id`, `with_activity`, `with_otype` or `with_qualifier` for
+//! equality on the current role. Use [`Traversal::filter`] for other
+//! conditions. The `_via` methods filter an edge before following it.
+//! For example, `objects_via("creates")` expands to
+//! `links().with_qualifier("creates").objects()`.
+//! Use `with_activities(["pay", "refund"])` for a short list of activities
+//! and `during(start..end)` to restrict the events to a time window.
+//! The `before` and `after` methods accept a timestamp or a retained
+//! event's time, for example `after(payment.time())`.
 //!
 //! Within a filter, the same navigation methods start a relative [`Path`].
 //! Use [`exists()`](Path::exists) to test whether that path has a match.
-//! For example, `events().filter(|e| !e.links().exists())` describes
-//! events with no linked objects.
+//! Use [`with`](Traversal::with) or [`without`](Traversal::without) for a
+//! single existence check. For example, `events().without(|e| e.links())`
+//! keeps events with no linked objects.
 //!
 //! [`Traversal::collect`] returns a single Arrow [`RecordBatch`], including
 //! an empty batch if no records match. [`Traversal::batches`] yields up to

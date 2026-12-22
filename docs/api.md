@@ -68,14 +68,11 @@ assert_eq!(last, Some((paid.into(), Value::String("paid"))));
 // The same traversal as a query. Projection to events handles deduplication.
 let shipments = Query::new(&ocel)
     .objects()
-    .filter(|o| o.id().eq("o1"))
-    .relations(Direction::Outgoing)
-    .filter(|r| r.qualifier().eq("contains"))
-    .targets()
-    .filter(|o| o.otype().eq("item"))
-    .links()
+    .with_id("o1")
+    .targets_via("contains")
+    .with_otype("item")
     .events()
-    .filter(|e| e.activity().eq("ship"))
+    .with_activity("ship")
     .collect()?;
 
 assert_eq!(shipments.num_rows(), 1);
@@ -123,8 +120,8 @@ assert_eq!(shipments.len(), 1);
 # Ok::<(), oceldb::BuildError>(())
 ```
 
-In the [planned selection API](#selections-and-navigation), `targets()`
-already returns distinct objects. The [query algebra](algebra.md) explains
+In a [query](#typed-graph-navigation), `targets()` returns distinct objects
+per retained tuple. The [query algebra](algebra.md) explains
 when this projection changes the answer.
 
 ## Lookups and declarations
@@ -238,7 +235,7 @@ fn related_objects(ocel: &OCEL) -> Traversal<'_, ObjectVar> {
 
 In `Traversal<'a, S>`, `'a` is the lifetime of the borrowed OCEL. The
 variable type `S` determines which steps Rust accepts at this position.
-For example, `targets()` is available only on relations. Each step takes
+For example, only objects can start a `relations(direction)` step. Each step takes
 ownership of the preceding traversal. Use `clone()` to copy a plan before
 following two paths from the same point.
 
@@ -254,6 +251,44 @@ By default each [traversal step](algebra.md#logical-plan) keeps each
 destination once. Two links to one object remain distinct at `links()` and reach
 one object at `objects()`. For incoming relations the current object is
 the recorded target, so `sources()` visits its predecessors.
+
+### Shortcuts for filters and navigation
+
+The same methods work on the main traversal and on [relative paths](#existence-predicates).
+Each shortcut builds the same plan as its expanded form.
+
+| From | Shortcut | Expanded form |
+|---|---|---|
+| Event or object | `with_id(id)` | `filter(\|x\| x.id().eq(id))` |
+| Event | `with_activity(name)` | `filter(\|e\| e.activity().eq(name))` |
+| Object | `with_otype(name)` | `filter(\|o\| o.otype().eq(name))` |
+| Link or relation | `with_qualifier(q)` | `filter(\|edge\| edge.qualifier().eq(q))` |
+| Link or relation | `without_qualifier()` | `filter(\|edge\| edge.qualifier().is_null())` |
+| Event | `before(t)`, `after(t)` | `filter(\|e\| e.time().lt(t))`, `filter(\|e\| e.time().gt(t))` |
+| Event | `during(start..end)` | `filter(\|e\| e.time().ge(start).and(e.time().lt(end)))` |
+| Any role | `with(path)`, `without(path)` | `filter(\|v\| path(v).exists())`, `filter(\|v\| !path(v).exists())` |
+| Event | `objects()` | `links().objects()` |
+| Object | `events()` | `links().events()` |
+| Object | `targets()` | `relations(Direction::Outgoing).targets()` |
+| Object | `sources()` | `relations(Direction::Incoming).sources()` |
+
+Use `objects_via(q)`, `events_via(q)`, `targets_via(q)` or `sources_via(q)`
+to follow only edges with qualifier `q`. For example, `targets_via("contains")`
+expands to `relations(Direction::Outgoing).with_qualifier("contains").targets()`.
+An empty string matches an explicitly empty qualifier. To match a missing
+qualifier, use `without_qualifier()` on the edge.
+Keep the explicit edge step when you need to [bind](#retaining-roles-with-bind)
+individual occurrences.
+
+Use `with_ids`, `with_activities`, `with_otypes` and `with_qualifiers` to
+match any value in a list. For example, `with_activities(["pay", "refund"])`
+expands to `filter(|e| e.activity().is_in(["pay", "refund"]))`. An empty
+list matches nothing. All activity and object type names must be declared.
+
+`during` takes a Rust range of timestamps. Use `start..=end` to include
+both ends, `start..` or `..end` for one bound, and `..` for all events.
+`before` and `after` exclude ties. They also accept a retained event's time
+or the time of an enclosing event in a relative path.
 
 ### Retaining roles with `bind()`
 
@@ -279,13 +314,14 @@ let ocel = OCEL::builder()
 
 let payment = binding::event("payment");
 let shipments = Query::new(&ocel).events()
-    .filter(|e| e.activity().eq("pay"))
+    .with_activity("pay")
     .bind(payment)
-    .links().objects()
-    .filter(|o| o.otype().eq("order"))
+    .objects()
+    .with_otype("order")
     .bind("order")
-    .links().events()
-    .filter(|e| e.activity().eq("ship").and(e.time().gt(payment.time())))
+    .events()
+    .with_activity("ship")
+    .after(payment.time())
     .bind("shipment")
     .collect()?;
 
@@ -300,6 +336,13 @@ Omitting `.bind("order")` yields one payment–shipment pair. Retaining a
 link or relation distinguishes parallel occurrences even when all their
 output columns are identical. A binding preserves the current matches.
 It cannot recover occurrences discarded by an earlier projection.
+
+When a path revisits an event or object, use `matching(handle)` to keep
+the bound record or `excluding(handle)` to skip it. Both compare IDs
+within the same kind. For example, `objects().with_otype("order").bind(order).events().objects().excluding(order)`
+finds other objects that share an event with each starting order, where
+`order` is a typed object binding. Links and relations have separate
+occurrence identities, so these shortcuts are available only on nodes.
 
 A name labels the current role. For example, `objects().bind("order")`
 includes every object type. Add `filter(|o| o.otype().eq("order"))` to
@@ -438,12 +481,18 @@ to the link, so its filter precedes `objects()`.
 
 | Role | Properties | Comparisons |
 |---|---|---|
-| Event | `id()`, `activity()` | `eq` |
-| Event | `time()` | `eq`, `lt`, `le`, `gt`, `ge` |
+| Event | `id()`, `activity()` | `eq`, `is_in` |
+| Event | `time()` | `eq`, `is_in`, `lt`, `le`, `gt`, `ge` |
 | Event | `value(name)` | [Attribute comparisons](#attribute-filters) |
-| Object | `id()`, `otype()` | `eq` |
+| Object | `id()`, `otype()` | `eq`, `is_in` |
 | Object | `value_at(name, time)` | [Attribute comparisons](#attribute-filters) |
-| Link or relation | `qualifier()` | `eq`, `is_null` |
+| Link or relation | `qualifier()` | `eq`, `is_in`, `is_null`, `is_not_null` |
+
+`is_in(values)` works on any comparable scalar, including attributes.
+It builds one equality per value joined by `or`, so prefer short lists.
+Duplicates never multiply results. An empty list yields false even for
+missing values. Field names and bindings are still validated.
+`is_not_null()` is the negation of `is_null()`.
 
 Negate equality with `!`, as in `filter(|e| !e.activity().eq("cancel"))`.
 With `use std::ops::Not;` in scope, `e.activity().eq("cancel").not()`
@@ -505,11 +554,11 @@ that name and type. Values keep their original types.
 
 | OCEL type | Rust type | Explicit selector | Comparisons |
 |---|---|---|---|
-| Integer | `i64` | `field::integer("quantity")` | `eq`, `lt`, `le`, `gt`, `ge` |
-| Float | `f64` | `field::float("amount")` | `eq`, `lt`, `le`, `gt`, `ge` |
-| Boolean | `bool` | `field::boolean("approved")` | `eq` |
-| String | `String` | `field::string("status")` | `eq` |
-| Time | `Timestamp` | `field::time("deadline")` | `eq`, `lt`, `le`, `gt`, `ge` |
+| Integer | `i64` | `field::integer("quantity")` | `eq`, `is_in`, `lt`, `le`, `gt`, `ge` |
+| Float | `f64` | `field::float("amount")` | `eq`, `is_in`, `lt`, `le`, `gt`, `ge` |
+| Boolean | `bool` | `field::boolean("approved")` | `eq`, `is_in` |
+| String | `String` | `field::string("status")` | `eq`, `is_in` |
+| Time | `Timestamp` | `field::time("deadline")` | `eq`, `is_in`, `lt`, `le`, `gt`, `ge` |
 
 ```rust
 use oceldb::{DataType, OCEL, Query, QueryError, Timestamp, Value};
@@ -536,11 +585,11 @@ as in `e.value::<String>("note").is_null()` or
 `e.value::<i64>("count").ge(e.value("minimum"))`. A Rust type annotation
 still requires the bare name to be unambiguous.
 
-| State on the current record | Comparison | `is_null()` |
-|---|---|---|
-| Selected field with a value, including zero, false or empty text | Compare the value | False |
-| Selected field with no value at the requested time | Unknown | True |
-| No matching declaration on this activity or object type | Unknown | Unknown |
+| State on the current record | Comparison | `is_null()` | `is_not_null()` |
+|---|---|---|---|
+| Selected field with a value, including zero, false or empty text | Compare the value | False | True |
+| Selected field with no value at the requested time | Unknown | True | False |
+| No matching declaration on this activity or object type | Unknown | Unknown | Unknown |
 
 Negation preserves unknown. A filter keeps only true results.
 Both `collect()` and `batches()` check all branches before scanning, even
@@ -556,17 +605,30 @@ Navigation from a variable inside `filter` builds a relative `Path`.
 no matches makes the condition false. Multiple matches still keep the
 outer match only once.
 
+Use `with` or `without` when the entire condition is a single existence
+check. Both keep the current role. For example, this query returns orders
+with a payment but no shipment.
+
+```rust
+use oceldb::{OCEL, Query};
+use oceldb::query::{ObjectVar, Traversal};
+
+fn awaiting_shipment(ocel: &OCEL) -> Traversal<'_, ObjectVar> {
+    Query::new(ocel).objects().with_otype("order")
+        .with(|order| order.events().with_activity("pay"))
+        .without(|order| order.events().with_activity("ship"))
+}
+```
+
+Use `exists()` directly to combine several conditions in a filter.
+
 ```rust
 use oceldb::{OCEL, Query};
 use oceldb::query::{EventVar, Traversal};
 
 fn order_creations(ocel: &OCEL) -> Traversal<'_, EventVar> {
     Query::new(ocel).events().filter(|e| {
-        e.links()
-            .filter(|link| link.qualifier().eq("creates"))
-            .objects()
-            .filter(|o| o.otype().eq("Order"))
-            .exists()
+        e.objects_via("creates").with_otype("Order").exists()
     })
 }
 ```
@@ -587,15 +649,13 @@ use oceldb::query::{EventVar, Traversal};
 fn shipments_paid_earlier(ocel: &OCEL) -> Traversal<'_, EventVar> {
     Query::new(ocel)
         .events()
-        .filter(|e| e.activity().eq("ship"))
-        .filter(|ship| {
-            ship.links()
-                .objects()
-                .filter(|o| o.otype().eq("Order"))
-                .links()
+        .with_activity("ship")
+        .with(|ship| {
+            ship.objects()
+                .with_otype("Order")
                 .events()
-                .filter(|pay| pay.activity().eq("pay").and(pay.time().lt(ship.time())))
-                .exists()
+                .with_activity("pay")
+                .before(ship.time())
         })
 }
 ```

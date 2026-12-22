@@ -5,6 +5,9 @@ use arrow_schema::{DataType, TimeUnit};
 use oceldb::query::Traversal;
 use oceldb::{Direction, OCEL, Query, QueryError, Timestamp};
 
+#[path = "query/convenience.rs"]
+mod convenience;
+
 fn time(micros: i64) -> Timestamp {
     Timestamp::from_unix_micros(micros)
 }

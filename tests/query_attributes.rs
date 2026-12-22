@@ -41,6 +41,45 @@ fn payments() -> OCEL {
 }
 
 #[test]
+fn membership_and_presence_preserve_attribute_scope_and_nulls() {
+    let ocel = payments();
+    let events = Query::new(&ocel).events();
+    assert_ids(
+        events
+            .clone()
+            .filter(|e| e.value("currency").is_in(["EUR", "USD"])),
+        &["p"],
+    );
+    assert_ids(
+        events
+            .clone()
+            .filter(|e| !e.value("currency").is_in(["EUR"])),
+        &["r"],
+    );
+    assert_ids(
+        events
+            .clone()
+            .filter(|e| e.value(field::float("amount")).is_in([125.0, 101.0])),
+        &["p", "r"],
+    );
+    assert_ids(
+        events
+            .clone()
+            .filter(|e| e.value::<String>("currency").is_not_null()),
+        &["p", "r"],
+    );
+    // The empty disjunction is false even for unset and undeclared values.
+    assert_ids(
+        events
+            .clone()
+            .filter(|e| !e.value("currency").is_in(Vec::<String>::new())),
+        &["p", "r", "a", "s", "unset"],
+    );
+    let invalid = events.filter(|e| e.value("missing").is_in(Vec::<i64>::new()));
+    assert!(matches!(invalid.collect(), Err(QueryError::UnknownField(name)) if name == "missing"));
+}
+
+#[test]
 fn bare_names_are_checked_before_scan_and_independently_of_inference() {
     let ocel = payments();
     let events = Query::new(&ocel).events();

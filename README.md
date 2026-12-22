@@ -162,6 +162,7 @@ warnings, and how initial values are encoded.
 | Iterate over events | `ocel.events()`, `activity.events()` | Events follow time order. Ties preserve insertion order. |
 | Follow event links | `event.links()`, `object.links()` | Each occurrence keeps its qualifier. Repeated links count separately. |
 | Traverse object relations | `object.relations(direction)` | Incoming and outgoing traversals preserve the original source and target. |
+| [Query linked objects](docs/api.md#shortcuts-for-filters-and-navigation) | `Query::new(&ocel).events().with_activity("ship").objects_via("item")` | Follow links qualified as `item` from shipments to distinct objects. |
 | [Retain a role](docs/api.md#retaining-roles-with-bind) | `traversal.bind("order")` | Keep each destination once per retained tuple. Use `binding::object("order")` to read the order in later filters. |
 | Read [query results](docs/api.md#streaming-arrow-batches) | `traversal.collect()?`, `traversal.batches()?` | Return one Arrow batch or process up to 4,096 rows at a time. |
 | [Filter by attributes](docs/api.md#attribute-filters) | `e.value("amount").gt(100.0)`, `o.value_at("status", e.time()).eq("open")` | Use a typed selector such as `field::float("amount")` for names with multiple types. |
@@ -183,6 +184,7 @@ cargo doc --locked --all-features --no-deps --open
 - [Rust API guide](docs/api.md) covers navigation, lookups, and planned selections.
 - [OCEL model](docs/ocel.md) defines record identity, ordering, and the attributed C-set.
 - [Query algebra](docs/algebra.md) explains how selections and walks count results.
+- [Query roadmap](docs/roadmap.md) tracks implemented shortcuts and proposed traversal features.
 - [Storage layout](src/store/mod.rs) describes the columns and reverse indexes.
 
 ## License
