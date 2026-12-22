@@ -1,4 +1,4 @@
-//! Membership of endpoints already emitted by one projection in one run.
+//! Membership of distinct records in a projection or a relative path.
 
 use rapidhash::{HashSetExt, RapidHashSet};
 
@@ -38,7 +38,8 @@ impl Seen {
         let (position, count) = match record {
             Record::Event(e) => (e.pos(), store.events().len()),
             Record::Object(o) => (o.pos(), store.objects().len()),
-            _ => unreachable!("only endpoints need deduplication"),
+            Record::Link(l, ..) => (l.pos(), store.link_count()),
+            Record::Relation(r, ..) => (r.pos(), store.relation_count()),
         };
         match self {
             Self::Dense(bits) => mark(bits, position),

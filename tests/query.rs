@@ -5,6 +5,8 @@ use arrow_schema::{DataType, TimeUnit};
 use oceldb::query::Traversal;
 use oceldb::{Direction, OCEL, Query, QueryError, Timestamp};
 
+#[path = "query/cardinality.rs"]
+mod cardinality;
 #[path = "query/convenience.rs"]
 mod convenience;
 

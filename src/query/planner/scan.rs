@@ -1,7 +1,7 @@
 //! Choose the root and move indexable restrictions into the scan.
 //! Only the planner can remove instructions from the program.
 
-use crate::query::logical::expr::{Comparison, Property};
+use crate::query::logical::expr::{Cardinality, Comparison, Property};
 use crate::query::logical::{Endpoint, Role, Scan};
 use crate::query::physical::{BoundPredicate, Instruction, Operand, RootScan, Source, TimeBound};
 use crate::store::Snapshot;
@@ -32,10 +32,10 @@ pub(super) fn choose(store: &Snapshot, scan: Scan, program: &mut Vec<Instruction
         _ => unreachable!("validated object scan"),
     };
 
-    // Test a required edge before opening the cursor for a candidate.
-    let required_edge = match program.first() {
-        Some(Instruction::Filter(BoundPredicate::HasEdge(r, endpoint, filter))) if *r == role => {
-            let edge = (*endpoint, *filter);
+    // Test a fibre before opening the cursor for a candidate.
+    let edge_count = match program.first() {
+        Some(Instruction::Filter(BoundPredicate::EdgeCount(r, count))) if *r == role => {
+            let edge = *count;
             program.remove(0);
             Some(edge)
         }
@@ -44,7 +44,7 @@ pub(super) fn choose(store: &Snapshot, scan: Scan, program: &mut Vec<Instruction
     RootScan {
         role,
         source,
-        required_edge,
+        edge_count,
     }
 }
 
@@ -157,7 +157,10 @@ fn start_at_id(scan: Scan, program: &mut Vec<Instruction<'_>>) -> Scan {
 
     let mut prefix: Vec<_> = program.drain(..=end).collect();
     reverse(&mut prefix);
-    program.insert(0, Instruction::Filter(BoundPredicate::exists(prefix)));
+    program.insert(
+        0,
+        Instruction::Filter(BoundPredicate::cardinality(prefix, Cardinality::EXISTS)),
+    );
     start
 }
 

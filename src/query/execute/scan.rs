@@ -29,10 +29,8 @@ impl RootScan {
         store: &'a Snapshot,
         roots: impl Iterator<Item = Record> + Send + 'a,
     ) -> Box<dyn Iterator<Item = Record> + Send + 'a> {
-        match self.required_edge {
-            Some((endpoint, filter)) => {
-                Box::new(roots.filter(move |r| r.has_edge(store, endpoint, filter)))
-            }
+        match self.edge_count {
+            Some(count) => Box::new(roots.filter(move |r| r.matches_edges(store, count))),
             None => Box::new(roots),
         }
     }

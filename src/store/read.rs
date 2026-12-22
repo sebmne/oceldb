@@ -31,6 +31,16 @@ impl Snapshot {
         Keys::new(0..self.objects.id.len() as u32, None)
     }
 
+    /// Number of recorded link occurrences, including parallel links.
+    pub(crate) fn link_count(&self) -> usize {
+        self.links.event.len()
+    }
+
+    /// Number of recorded relation occurrences, including parallel relations.
+    pub(crate) fn relation_count(&self) -> usize {
+        self.relations.source.len()
+    }
+
     /// Visits all activity declarations, including those with no events.
     #[inline]
     pub(crate) fn activities(&self) -> Keys<'_, A> {

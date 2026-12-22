@@ -123,7 +123,7 @@ impl<'a, S> Traversal<'a, S> {
     /// Returns a [`QueryError`] for an invalid plan, an undeclared activity
     /// or object type, an unknown, ambiguous or mistyped field in a filter,
     /// or a failure to build the Arrow batch.
-    /// More than 64 nested `exists()` calls yield [`QueryError::InvalidPlan`].
+    /// More than 64 nested relative paths yield [`QueryError::InvalidPlan`].
     /// Unknown IDs and qualifier texts simply match no records.
     pub fn collect(&self) -> Result<RecordBatch, QueryError> {
         let plan = planner::prepare(&self.ocel.store, &self.plan)?;

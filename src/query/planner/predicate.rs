@@ -2,8 +2,10 @@
 
 use super::Planner;
 use crate::query::QueryError;
-use crate::query::logical::expr::{Comparison, Expr, Predicate, Property, Term, Test};
-use crate::query::physical::{BoundPredicate, Decision, EdgeFilter, Instruction, Target};
+use crate::query::logical::expr::{Cardinality, Comparison, Expr, Predicate, Property, Term, Test};
+use crate::query::physical::{
+    BoundPredicate, Decision, EdgeCount, EdgeFilter, Instruction, Target,
+};
 
 /// The outcome required of a subtree and where to continue in either case.
 #[derive(Clone, Copy)]
@@ -145,16 +147,21 @@ impl<'a> Planner<'a> {
                 BoundPredicate::Missing(self.symbols.resolve(role)?)
             }
             IsNull(_) => BoundPredicate::Constant(false),
-            Exists(ops) => BoundPredicate::exists(self.compile(ops)?),
+            Cardinality(ops, bounds) => BoundPredicate::cardinality(self.compile(ops)?, *bounds),
         })
     }
 }
 
 impl<'a> BoundPredicate<'a> {
-    /// Both endpoints are total. A trailing endpoint lookup cannot
-    /// affect whether an occurrence provides a witness.
-    pub(super) fn exists(mut path: Vec<Instruction<'a>>) -> Self {
-        if matches!(path.last(), Some(Instruction::Follow { .. })) {
+    pub(super) fn cardinality(mut path: Vec<Instruction<'a>>, bounds: Cardinality) -> Self {
+        // Compile even a vacuous path first so catalogue errors stay visible.
+        let limit = bounds.limit();
+        if limit == 0 {
+            return Self::Constant(true);
+        }
+        // Both endpoints are total. Dropping the last lookup preserves
+        // existence, but can change the number of distinct destinations.
+        if limit == 1 && matches!(path.last(), Some(Instruction::Follow { .. })) {
             path.pop();
         }
         if let [
@@ -166,8 +173,29 @@ impl<'a> BoundPredicate<'a> {
             },
         ] = path.as_slice()
         {
-            return Self::HasEdge(*from, *endpoint, *filter);
+            return Self::EdgeCount(
+                *from,
+                EdgeCount {
+                    endpoint: *endpoint,
+                    filter: *filter,
+                    bounds,
+                },
+            );
         }
-        Self::Exists(path)
+        if limit == 1 {
+            return Self::Exists {
+                path,
+                expected: bounds.min == 1,
+            };
+        }
+        let end = path
+            .iter()
+            .rev()
+            .find_map(|op| match op {
+                Instruction::Follow { to, .. } | Instruction::Incident { to, .. } => Some(*to),
+                _ => None,
+            })
+            .expect("a relative path starts with a navigation step");
+        Self::Cardinality { path, end, bounds }
     }
 }

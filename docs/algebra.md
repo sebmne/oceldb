@@ -218,10 +218,32 @@ satisfies neither a request for true nor a request for false. Negation
 changes the requested value. For example, `!(a.and(b))` keeps a row
 when at least one operand is false, even if the other is unknown.
 
-Only an existential subquery starts a nested traversal. The builder tracks
+Only a relative path starts a nested traversal. The builder tracks
 the maximum nesting depth and stops retaining deeper branches after 64
 levels so cloning and dropping an invalid query are also bounded. Validation
 reports the error before the planner can execute any part of the query.
+
+### Counting distinct destinations
+
+For each outer match $b$, let $P(b)$ be the set of complete extensions
+that satisfy every filter on the relative path. Let $r$ be its final role.
+The [cardinality predicate](api.md#cardinality-filters) tests
+
+$$
+m \leq \left|\{x(r) \mid x \in P(b)\}\right| \leq M.
+$$
+
+A repeated walk to one occurrence contributes one key. Parallel links
+and relations have different keys. Projecting to their common endpoint
+can therefore change the count. The executor deduplicates only after a
+complete match, using a local membership set. Earlier roles stay visible
+to correlated filters. The outer match and its projection sets are unchanged.
+
+For a lower bound alone, traversal can stop at the required count. For a
+finite upper bound, the first distinct key above it rejects the match.
+The planner checks every path before simplifying vacuous bounds. A single
+unfiltered incident step uses the length of the fibre. A qualifier filter
+can count matching occurrence keys directly without a set.
 
 ### Looking for a witness
 

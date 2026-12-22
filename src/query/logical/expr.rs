@@ -66,12 +66,40 @@ pub(in crate::query) enum Comparison {
     Le,
 }
 
+/// Inclusive bounds on the number of distinct records at the end of a path.
+/// usize::MAX is the largest possible count and acts as an open upper bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::query) struct Cardinality {
+    pub(in crate::query) min: usize,
+    pub(in crate::query) max: usize,
+}
+
+impl Cardinality {
+    pub(in crate::query) const EXISTS: Self = Self {
+        min: 1,
+        max: usize::MAX,
+    };
+
+    pub(in crate::query) fn accepts(self, count: usize) -> bool {
+        (self.min..=self.max).contains(&count)
+    }
+
+    /// Stop at the required minimum or the first count above a finite maximum.
+    pub(in crate::query) fn limit(self) -> usize {
+        if self.max == usize::MAX {
+            self.min
+        } else {
+            self.max + 1
+        }
+    }
+}
+
 /// A leaf in a boolean expression.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::query) enum Test {
     Compare(Expr, Comparison, Expr),
     IsNull(Expr),
-    Exists(Vec<Op>),
+    Cardinality(Vec<Op>, Cardinality),
 }
 
 /// Prefix notation keeps boolean expressions flat during construction,
@@ -86,7 +114,7 @@ pub(in crate::query) enum Term {
 }
 
 /// Only nested subqueries recurse through the planner and the cursor.
-pub(in crate::query) const MAX_EXISTS_DEPTH: usize = 64;
+pub(in crate::query) const MAX_PATH_DEPTH: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::query) struct Predicate {
@@ -104,7 +132,7 @@ impl Predicate {
         }
     }
 
-    pub(in crate::query) fn exists(ops: Vec<Op>) -> Self {
+    pub(in crate::query) fn cardinality(ops: Vec<Op>, bounds: Cardinality) -> Self {
         let depth = ops
             .iter()
             .filter_map(|op| match op {
@@ -117,7 +145,7 @@ impl Predicate {
 
         // Stop growing the recursive part while building. Even an invalid
         // traversal must be safe to clone and drop before execution.
-        if depth > MAX_EXISTS_DEPTH {
+        if depth > MAX_PATH_DEPTH {
             return Self {
                 terms: VecDeque::new(),
                 tests: 0,
@@ -126,7 +154,7 @@ impl Predicate {
         }
         Self {
             depth,
-            ..Self::test(Test::Exists(ops))
+            ..Self::test(Test::Cardinality(ops, bounds))
         }
     }
 

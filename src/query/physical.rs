@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::logical::expr::{Comparison, Property, TimeSource};
+use super::logical::expr::{Cardinality, Comparison, Property, TimeSource};
 use super::logical::{Endpoint, Role, Sort};
 use crate::Value;
 use crate::store::{A, E, FE, FO, Key, O, Q, Snapshot, T};
@@ -31,7 +31,7 @@ pub(super) struct Output<'a> {
 pub(super) struct RootScan {
     pub(super) role: Role,
     pub(super) source: Source,
-    pub(super) required_edge: Option<(Endpoint, EdgeFilter)>,
+    pub(super) edge_count: Option<EdgeCount>,
 }
 
 /// A point lookup has already resolved to zero or one key. A range scan
@@ -61,6 +61,14 @@ pub(super) enum EdgeFilter {
     Any,
     Is(Option<Key<Q>>),
     Never,
+}
+
+/// Count a single incident fibre without binding its occurrences.
+#[derive(Clone, Copy)]
+pub(super) struct EdgeCount {
+    pub(super) endpoint: Endpoint,
+    pub(super) filter: EdgeFilter,
+    pub(super) bounds: Cardinality,
 }
 
 /// Each distinct endpoint projection has its own set in the cursor.
@@ -130,6 +138,16 @@ pub(super) enum BoundPredicate<'a> {
     Missing(Role),
     Compare(Operand<'a>, Comparison, Operand<'a>),
     IsNull(Box<BoundAttribute>),
-    HasEdge(Role, Endpoint, EdgeFilter),
-    Exists(Vec<Instruction<'a>>),
+    EdgeCount(Role, EdgeCount),
+    /// The first complete match settles presence and absence alike.
+    Exists {
+        path: Vec<Instruction<'a>>,
+        expected: bool,
+    },
+    /// Deduplicate the final role only after all path filters have passed.
+    Cardinality {
+        path: Vec<Instruction<'a>>,
+        end: Role,
+        bounds: Cardinality,
+    },
 }

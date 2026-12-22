@@ -1,14 +1,16 @@
 //! Relative paths start at a role already bound by the surrounding filter.
 
 use super::{Condition, Var};
-use crate::query::logical::expr::Predicate;
+use crate::query::logical::expr::{Cardinality, Predicate};
 use crate::query::logical::{Op, Retention, Role, Step};
 
 /// A path relative to the current match, ending at a role of type `S`.
 ///
-/// Each step extends a possible match. Use [`exists`](Self::exists) to
-/// test whether any extension survives all the steps and filters.
-#[must_use = "finish the path with exists() to form a condition"]
+/// Return a path from `with` or `without` to check for presence or absence.
+/// In `filter`, use [`exists`](Self::exists), [`exactly`](Self::exactly),
+/// [`at_least`](Self::at_least) or [`at_most`](Self::at_most) to build
+/// a [`Condition`] on the distinct final records per outer match.
+#[must_use = "return the path from with or without, or test it in a filter"]
 #[derive(Debug)]
 pub struct Path<'s, S> {
     head: Var<'s, S>,
@@ -61,12 +63,36 @@ impl<'s, S> Path<'s, S> {
     }
 
     /// Builds a condition that holds if this path has at least one match.
+    /// Equivalent to `self.at_least(1)`.
     /// No role introduced by this path becomes part of the outer result.
     ///
-    /// A traversal accepts up to 64 nested `exists()` calls. Independent
+    /// A traversal accepts up to 64 nested relative paths. Independent
     /// branches and navigation steps within a path do not increase the
     /// nesting depth.
     pub fn exists(self) -> Condition<'s> {
-        Condition::new(Predicate::exists(self.ops))
+        self.at_least(1)
+    }
+
+    /// Requires at least `n` distinct final records. Zero always matches a valid path.
+    pub fn at_least(self, n: usize) -> Condition<'s> {
+        self.count(Cardinality {
+            min: n,
+            max: usize::MAX,
+        })
+    }
+
+    /// Requires at most `n` distinct final records, including no matches.
+    pub fn at_most(self, n: usize) -> Condition<'s> {
+        self.count(Cardinality { min: 0, max: n })
+    }
+
+    /// Requires exactly `n` distinct final records. Parallel links or relations
+    /// count separately. Their shared endpoint counts once.
+    pub fn exactly(self, n: usize) -> Condition<'s> {
+        self.count(Cardinality { min: n, max: n })
+    }
+
+    fn count(self, bounds: Cardinality) -> Condition<'s> {
+        Condition::new(Predicate::cardinality(self.ops, bounds))
     }
 }

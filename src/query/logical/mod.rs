@@ -96,7 +96,7 @@ pub(super) enum Op {
     Filter(Predicate),
 }
 
-/// A linear path with branches only inside existential predicates.
+/// A linear path with branches only inside path predicates.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Plan {
     pub(super) scan: Scan,

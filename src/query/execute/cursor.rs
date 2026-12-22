@@ -1,11 +1,11 @@
 //! Depth-first search over an explicit stack of unfinished fibres.
 //! A long chain grows the stack of walks on the heap. Only a nested
-//! existence check needs a new Rust call frame.
+//! path predicate needs a new Rust call frame.
 
 use super::Record;
 use super::seen::Seen;
 use crate::query::logical::{Endpoint, Role};
-use crate::query::physical::{EdgeFilter, ExecutionPlan, Instruction};
+use crate::query::physical::{EdgeCount, EdgeFilter, ExecutionPlan, Instruction};
 use crate::store::{E, L, O, R, Snapshot, Walk};
 
 /// One pending fan-out. After choosing an edge, resume just past the
@@ -48,18 +48,23 @@ impl Edges<'_> {
 impl Record {
     /// A single incidence test needs no new slots or backtracking state.
     #[inline]
-    pub(super) fn has_edge(self, store: &Snapshot, endpoint: Endpoint, filter: EdgeFilter) -> bool {
-        match (self.incident(store, endpoint), filter) {
-            (_, EdgeFilter::Never) => false,
-            (Edges::Links(links), EdgeFilter::Any) => links.len() > 0,
-            (Edges::Relations(relations), EdgeFilter::Any) => relations.len() > 0,
-            (Edges::Links(links), EdgeFilter::Is(key)) => {
-                links.keys().any(|l| store.link_qualifier_key(l) == key)
-            }
+    pub(super) fn matches_edges(self, store: &Snapshot, test: EdgeCount) -> bool {
+        let count = match (self.incident(store, test.endpoint), test.filter) {
+            (_, EdgeFilter::Never) => 0,
+            (Edges::Links(links), EdgeFilter::Any) => links.len(),
+            (Edges::Relations(relations), EdgeFilter::Any) => relations.len(),
+            (Edges::Links(links), EdgeFilter::Is(key)) => links
+                .keys()
+                .filter(|&l| store.link_qualifier_key(l) == key)
+                .take(test.bounds.limit())
+                .count(),
             (Edges::Relations(relations), EdgeFilter::Is(key)) => relations
                 .keys()
-                .any(|r| store.relation_qualifier_key(r) == key),
-        }
+                .filter(|&r| store.relation_qualifier_key(r) == key)
+                .take(test.bounds.limit())
+                .count(),
+        };
+        test.bounds.accepts(count)
     }
 
     #[inline]
@@ -117,7 +122,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// Resume the outer traversal immediately after its previous match.
-    /// An open fibre takes priority over the next root. Nested existence
+    /// An open fibre takes priority over the next root. Nested path
     /// tests always finish before a row can be yielded.
     pub(super) fn next_match(
         &mut self,
@@ -141,8 +146,8 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Search only the fibres opened by this call. An existential branch
-    /// stops at its first witness and leaves the outer walk exactly in place.
+    /// Search only the fibres opened by this call. Stopping at a count
+    /// threshold leaves every outer iterator exactly in place.
     pub(super) fn walk(
         &mut self,
         ops: &[Instruction<'_>],

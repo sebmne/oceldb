@@ -16,7 +16,7 @@ impl<S: Copy> Traversal<'_, S> {
 
     /// Keeps matches for which the relative path has no result.
     pub fn without<T>(self, path: impl for<'s> FnOnce(Var<'s, S>) -> Path<'s, T>) -> Self {
-        self.filter(|v| !path(v).exists())
+        self.filter(|v| path(v).exactly(0))
     }
 }
 
@@ -28,7 +28,7 @@ impl<'s, S: Copy> Path<'s, S> {
 
     /// Requires a nested path to have no match, keeping the current role.
     pub fn without<T>(self, path: impl FnOnce(Var<'s, S>) -> Path<'s, T>) -> Self {
-        self.filter(|v| !path(v).exists())
+        self.filter(|v| path(v).exactly(0))
     }
 }
 

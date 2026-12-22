@@ -19,13 +19,11 @@ let orders = Query::new(&ocel).events()
     .collect()?;
 ```
 
-## 2. Test how many records a path reaches
+## 2. Test how many records a path reaches (implemented)
 
-Express “orders with exactly one payment” with `exactly(1)` on a relative
-path. Add `at_least(n)` and `at_most(n)` alongside it. Count distinct final
-records per outer match. Two links to one payment count as two links when
-ending at `links()` and one event when ending at `events()`. Test zero matches
-and stop scanning as soon as the answer is known.
+[Cardinality filters](api.md#cardinality-filters) count distinct final records
+per outer match. For example, `orders.filter(|o| o.events().with_activity("pay").exactly(1))`
+keeps orders with one payment. Use `at_least(n)` and `at_most(n)` for one-sided bounds.
 
 ## 3. Include attributes in Arrow results
 

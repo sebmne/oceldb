@@ -1,5 +1,6 @@
 //! Evaluate a bound predicate against the current row of the cursor.
 
+use super::seen::Seen;
 use super::{Cursor, Record};
 use crate::query::logical::Role;
 use crate::query::physical::{BoundPredicate, Decision, Target};
@@ -53,10 +54,20 @@ impl BoundPredicate<'_> {
             Self::Missing(role) => cursor.qualifier(*role).is_none(),
             Self::IsNull(attr) => cursor.attribute(attr)?.is_none(),
             Self::Compare(a, op, b) => op.test(cursor.read(a)?, cursor.read(b)?),
-            Self::HasEdge(role, endpoint, filter) => {
-                cursor.get(*role).has_edge(store, *endpoint, *filter)
+            Self::EdgeCount(role, test) => cursor.get(*role).matches_edges(store, *test),
+            Self::Exists { path, expected } => cursor.walk(path, |_| true) == *expected,
+            Self::Cardinality { path, end, bounds } => {
+                let mut seen = Seen::default();
+                let mut count = 0;
+                let limit = bounds.limit();
+                cursor.walk(path, |row| {
+                    if seen.insert(store, row.get(*end)) {
+                        count += 1;
+                    }
+                    count == limit
+                });
+                bounds.accepts(count)
             }
-            Self::Exists(ops) => cursor.walk(ops, |_| true),
         })
     }
 }

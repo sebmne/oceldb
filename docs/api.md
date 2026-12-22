@@ -266,7 +266,7 @@ Each shortcut builds the same plan as its expanded form.
 | Link or relation | `without_qualifier()` | `filter(\|edge\| edge.qualifier().is_null())` |
 | Event | `before(t)`, `after(t)` | `filter(\|e\| e.time().lt(t))`, `filter(\|e\| e.time().gt(t))` |
 | Event | `during(start..end)` | `filter(\|e\| e.time().ge(start).and(e.time().lt(end)))` |
-| Any role | `with(path)`, `without(path)` | `filter(\|v\| path(v).exists())`, `filter(\|v\| !path(v).exists())` |
+| Any role | `with(path)`, `without(path)` | `filter(\|v\| path(v).exists())`, `filter(\|v\| path(v).exactly(0))` |
 | Event | `objects()` | `links().objects()` |
 | Object | `events()` | `links().events()` |
 | Object | `targets()` | `relations(Direction::Outgoing).targets()` |
@@ -663,12 +663,78 @@ fn shipments_paid_earlier(ocel: &OCEL) -> Traversal<'_, EventVar> {
 A role introduced in a path is local to that branch. Only the condition
 is visible outside it.
 
-An `exists()` inside another path's filter adds a level of nesting.
+### Cardinality filters
+
+`with` and `without` take a path. Use `filter` for a condition such as
+`at_least(n)`, `at_most(n)` or `exactly(n)`. Each test counts distinct
+records at the end of the path for one outer match. It keeps the outer
+columns unchanged.
+
+| Requirement | Meaning |
+|---|---|
+| `with(\|o\| o.events())` | At least one linked event, equivalent to `filter(\|o\| o.events().at_least(1))` |
+| `without(\|o\| o.events())` | No linked events, equivalent to `filter(\|o\| o.events().exactly(0))` |
+| `filter(\|o\| o.events().at_most(2))` | Zero, one or two linked events |
+| `filter(\|o\| o.links().exactly(2))` | Two recorded links, even if they lead to the same event |
+
+This order contains two items shipped together. The shipment counts once
+even though both items lead to it. Its two links count separately.
+
+```rust
+use oceldb::{OCEL, Query, Timestamp};
+
+let ocel = OCEL::builder()
+    .object("o", "order")
+    .object("x", "item")
+    .object("y", "item")
+    .relation("o", "x", Some("contains"))
+    .relation("o", "y", Some("contains"))
+    .event("s", "ship", Timestamp::from_unix_micros(1))
+    .link("s", "x", None)
+    .link("s", "y", None)
+    .build()?;
+
+let orders = Query::new(&ocel).objects().with_otype("order")
+    .filter(|o| o.targets_via("contains").at_least(2))
+    .filter(|o| o.targets_via("contains").events().with_activity("ship").exactly(1))
+    .collect()?;
+assert_eq!(orders.num_rows(), 1);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+All three methods return a `Condition`. Combine them with `and`, `or` and
+`!` directly, as in `filter(|o| o.events().exactly(2).or(o.targets().exists()))`.
+All names and bindings are validated even for `at_least(0)`.
+
+Rust rejects a condition in either path shortcut.
+
+```compile_fail,E0308
+use oceldb::{OCEL, Query};
+fn invalid(ocel: &OCEL) {
+    let _ = Query::new(ocel).objects().with(|o| o.events().exactly(1));
+}
+```
+
+```compile_fail,E0308
+use oceldb::{OCEL, Query};
+fn invalid(ocel: &OCEL) {
+    let _ = Query::new(ocel).objects().without(|o| o.events().exactly(1));
+}
+```
+
+A condition also ends navigation.
+
+```compile_fail,E0599
+use oceldb::{OCEL, Query};
+fn invalid(ocel: &OCEL) {
+    let _ = Query::new(ocel).objects().filter(|o| o.events().exactly(1).objects());
+}
+```
+
+Existence and cardinality tests share a limit of 64 nested relative paths.
 At more than 64 levels, both `collect()` and `batches()` return
-`QueryError::InvalidPlan`.
-This limit applies only to nested subqueries. A long navigation path,
-many independent `exists()` conditions and chains of `and`, `or` and `!`
-can all be built in a loop.
+`QueryError::InvalidPlan`. Independent paths and navigation steps within
+one path do not increase the nesting depth.
 
 ## Changes still planned
 

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use super::expr::{
-    Attribute, Expr, MAX_EXISTS_DEPTH, Predicate, Property, RoleRef, Term, Test, TimeSource,
+    Attribute, Expr, MAX_PATH_DEPTH, Predicate, Property, RoleRef, Term, Test, TimeSource,
 };
 use super::{Op, Plan, Retention, Role, Scan, Sort};
 use crate::DataType;
@@ -82,7 +82,7 @@ struct Scope<'a> {
     slots: Vec<Slot>,
     // Only the main traversal changes the output role.
     result: (Role, Sort),
-    // Each existential branch pushes its local roles and pops them on exit.
+    // Each relative path pushes its local roles and pops them on exit.
     locals: Vec<Role>,
 }
 
@@ -92,7 +92,7 @@ impl<'a> Scope<'a> {
             Slot::Kept(sort) | Slot::Visible(sort) => Ok(sort),
             Slot::Free | Slot::Projected => Err(InvalidPlan(
                 "a filter references a variable outside its scope. Variables introduced \
-                 inside exists() are local to that path"
+                 inside relative paths are local to that path"
                     .into(),
             )),
         }
@@ -161,9 +161,9 @@ impl<'a> Scope<'a> {
     }
 
     fn predicate(&mut self, predicate: &'a Predicate) -> Result<()> {
-        if predicate.depth() > MAX_EXISTS_DEPTH {
+        if predicate.depth() > MAX_PATH_DEPTH {
             return Err(InvalidPlan(format!(
-                "exists() can be nested at most {MAX_EXISTS_DEPTH} levels deep"
+                "relative paths can be nested at most {MAX_PATH_DEPTH} levels deep"
             )));
         }
         for term in predicate.terms() {
@@ -187,7 +187,7 @@ impl<'a> Scope<'a> {
                 Ok(())
             }
             Test::IsNull(expr) => self.scalar(expr).map(|_| ()),
-            Test::Exists(ops) => {
+            Test::Cardinality(ops, _) => {
                 let base = self.locals.len();
                 self.apply(ops)?;
                 for role in self.locals.drain(base..) {

@@ -33,6 +33,11 @@
 //! single existence check. For example, `events().without(|e| e.links())`
 //! keeps events with no linked objects.
 //!
+//! In `filter`, use [`Path::at_least`], [`Path::at_most`]
+//! or [`Path::exactly`] to test the number of distinct final records.
+//! For example, `objects().filter(|o| o.events().with_activity("pay").exactly(1))`
+//! keeps objects with one payment, even if several links lead to it.
+//!
 //! [`Traversal::collect`] returns a single Arrow [`RecordBatch`], including
 //! an empty batch if no records match. [`Traversal::batches`] yields up to
 //! 4,096 rows at a time and skips empty batches. Both preserve encounter
