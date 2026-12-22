@@ -45,6 +45,7 @@ pub(super) struct RootScan {
 /// A point lookup has already resolved to zero or one key. A range scan
 /// opens a fresh iterator over the entire set or a declaration's fibre.
 pub(super) enum Source {
+    Empty,
     Event(Option<Key<E>>),
     Object(Option<Key<O>>),
     Events {
@@ -102,6 +103,12 @@ pub(super) struct Reach<'a> {
 }
 
 pub(super) enum Instruction<'a> {
+    /// Enter or leave an inlined step, optionally projecting its result.
+    Assign {
+        from: Role,
+        to: Role,
+        projection: Option<Projection>,
+    },
     Reach {
         from: Role,
         to: Role,

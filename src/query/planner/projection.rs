@@ -32,6 +32,9 @@ pub(super) fn count_key(path: &[Instruction<'_>]) -> Option<Role> {
                 (_, FollowProjection::KeepAll) => MayRepeat(*to),
                 _ => Unique,
             },
+            Instruction::Assign { .. } => {
+                unreachable!("steps are inlined after counting is planned")
+            }
             Instruction::Filter(_)
             | Instruction::Branch(_)
             | Instruction::Begin(_)
@@ -59,7 +62,7 @@ pub(super) fn scope_bindings(program: &mut Vec<Instruction<'_>>, mut end: usize)
 }
 
 impl<'a> Planner<'a> {
-    fn allocate_projection(&mut self) -> Projection {
+    pub(super) fn allocate_projection(&mut self) -> Projection {
         let slot = Projection(self.projection_count);
         self.projection_count += 1;
         slot

@@ -233,15 +233,26 @@ impl<'a> Cursor<'a> {
                     }));
                     return false;
                 }
-                Instruction::Reach { from, step, .. } => {
-                    if step.max_depth > 0 {
-                        let Record::Object(origin) = self.get(*from) else {
-                            unreachable!()
-                        };
-                        let search = self.searches.start(self.pending.len(), origin);
-                        self.pending.push(Pending::Reach { index, search });
-                    }
+                Instruction::Reach { from, .. } => {
+                    let Record::Object(origin) = self.get(*from) else {
+                        unreachable!()
+                    };
+                    let search = self.searches.start(self.pending.len(), origin);
+                    self.pending.push(Pending::Reach { index, search });
                     return false;
+                }
+                Instruction::Assign {
+                    from,
+                    to,
+                    projection,
+                } => {
+                    let record = self.get(*from);
+                    if let Some(slot) = projection
+                        && !self.projections[slot.0].seen.insert(self.store, record)
+                    {
+                        return false;
+                    }
+                    self.set(*to, record);
                 }
                 Instruction::Follow {
                     from,

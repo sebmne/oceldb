@@ -64,6 +64,76 @@ fn zero_steps_still_validate_the_path() {
 }
 
 #[test]
+fn zero_depth_preserves_the_output_schema_and_validates_the_suffix() {
+    let ocel = graph();
+    let path = |depth| {
+        Query::new(&ocel)
+            .objects()
+            .bind("start")
+            .reachable(depth, |o| o.targets())
+            .bind("destination")
+            .events()
+    };
+    let empty = path(0);
+    let expected = path(1).collect().unwrap().slice(0, 0);
+    assert_eq!(empty.collect().unwrap(), expected);
+    assert_batches(&empty, &[]);
+    let invalid = empty.with_activity("typo");
+    assert!(matches!(
+        invalid.collect(),
+        Err(QueryError::UnknownActivity(_))
+    ));
+    assert!(matches!(
+        invalid.batches(),
+        Err(QueryError::UnknownActivity(_))
+    ));
+}
+
+#[test]
+fn zero_depth_is_empty_only_in_its_own_scope() {
+    let ocel = graph();
+    let roots = Query::new(&ocel).objects();
+    let all = roots
+        .clone()
+        .without(|o| o.reachable(0, |x| x.targets()))
+        .filter(|o| o.targets().reachable(0, |x| x.sources()).exactly(0));
+    assert_eq!(all.collect().unwrap(), roots.clone().collect().unwrap());
+    let one = roots
+        .clone()
+        .filter(|o| o.reachable(0, |x| x.targets()).exists().or(o.id().eq("a")));
+    assert_eq!(ids(&one.collect().unwrap(), "id"), ["a"]);
+    let none = roots.reachable(3, |o| o.targets().reachable(0, |x| x.targets()));
+    assert_batches(&none, &[]);
+}
+
+#[test]
+fn one_step_projects_after_correlated_filters_and_resets_per_binding() {
+    let ocel = graph();
+    let starts = Query::new(&ocel).objects().with_otype("inner");
+    // Both b and c reach d. The first witness must not hide the second.
+    let only_c = starts
+        .clone()
+        .reachable(1, |o| o.targets().filter(|_| o.id().eq("c")));
+    assert_eq!(ids(&only_c.collect().unwrap(), "id"), ["d"]);
+    let pairs = starts.bind("start").reachable(1, |o| o.targets_via("in"));
+    let rows = pairs.collect().unwrap();
+    assert_eq!(ids(&rows, "start.id"), ["b", "c"]);
+    assert_eq!(ids(&rows, "id"), ["d", "d"]);
+}
+
+#[test]
+fn a_single_step_witness_respects_qualifiers_and_endpoint_filters() {
+    let ocel = graph();
+    let roots = Query::new(&ocel).objects();
+    let back = roots
+        .clone()
+        .with(|o| o.reachable(1, |x| x.targets_via("back")));
+    assert_eq!(ids(&back.collect().unwrap(), "id"), ["d"]);
+    let no_leaf = roots.without(|o| o.reachable(1, |x| x.targets().with_otype("leaf")));
+    assert_eq!(ids(&no_leaf.collect().unwrap(), "id"), ["a", "d"]);
+}
+
+#[test]
 fn filters_inside_the_step_control_which_objects_can_be_crossed() {
     let ocel = graph();
     let start = || Query::new(&ocel).objects().with_id("a");

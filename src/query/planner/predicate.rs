@@ -1,6 +1,6 @@
 //! Resolve literal names and push local qualifier tests into their fibre.
 
-use super::{Planner, projection};
+use super::{Planner, projection, reach};
 use crate::query::QueryError;
 use crate::query::logical::expr::{Cardinality, Comparison, Expr, Predicate, Property, Term, Test};
 use crate::query::physical::{
@@ -148,7 +148,14 @@ impl<'a> Planner<'a> {
             }
             IsNull(_) => BoundPredicate::Constant(false),
             Cardinality(ops, bounds) => {
-                BoundPredicate::cardinality(self.relative_path(ops)?, *bounds)
+                let mut test = BoundPredicate::cardinality(self.relative_path(ops)?, *bounds);
+                match &mut test {
+                    BoundPredicate::Exists { path, .. }
+                    | BoundPredicate::Count { path, .. }
+                    | BoundPredicate::CountDistinct { path, .. } => self.inline_steps(path),
+                    _ => {}
+                }
+                test
             }
         })
     }
@@ -161,28 +168,16 @@ impl<'a> BoundPredicate<'a> {
         if limit == 0 {
             return Self::Constant(true);
         }
+        if reach::is_empty(&path) {
+            return Self::Constant(bounds.accepts(0));
+        }
         // Both endpoints are total. Dropping the last lookup preserves
         // existence, but can change the number of distinct destinations.
         if limit == 1 && matches!(path.last(), Some(Instruction::Follow { .. })) {
             path.pop();
         }
-        if let [
-            Instruction::Incident {
-                from,
-                endpoint,
-                filter,
-                ..
-            },
-        ] = path.as_slice()
-        {
-            return Self::EdgeCount(
-                *from,
-                EdgeCount {
-                    endpoint: *endpoint,
-                    filter: *filter,
-                    bounds,
-                },
-            );
+        if let Some(test) = Self::edge_count(&path, bounds) {
+            return test;
         }
         if limit == 1 {
             return Self::Exists {
@@ -194,5 +189,35 @@ impl<'a> BoundPredicate<'a> {
             Some(key) => Self::CountDistinct { path, key, bounds },
             None => Self::Count { path, bounds },
         }
+    }
+
+    /// A single-hop witness can use the same fibre test as a direct
+    /// occurrence count. Use the outer input instead of the step's local role.
+    fn edge_count(path: &[Instruction<'_>], bounds: Cardinality) -> Option<Self> {
+        use Instruction::{Follow, Incident, Reach};
+        let (from, edge) = match path {
+            [edge @ Incident { from, .. }] => (from, edge),
+            [Reach { from, step, .. }] if bounds.limit() == 1 && step.max_depth == 1 => {
+                let [edge, Follow { .. }] = step.body.as_slice() else {
+                    return None;
+                };
+                (from, edge)
+            }
+            _ => return None,
+        };
+        let Incident {
+            endpoint, filter, ..
+        } = *edge
+        else {
+            return None;
+        };
+        Some(Self::EdgeCount(
+            *from,
+            EdgeCount {
+                endpoint,
+                filter,
+                bounds,
+            },
+        ))
     }
 }

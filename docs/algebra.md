@@ -203,8 +203,20 @@ object-to-object path. [`reachable(n, step)`](api.md#bounded-reachability)
 computes $R \cup R^2 \cup \cdots \cup R^n$. The union is empty at $n=0$.
 There is no identity term. A positive-length cycle can reach its start.
 
-The [breadth-first search](../src/query/execute/reach.rs) runs the same
-prepared path from each object. It starts directly at the origin. A FIFO
+The [planner](../src/query/planner/reach.rs) validates the whole path and
+resolves the output schema even when the depth is zero. At depth zero the
+main traversal opens an empty iterator. Inside a predicate, the count is
+zero for that relative path alone.
+
+At depth one the planner inserts the prepared step into the surrounding
+path. A single hop uses the same fibre and endpoint instructions as direct
+navigation. For a composite step, the input stays available to correlated
+filters and the result is projected only after the step succeeds. Each
+relative invocation starts with a fresh projection. The main traversal
+shares its projection across starts with the same retained tuple.
+
+For larger depths the [breadth-first search](../src/query/execute/reach.rs)
+runs the same prepared path from each object. It starts directly at the origin. A FIFO
 queue holds only object keys that still have a step left. A counter tracks
 how many inputs remain in the current layer, so a batch boundary can fall
 anywhere within a layer. Each cursor can reuse one finished search and

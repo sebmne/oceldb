@@ -10,6 +10,7 @@ impl RootScan {
         store: &'a Snapshot,
     ) -> Box<dyn Iterator<Item = Record> + Send + 'a> {
         match &self.source {
+            Source::Empty => Box::new(std::iter::empty()),
             Source::Event(key) => self.candidates(store, key.map(Record::Event).into_iter()),
             Source::Object(key) => self.candidates(store, key.map(Record::Object).into_iter()),
             Source::Events { activity, bounds } => {

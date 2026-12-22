@@ -7,10 +7,19 @@ use crate::query::physical::{BoundPredicate, Instruction, Operand, RootScan, Sou
 use crate::store::Snapshot;
 
 pub(super) fn choose(store: &Snapshot, scan: Scan, program: &mut Vec<Instruction<'_>>) -> RootScan {
-    let scan = start_at_id(scan, program);
-    let role = match scan {
+    let root = |scan| match scan {
         Scan::Events(r) | Scan::Objects(r) => r,
     };
+    if super::reach::is_empty(program) {
+        program.clear();
+        return RootScan {
+            role: root(scan),
+            source: Source::Empty,
+            edge_count: None,
+        };
+    }
+    let scan = start_at_id(scan, program);
+    let role = root(scan);
     let index = take_index(role, program);
     use BoundPredicate::{Activity, Id, OType};
     let source = match (scan, index) {
@@ -38,6 +47,7 @@ pub(super) fn choose(store: &Snapshot, scan: Scan, program: &mut Vec<Instruction
         for op in program.iter_mut() {
             if let Instruction::Reach { from, step, .. } = op
                 && *from == role
+                && step.max_depth > 1
             {
                 step.projection = None;
                 break;
@@ -73,6 +83,7 @@ fn take_index<'a>(root: Role, program: &mut Vec<Instruction<'a>>) -> Option<Boun
             Instruction::Filter(test) => test,
             Instruction::Incident { .. }
             | Instruction::Follow { .. }
+            | Instruction::Assign { .. }
             | Instruction::Reach { .. } => break,
         };
         match test {
