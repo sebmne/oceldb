@@ -1,8 +1,9 @@
 //! Relative paths start at a role already bound by the surrounding filter.
 
-use super::{Condition, Var};
+use super::{Condition, ObjectVar, Var};
 use crate::query::logical::expr::{Cardinality, Predicate};
 use crate::query::logical::{Op, Retention, Role, Step};
+use std::cell::Cell;
 
 /// A path relative to the current match, ending at a role of type `S`.
 ///
@@ -94,5 +95,46 @@ impl<'s, S> Path<'s, S> {
 
     fn count(self, bounds: Cardinality) -> Condition<'s> {
         Condition::new(Predicate::cardinality(self.ops, bounds))
+    }
+}
+
+// A fresh scope prevents a step from accidentally starting at an outer
+// variable. A named binding from the main traversal remains available.
+pub(super) fn reach(
+    next: &Cell<usize>,
+    max_depth: usize,
+    step: impl for<'p> FnOnce(Var<'p, ObjectVar>) -> Path<'p, ObjectVar>,
+) -> Step {
+    let input = Role(next.get());
+    next.set(input.0 + 1);
+    let path = step(Var::new(ObjectVar(input), next));
+    let end = path.current().0;
+    Step::reach(input, path.ops, end, max_depth)
+}
+
+impl<'s> Var<'s, ObjectVar> {
+    /// Starts a relative path to objects reachable in `1..=max_depth`
+    /// repetitions of `step`. See [`Traversal::reachable`](super::Traversal::reachable).
+    pub fn reachable(
+        self,
+        max_depth: usize,
+        step: impl for<'p> FnOnce(Var<'p, ObjectVar>) -> Path<'p, ObjectVar>,
+    ) -> Path<'s, ObjectVar> {
+        let step = reach(self.next, max_depth, step);
+        self.navigate(self.current().0, step, ObjectVar)
+    }
+}
+
+impl Path<'_, ObjectVar> {
+    /// Extends this path by `1..=max_depth` repetitions of an object path.
+    /// See [`Traversal::reachable`](super::Traversal::reachable).
+    pub fn reachable(
+        self,
+        max_depth: usize,
+        step: impl for<'p> FnOnce(Var<'p, ObjectVar>) -> Path<'p, ObjectVar>,
+    ) -> Self {
+        let from = self.current().0;
+        let step = reach(self.head.next, max_depth, step);
+        self.navigate(from, step, ObjectVar)
     }
 }

@@ -193,6 +193,30 @@ impl<'a, S> Traversal<'a, S> {
     }
 }
 
+impl Traversal<'_, ObjectVar> {
+    /// Visits objects reachable in `1..=max_depth` repetitions of `step`.
+    ///
+    /// The closure runs once to build an object-to-object path. One step
+    /// can cross several edges, for example `|o| o.events_via("FROM").objects_via("TO")`.
+    /// Filters inside the closure apply at every step. Filters after
+    /// `reachable` apply only to the resulting objects.
+    ///
+    /// Each start is explored breadth-first in encounter order. An object
+    /// appears once per tuple of retained roles. Bind the start first to
+    /// keep separate results for each origin. A cycle can reach its own
+    /// start. A depth of zero yields no objects and still validates the path.
+    pub fn reachable(
+        mut self,
+        max_depth: usize,
+        step: impl for<'p> FnOnce(Var<'p, ObjectVar>) -> Path<'p, ObjectVar>,
+    ) -> Self {
+        let from = self.current.0;
+        let next = Cell::from_mut(&mut self.plan.role_count);
+        let step = super::path::reach(next, max_depth, step);
+        self.navigate(from, step, ObjectVar)
+    }
+}
+
 macro_rules! bind_role {
     ($marker:ident, $sort:ident) => {
         impl From<$marker> for Role {

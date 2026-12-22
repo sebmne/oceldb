@@ -83,7 +83,21 @@ pub(super) struct EdgeCount {
 #[derive(Clone, Copy)]
 pub(super) struct Projection(pub(super) usize);
 
+/// A single prepared object-to-object step, reused at every depth.
+pub(super) struct Reach<'a> {
+    pub(super) input: Role,
+    pub(super) body: Vec<Instruction<'a>>,
+    pub(super) end: Role,
+    pub(super) max_depth: usize,
+    pub(super) projection: Option<Projection>,
+}
+
 pub(super) enum Instruction<'a> {
+    Reach {
+        from: Role,
+        to: Role,
+        step: Box<Reach<'a>>,
+    },
     /// Enter a new retained tuple. Reset only its local endpoint sets.
     Begin(std::ops::Range<usize>),
     Filter(BoundPredicate<'a>),

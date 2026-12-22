@@ -192,7 +192,9 @@ impl<'a> BoundPredicate<'a> {
             .iter()
             .rev()
             .find_map(|op| match op {
-                Instruction::Follow { to, .. } | Instruction::Incident { to, .. } => Some(*to),
+                Instruction::Reach { to, .. }
+                | Instruction::Follow { to, .. }
+                | Instruction::Incident { to, .. } => Some(*to),
                 _ => None,
             })
             .expect("a relative path starts with a navigation step");

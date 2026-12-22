@@ -55,7 +55,7 @@ each object. The rest of the plan consists of three operations.
 
 | Operation | Effect on a match |
 |---|---|
-| `Navigate` | Follow an endpoint function or its preimage from a visible role. Bind a fresh role for each destination. |
+| `Navigate` | Follow an endpoint function, its preimage or a repeated object path. Bind a fresh role for each destination. |
 | `Bind` | Name the current role and retain it in subsequent projections and the result. |
 | `Filter` | Keep the match if the predicate is true. Its bindings stay unchanged. |
 
@@ -149,9 +149,9 @@ of a fibre, the cursor resumes with the next edge. It advances to a new
 root only after exhausting all open fibres.
 
 Occurrences reached from distinct records through one endpoint belong
-to disjoint fibres. Only a step from occurrences to endpoints can reach
-the same destination twice. The planner assigns each such projection
-a slot. The cursor keeps a separate [membership set](../src/query/execute/seen.rs)
+to disjoint fibres. Endpoint projections and repeated object paths can
+reach the same destination twice. The planner assigns each projection
+that needs deduplication across inputs a slot. The cursor keeps a separate [membership set](../src/query/execute/seen.rs)
 per slot. Before the first binding, each set spans the entire run.
 
 The depth-first cursor completes one retained tuple before visiting the
@@ -172,6 +172,27 @@ and the new bitmap briefly coexist.
 Each change of representation copies the positions already reached.
 Duplicates never advance the threshold. The cursor emits a record on
 its first successful insertion, so hash table order cannot affect results.
+
+### Bounded reachability
+
+For a fixed retained tuple, let $R$ be the Boolean relation defined by one
+object-to-object path. [`reachable(n, step)`](api.md#bounded-reachability)
+computes $R \cup R^2 \cup \cdots \cup R^n$. The union is empty at $n=0$.
+There is no identity term. A positive-length cycle can reach its start.
+
+The [breadth-first search](../src/query/execute/reach.rs) runs the same
+prepared path from each queued object. The first visit within one search
+gives the shortest positive distance. An object enters the queue only if
+another step is allowed. The start has already been expanded at depth zero.
+
+Across searches in the same projection, the cursor records the smallest
+expansion depth for each object. An expansion at depth $d$ covers all
+continuations available at depth $d' \ge d$. A later, shorter route may
+expose more descendants, even when the object itself was already emitted.
+Changing the retained tuple resets both the expansion depths and the
+output membership set. When the start itself is bound, the local search
+already guarantees distinct results for the tuple. Relative paths also
+keep their search state local.
 
 ### Choosing the starting point
 
@@ -204,7 +225,8 @@ with the filter first permit a point lookup. A binding before that
 destination must survive, since one item can belong to many orders.
 The rewrite also requires the destination to be the current role at
 the ID filter. A filter on an earlier role after another navigation
-step stays in the cursor.
+step stays in the cursor. The planner also leaves prefixes containing
+a repeated path in their original direction.
 
 ### Boolean filters
 

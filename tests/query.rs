@@ -9,6 +9,8 @@ use oceldb::{Direction, OCEL, Query, QueryError, Timestamp};
 mod cardinality;
 #[path = "query/convenience.rs"]
 mod convenience;
+#[path = "query/reachable.rs"]
+mod reachable;
 
 fn time(micros: i64) -> Timestamp {
     Timestamp::from_unix_micros(micros)

@@ -8,7 +8,7 @@ mod scan;
 use self::field::Bindings;
 use super::QueryError;
 use super::logical::{Op, Plan, Retention, Step, Symbols};
-use super::physical::{EdgeFilter, ExecutionPlan, Instruction, Output, Projection};
+use super::physical::{EdgeFilter, ExecutionPlan, Instruction, Output, Projection, Reach};
 use crate::store::Snapshot;
 
 pub(super) fn prepare<'a>(
@@ -71,8 +71,8 @@ struct Planner<'a> {
 }
 
 impl<'a> Planner<'a> {
-    /// Only endpoint projections need membership state. Relative paths
-    /// must keep distinct witnesses even when they reach the same record.
+    /// Relative paths must keep distinct witnesses even when they reach
+    /// the same record. Only main traversals project across inputs.
     fn projection(&mut self, retention: Retention) -> Option<Projection> {
         match retention {
             Retention::Extend => None,
@@ -110,10 +110,27 @@ impl<'a> Planner<'a> {
                 Op::Filter(ref predicate) => self.filter(predicate, &mut program)?,
                 Op::Navigate {
                     from,
-                    step,
+                    ref step,
                     to,
                     retention,
-                } => program.push(match step {
+                } => program.push(match *step {
+                    Step::Reach(ref repeat) => Instruction::Reach {
+                        from,
+                        to,
+                        step: Box::new(Reach {
+                            input: repeat.input,
+                            body: self.compile(&repeat.body)?,
+                            end: repeat.end,
+                            max_depth: repeat.max_depth,
+                            // A retained start has exactly one search per tuple.
+                            // Its local visited set already deduplicates all results.
+                            projection: if self.outputs.last().is_some_and(|o| o.role == from) {
+                                None
+                            } else {
+                                self.projection(retention)
+                            },
+                        }),
+                    },
                     // Fibres of distinct records through one endpoint are disjoint.
                     Step::Reverse(endpoint) => Instruction::Incident {
                         from,

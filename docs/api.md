@@ -245,6 +245,7 @@ following two paths from the same point.
 | `LinkVar` | `events()` | `EventVar` |
 | `LinkVar` | `objects()` | `ObjectVar` |
 | `ObjectVar` | `relations(Direction::Outgoing)` or `relations(Direction::Incoming)` | `RelationVar` |
+| `ObjectVar` | [`reachable(max_depth, step)`](#bounded-reachability) | `ObjectVar` |
 | `RelationVar` | `sources()` or `targets()` | `ObjectVar` |
 
 By default each [traversal step](algebra.md#logical-plan) keeps each
@@ -289,6 +290,62 @@ list matches nothing. All activity and object type names must be declared.
 both ends, `start..` or `..end` for one bound, and `..` for all events.
 `before` and `after` exclude ties. They also accept a retained event's time
 or the time of an enclosing event in a relative path.
+
+### Bounded reachability
+
+`reachable(max_depth, step)` visits the objects reached by repeating
+`step` from one through `max_depth` times. The closure runs once to build
+the path. Each repetition starts and ends at an object.
+
+```rust
+use oceldb::{OCEL, Query};
+
+let ocel = OCEL::builder()
+    .object("shipment", "shipment")
+    .object("box", "box")
+    .object("item", "item")
+    .relation("shipment", "box", Some("contains"))
+    .relation("box", "item", Some("contains"))
+    .build()?;
+
+let shipments = Query::new(&ocel).objects().with_otype("shipment");
+let contents = shipments.clone()
+    .bind("shipment")
+    .reachable(2, |o| o.targets_via("contains"))
+    .with_otype("item")
+    .bind("item")
+    .collect()?;
+assert_eq!(contents.num_rows(), 1);
+
+let matches = shipments.filter(|s| {
+    s.reachable(2, |o| o.targets_via("contains")).with_otype("item").exactly(1)
+});
+assert_eq!(matches.collect()?.num_rows(), 1);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The filter after `reachable` selects items while allowing the search to
+pass through the box. Moving `with_otype("item")` inside the step would
+reject the box on the first repetition and leave the result empty.
+One step can also cross an event. For example,
+`reachable(3, |o| o.events_via("FROM").objects_via("TO"))` follows up to
+three sender-to-recipient transfers. The step has its own variable scope
+and can read previously [bound roles](#retaining-roles-with-bind).
+
+Starts are processed in encounter order, with a breadth-first search
+from each. Each destination appears once per retained tuple, even across
+parallel relations or multiple routes. Bind the start to get distinct
+start–destination pairs. A search can return its own start through a
+cycle. At depth zero the path is validated and yields no matches.
+
+Rust rejects a step that ends at an event.
+
+```compile_fail,E0308
+use oceldb::{OCEL, Query};
+fn invalid(ocel: &OCEL) {
+    let _ = Query::new(ocel).objects().reachable(2, |o| o.events());
+}
+```
 
 ### Retaining roles with `bind()`
 
@@ -520,6 +577,8 @@ to events or objects deduplicates per combination of retained records,
 including across batch boundaries. Processing and releasing each batch in turn
 limits the number of output rows held at once. Memory use also depends
 on string lengths and the sets of destinations already reached.
+Repeated paths also retain a queue of pending objects and the depths
+at which objects have been explored.
 
 ### Scalar filters
 
@@ -799,7 +858,9 @@ fn invalid(ocel: &OCEL) {
 }
 ```
 
-Existence and cardinality tests share a limit of 64 nested relative paths.
+Existence tests, cardinality tests and repeated paths share a limit of
+64 nested relative paths. A `reachable` step contributes one level
+regardless of its `max_depth`.
 At more than 64 levels, both `collect()` and `batches()` return
 `QueryError::InvalidPlan`. Independent paths and navigation steps within
 one path do not increase the nesting depth.

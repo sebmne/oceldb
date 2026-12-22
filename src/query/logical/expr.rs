@@ -133,15 +133,7 @@ impl Predicate {
     }
 
     pub(in crate::query) fn cardinality(ops: Vec<Op>, bounds: Cardinality) -> Self {
-        let depth = ops
-            .iter()
-            .filter_map(|op| match op {
-                Op::Filter(p) => Some(p.depth),
-                Op::Bind { .. } | Op::Navigate { .. } => None,
-            })
-            .max()
-            .unwrap_or(0)
-            + 1;
+        let depth = super::path_depth(&ops);
 
         // Stop growing the recursive part while building. Even an invalid
         // traversal must be safe to clone and drop before execution.

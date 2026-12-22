@@ -1,16 +1,23 @@
 //! Depth-first search over an explicit stack of unfinished fibres.
 //! A long chain grows the stack of walks on the heap. Only a nested
-//! path predicate needs a new Rust call frame.
+//! predicate or repeated path needs a new Rust call frame.
 
 use super::Record;
+use super::reach::{Expansions, Search};
 use super::seen::Seen;
 use crate::query::logical::{Endpoint, Role};
 use crate::query::physical::{EdgeCount, EdgeFilter, ExecutionPlan, Instruction};
 use crate::store::{E, L, O, R, Snapshot, Walk};
 
-/// One pending fan-out. After choosing an edge, resume just past the
-/// instruction that opened the fibre.
-struct Pending<'a> {
+/// A suspended search sits above the unfinished fibres of its current
+/// step. Pop it before resuming the step, then restore it on each yield.
+/// Store an instruction index so a streaming cursor never borrows its plan.
+enum Pending<'a> {
+    Edges(Fibre<'a>),
+    Reach { index: usize, search: Box<Search> },
+}
+
+struct Fibre<'a> {
     edges: Edges<'a>,
     filter: EdgeFilter,
     to: Role,
@@ -91,13 +98,19 @@ impl Record {
     }
 }
 
+/// Reset both sets together when a retained tuple changes.
+#[derive(Default)]
+pub(super) struct ProjectionState {
+    pub(super) seen: Seen,
+    pub(super) expanded: Expansions,
+}
+
 /// Each navigation writes a fresh slot. Validation prevents sibling paths
 /// from reading each other's slots, so backtracking requires no row copies.
 pub(super) struct Cursor<'a> {
     pub(super) store: &'a Snapshot,
     slots: Vec<Option<Record>>,
-    // One set per endpoint projection, scoped to the preceding bindings.
-    seen: Vec<Seen>,
+    pub(super) projections: Vec<ProjectionState>,
     pending: Vec<Pending<'a>>,
 }
 
@@ -106,8 +119,8 @@ impl<'a> Cursor<'a> {
         Self {
             store: plan.store,
             slots: vec![None; plan.role_count],
-            seen: (0..plan.projection_count)
-                .map(|_| Seen::default())
+            projections: (0..plan.projection_count)
+                .map(|_| ProjectionState::default())
                 .collect(),
             pending: Vec::new(),
         }
@@ -129,18 +142,30 @@ impl<'a> Cursor<'a> {
         plan: &ExecutionPlan<'_>,
         roots: &mut dyn Iterator<Item = Record>,
     ) -> bool {
+        self.next_from(&plan.program, 0, plan.scan.role, |_| roots.next())
+    }
+
+    /// Resume a suspended match before requesting another input. A search
+    /// uses the same loop with a queue of objects instead of a root scan.
+    pub(super) fn next_from(
+        &mut self,
+        program: &[Instruction<'_>],
+        base: usize,
+        input: Role,
+        mut next_input: impl FnMut(&mut Self) -> Option<Record>,
+    ) -> bool {
         loop {
-            let start = match self.backtrack(0) {
+            let start = match self.backtrack(program, base) {
                 Some(index) => index,
                 None => {
-                    let Some(record) = roots.next() else {
+                    let Some(record) = next_input(self) else {
                         return false;
                     };
-                    self.set(plan.scan.role, record);
+                    self.set(input, record);
                     0
                 }
             };
-            if self.advance(&plan.program, start) {
+            if self.advance(program, start) {
                 return true;
             }
         }
@@ -160,7 +185,7 @@ impl<'a> Cursor<'a> {
                 self.pending.truncate(base);
                 return true;
             }
-            let Some(next) = self.backtrack(base) else {
+            let Some(next) = self.backtrack(ops, base) else {
                 return false;
             };
             start = next;
@@ -175,7 +200,7 @@ impl<'a> Cursor<'a> {
                 Instruction::Begin(range) => {
                     // Depth-first search finishes a tuple before starting
                     // the next. Backtracking within it resumes after Begin.
-                    self.seen[range.clone()].fill_with(Seen::default);
+                    self.projections[range.clone()].fill_with(ProjectionState::default);
                 }
                 Instruction::Filter(test) => {
                     if test.evaluate(self) != Some(true) {
@@ -193,12 +218,22 @@ impl<'a> Cursor<'a> {
                     to,
                     filter,
                 } => {
-                    self.pending.push(Pending {
+                    self.pending.push(Pending::Edges(Fibre {
                         edges: self.get(*from).incident(self.store, *endpoint),
                         filter: *filter,
                         to: *to,
                         resume: index + 1,
-                    });
+                    }));
+                    return false;
+                }
+                Instruction::Reach { from, step, .. } => {
+                    if step.max_depth > 0 {
+                        let Record::Object(origin) = self.get(*from) else {
+                            unreachable!()
+                        };
+                        let search = Box::new(Search::new(self.pending.len(), origin));
+                        self.pending.push(Pending::Reach { index, search });
+                    }
                     return false;
                 }
                 Instruction::Follow {
@@ -209,7 +244,7 @@ impl<'a> Cursor<'a> {
                 } => {
                     let record = self.get(*from).follow(*endpoint);
                     if let Some(slot) = projection
-                        && !self.seen[slot.0].insert(self.store, record)
+                        && !self.projections[slot.0].seen.insert(self.store, record)
                     {
                         return false;
                     }
@@ -220,14 +255,30 @@ impl<'a> Cursor<'a> {
         true
     }
 
-    fn backtrack(&mut self, base: usize) -> Option<usize> {
+    fn backtrack(&mut self, ops: &[Instruction<'_>], base: usize) -> Option<usize> {
         while self.pending.len() > base {
-            let pending = self.pending.last_mut()?;
-            if let Some(edge) = pending.edges.next(self.store, pending.filter) {
-                self.slots[pending.to.0] = Some(edge);
-                return Some(pending.resume);
+            match self.pending.last_mut()? {
+                Pending::Edges(pending) => {
+                    if let Some(edge) = pending.edges.next(self.store, pending.filter) {
+                        self.slots[pending.to.0] = Some(edge);
+                        return Some(pending.resume);
+                    }
+                    self.pending.pop();
+                }
+                Pending::Reach { .. } => {
+                    let Some(Pending::Reach { index, mut search }) = self.pending.pop() else {
+                        unreachable!()
+                    };
+                    let Instruction::Reach { step, to, .. } = &ops[index] else {
+                        unreachable!()
+                    };
+                    if let Some(record) = search.next(self, step) {
+                        self.set(*to, record);
+                        self.pending.push(Pending::Reach { index, search });
+                        return Some(index + 1);
+                    }
+                }
             }
-            self.pending.pop();
         }
         None
     }

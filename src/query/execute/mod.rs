@@ -5,6 +5,7 @@ mod batch;
 mod cursor;
 mod operand;
 mod predicate;
+mod reach;
 mod scan;
 mod seen;
 

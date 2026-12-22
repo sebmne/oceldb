@@ -31,9 +31,9 @@ keeps orders with one payment. Use `at_least(n)` and `at_most(n)` for one-sided 
 event values with `include` and object state with `include_at`. Both
 execution methods use the same nullable Arrow types and column order.
 
-## 4. Explore bounded object traversal
+## 4. Repeat an object path (implemented)
 
-Start with “which objects are reachable within three outgoing steps?”
-Specify whether to include the starting object and how to handle cycles
-and parallel relations. Compare results, runtime and peak memory with
-explicit traversals before adding a new plan operation.
+[Bounded reachability](api.md#bounded-reachability) follows an object path
+one or more times up to a given depth. For example,
+`orders.reachable(3, |o| o.targets_via("contains"))` visits nested contents.
+The same operation works in relative paths and cardinality filters.

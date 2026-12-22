@@ -6,7 +6,7 @@
 //! | Current role | Navigation | Properties in [`filter`](Traversal::filter) |
 //! |---|---|---|
 //! | [`EventVar`] | `links()`, `objects()` | `id()`, `activity()`, `time()`, `value(name)` |
-//! | [`ObjectVar`] | `links()`, `events()`, `relations(direction)`, `targets()`, `sources()` | `id()`, `otype()`, `value_at(name, time)` |
+//! | [`ObjectVar`] | `links()`, `events()`, `relations(direction)`, `targets()`, `sources()`, `reachable(max_depth, step)` | `id()`, `otype()`, `value_at(name, time)` |
 //! | [`LinkVar`] | `events()`, `objects()` | `qualifier()` |
 //! | [`RelationVar`] | `sources()`, `targets()` | `qualifier()` |
 //!
@@ -29,6 +29,10 @@
 //! and `during(start..end)` to restrict the events to a time window.
 //! The `before` and `after` methods accept a timestamp or a retained
 //! event's time, for example `after(payment.time())`.
+//!
+//! Use [`Traversal::reachable`] to repeat an object-to-object path. For
+//! example, `objects().with_id("box").reachable(3, |o| o.targets_via("contains"))`
+//! visits the contents of a box through up to three levels of nesting.
 //!
 //! Within a filter, the same navigation methods start a relative [`Path`].
 //! Use [`exists()`](Path::exists) to test whether that path has a match.

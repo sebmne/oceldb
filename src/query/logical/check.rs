@@ -7,7 +7,7 @@ use std::fmt;
 use super::expr::{
     Attribute, Expr, MAX_PATH_DEPTH, Predicate, Property, RoleRef, Term, Test, TimeSource,
 };
-use super::{Included, Op, Plan, Retention, Role, Scan, Sort};
+use super::{Included, Op, Plan, Retention, Role, Scan, Sort, Step};
 use crate::DataType;
 use crate::query::QueryError;
 use crate::query::QueryError::InvalidPlan;
@@ -134,12 +134,21 @@ impl<'a> Scope<'a> {
                 }
                 Op::Navigate {
                     from,
-                    step,
+                    ref step,
                     to,
                     retention,
                 } => {
                     let (expected, output) = step.sorts();
                     self.require(from, expected)?;
+                    if let Step::Reach(repeat) = step {
+                        Self::check_depth(repeat.nesting)?;
+                        let base = self.locals.len();
+                        self.slots[repeat.input.0] = Slot::Visible(Sort::Object);
+                        self.locals.push(repeat.input);
+                        self.apply(&repeat.body)?;
+                        self.require(repeat.end, Sort::Object)?;
+                        self.release_locals(base);
+                    }
                     if !matches!(self.slots[to.0], Slot::Free) {
                         return Err(InvalidPlan(
                             "a path introduces the same variable twice".into(),
@@ -185,12 +194,23 @@ impl<'a> Scope<'a> {
         Ok(())
     }
 
-    fn predicate(&mut self, predicate: &'a Predicate) -> Result<()> {
-        if predicate.depth() > MAX_PATH_DEPTH {
+    fn release_locals(&mut self, base: usize) {
+        for role in self.locals.drain(base..) {
+            self.slots[role.0] = Slot::Free;
+        }
+    }
+
+    fn check_depth(depth: usize) -> Result<()> {
+        if depth > MAX_PATH_DEPTH {
             return Err(InvalidPlan(format!(
                 "relative paths can be nested at most {MAX_PATH_DEPTH} levels deep"
             )));
         }
+        Ok(())
+    }
+
+    fn predicate(&mut self, predicate: &'a Predicate) -> Result<()> {
+        Self::check_depth(predicate.depth())?;
         for term in predicate.terms() {
             if let Term::Test(test) = term {
                 self.test(test)?;
@@ -215,9 +235,7 @@ impl<'a> Scope<'a> {
             Test::Cardinality(ops, _) => {
                 let base = self.locals.len();
                 self.apply(ops)?;
-                for role in self.locals.drain(base..) {
-                    self.slots[role.0] = Slot::Free;
-                }
+                self.release_locals(base);
                 Ok(())
             }
         }

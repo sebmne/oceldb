@@ -47,18 +47,45 @@ impl Endpoint {
     }
 }
 
-/// A function maps an occurrence to its endpoint. Its preimage visits
-/// occurrences incident at that endpoint, preserving their orientation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Navigate an endpoint in either direction or repeat an object path.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Step {
     Forward(Endpoint),
     Reverse(Endpoint),
+    Reach(Box<Repeat>),
+}
+
+/// The input role changes on each iteration. All roles inside the body
+/// are local, including its endpoint. Only the destination escapes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Repeat {
+    pub(super) input: Role,
+    pub(super) body: Vec<Op>,
+    pub(super) end: Role,
+    pub(super) max_depth: usize,
+    nesting: usize,
 }
 
 impl Step {
+    pub(super) fn reach(input: Role, mut body: Vec<Op>, end: Role, max_depth: usize) -> Self {
+        let nesting = path_depth(&body);
+        // Keep invalid plans safe to clone and drop until validation.
+        if nesting > expr::MAX_PATH_DEPTH {
+            body.clear();
+        }
+        Self::Reach(Box::new(Repeat {
+            input,
+            body,
+            end,
+            max_depth,
+            nesting,
+        }))
+    }
+
     /// Returns the required input sort and the sort of the new role.
-    pub(super) fn sorts(self) -> (Sort, Sort) {
+    pub(super) fn sorts(&self) -> (Sort, Sort) {
         match self {
+            Self::Reach(_) => (Sort::Object, Sort::Object),
             Self::Forward(endpoint) => endpoint.sorts(),
             Self::Reverse(endpoint) => {
                 let (occurrence, record) = endpoint.sorts();
@@ -96,7 +123,7 @@ pub(super) enum Op {
         name: String,
         fields: Vec<Included>,
     },
-    /// Follow an endpoint or its preimage and bind the destination.
+    /// Apply one step and bind the destination.
     Navigate {
         from: Role,
         step: Step,
@@ -107,7 +134,24 @@ pub(super) enum Op {
     Filter(Predicate),
 }
 
-/// A linear path with branches only inside path predicates.
+/// Only nested programs consume call frames. Repeating the same step
+/// any number of times contributes just one level.
+fn path_depth(ops: &[Op]) -> usize {
+    ops.iter()
+        .filter_map(|op| match op {
+            Op::Filter(predicate) => Some(predicate.depth()),
+            Op::Navigate {
+                step: Step::Reach(repeat),
+                ..
+            } => Some(repeat.nesting),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
+/// A linear traversal with subprograms for predicates and repeated paths.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Plan {
     pub(super) scan: Scan,

@@ -56,7 +56,9 @@ fn take_index<'a>(root: Role, program: &mut Vec<Instruction<'a>>) -> Option<Boun
         let test = match op {
             Instruction::Begin(_) | Instruction::Branch(_) => continue,
             Instruction::Filter(test) => test,
-            Instruction::Incident { .. } | Instruction::Follow { .. } => break,
+            Instruction::Incident { .. }
+            | Instruction::Follow { .. }
+            | Instruction::Reach { .. } => break,
         };
         match test {
             BoundPredicate::Id(r, _) if *r == root => {
@@ -126,6 +128,13 @@ fn start_at_id(scan: Scan, program: &mut Vec<Instruction<'_>>) -> Scan {
     else {
         return scan;
     };
+    // Reversing a repeated path would also require reversing its body.
+    if program[..id]
+        .iter()
+        .any(|op| matches!(op, Instruction::Reach { .. }))
+    {
+        return scan;
+    }
     // A later edge step can read a retained ID. In that case take_index
     // would stop at the edge and the reversed scan could visit many roots.
     let Some(end) = program[..id].iter().rposition(|op| {
