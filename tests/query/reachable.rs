@@ -315,3 +315,90 @@ fn all_three_node_graphs_agree_with_boolean_powers() {
         );
     }
 }
+
+#[test]
+fn short_circuiting_a_search_discards_queued_inputs_and_visited_objects() {
+    let ocel = OCEL::builder()
+        .object("a", "start")
+        .object("b", "start")
+        .object("c", "start")
+        .object("x", "inner")
+        .object("y", "inner")
+        .object("z", "inner")
+        .relation("a", "x", None)
+        .relation("a", "y", None)
+        .relation("x", "z", None)
+        .relation("c", "x", None)
+        .build()
+        .unwrap();
+    // a stops with pending work. b cannot inherit it, and c must visit x again.
+    let starts = Query::new(&ocel).objects().with_otype("start");
+    let any = starts.clone().with(|s| s.reachable(3, |o| o.targets()));
+    let two = starts.filter(|s| s.reachable(2, |o| o.targets()).at_least(2));
+    for path in [any, two] {
+        assert_eq!(ids(&path.collect().unwrap(), "id"), ["a", "c"]);
+        assert_batches(&path, &[2]);
+    }
+}
+
+#[test]
+fn an_id_lookup_only_makes_the_first_search_single_source() {
+    let ocel = graph();
+    let result = Query::new(&ocel)
+        .objects()
+        .with_id("a")
+        .reachable(1, |o| o.targets())
+        .reachable(2, |o| o.targets())
+        .collect()
+        .unwrap();
+    // Both b and c lead to d. The second search must share its output set.
+    assert_eq!(ids(&result, "id"), ["d", "a"]);
+}
+
+#[test]
+fn layers_with_different_widths_stop_at_the_requested_depth() {
+    let mut builder = OCEL::builder();
+    for id in ["s", "a", "b", "c", "d", "e", "f", "g", "h"] {
+        builder = builder.object(id, "node");
+    }
+    for (from, to) in [
+        ("s", "a"),
+        ("s", "b"),
+        ("s", "c"),
+        ("a", "d"),
+        ("a", "e"),
+        ("b", "d"),
+        ("c", "s"),
+        ("d", "f"),
+        ("e", "g"),
+        ("f", "h"),
+    ] {
+        builder = builder.relation(from, to, None);
+    }
+    let ocel = builder.build().unwrap();
+    let starts = Query::new(&ocel).objects().with_id("s");
+    let result = starts.reachable(3, |o| o.targets()).collect().unwrap();
+    assert_eq!(ids(&result, "id"), ["a", "b", "c", "d", "e", "s", "f", "g"]);
+}
+
+#[test]
+fn shared_depths_preserve_long_routes_across_the_byte_boundary() {
+    // Select by type so the planner cannot assume a single start.
+    let mut builder = OCEL::builder().object("0", "start");
+    for i in 1..=300 {
+        let id = i.to_string();
+        builder = builder
+            .object(&id, "node")
+            .relation(&(i - 1).to_string(), &id, None);
+    }
+    let ocel = builder.build().unwrap();
+    let starts = Query::new(&ocel).objects().with_otype("start");
+    for depth in [255, 256, 257, usize::MAX] {
+        let rows = starts
+            .clone()
+            .reachable(depth, |o| o.targets())
+            .collect()
+            .unwrap();
+        assert_eq!(rows.num_rows(), depth.min(300));
+    }
+}

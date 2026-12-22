@@ -181,18 +181,31 @@ computes $R \cup R^2 \cup \cdots \cup R^n$. The union is empty at $n=0$.
 There is no identity term. A positive-length cycle can reach its start.
 
 The [breadth-first search](../src/query/execute/reach.rs) runs the same
-prepared path from each queued object. The first visit within one search
-gives the shortest positive distance. An object enters the queue only if
-another step is allowed. The start has already been expanded at depth zero.
+prepared path from each object. It starts directly at the origin. A FIFO
+queue holds only object keys that still have a step left. A counter tracks
+how many inputs remain in the current layer, so a batch boundary can fall
+anywhere within a layer. Each cursor can reuse one finished search and
+up to 16 KiB of queue storage, including after a predicate stops early.
 
-Across searches in the same projection, the cursor records the smallest
-expansion depth for each object. An expansion at depth $d$ covers all
-continuations available at depth $d' \ge d$. A later, shorter route may
-expose more descendants, even when the object itself was already emitted.
-Changing the retained tuple resets both the expansion depths and the
-output membership set. When the start itself is bound, the local search
-already guarantees distinct results for the tuple. Relative paths also
-keep their search state local.
+A bound start, a direct object ID lookup, or a relative path uses a local
+visited set. The first visit gives the shortest positive distance. The
+origin can appear in the output, but it never needs to be queued again.
+
+When several starts contribute to one projection, the cursor keeps two
+independent facts per retained tuple. Output membership decides which
+objects to emit. The smallest scheduled expansion depth decides which
+objects to queue. An expansion at depth $d$ covers all continuations
+available at depth $d' \ge d$. A later, shorter route may expose more
+descendants, even when the object itself was already emitted.
+
+A start enters the depth table only when it first queues a destination.
+Isolated starts therefore consume no table entries. The table begins as
+a sparse map. The [depth table](../src/query/execute/expansions.rs)
+switches to an array when the array would cost at most 16 bytes per
+tracked key. A depth limit up to 255 needs one byte per object because
+only smaller depths can be expanded. Larger limits use four bytes per
+object. Both representations coexist briefly during conversion. Changing
+the retained tuple resets both the depth table and the output membership set.
 
 ### Choosing the starting point
 

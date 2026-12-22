@@ -3,6 +3,7 @@
 
 mod batch;
 mod cursor;
+mod expansions;
 mod operand;
 mod predicate;
 mod reach;

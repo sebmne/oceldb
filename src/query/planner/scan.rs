@@ -32,6 +32,19 @@ pub(super) fn choose(store: &Snapshot, scan: Scan, program: &mut Vec<Instruction
         _ => unreachable!("validated object scan"),
     };
 
+    // A point lookup supplies at most one start. Its local visited set
+    // already deduplicates all destinations of a search from this role.
+    if matches!(source, Source::Object(_)) {
+        for op in program.iter_mut() {
+            if let Instruction::Reach { from, step, .. } = op
+                && *from == role
+            {
+                step.projection = None;
+                break;
+            }
+        }
+    }
+
     // Test a fibre before opening the cursor for a candidate.
     let edge_count = match program.first() {
         Some(Instruction::Filter(BoundPredicate::EdgeCount(r, count))) if *r == role => {

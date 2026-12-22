@@ -2,90 +2,113 @@
 
 use std::collections::VecDeque;
 
-use rapidhash::RapidHashMap;
-
 use super::seen::Seen;
 use super::{Cursor, Record};
 use crate::query::physical::Reach;
 use crate::store::{Key, O};
 
-/// The shallowest expansion of each object across starts with the same
-/// retained roles. Ordinary projections never allocate the map.
+/// Keep one idle search per cursor, including its queue for small frontiers.
+/// A suspended outer search keeps its own state during a nested search.
 #[derive(Default)]
-pub(super) struct Expansions(Option<Box<RapidHashMap<Key<O>, usize>>>);
+pub(super) struct SearchCache(Option<Box<Search>>);
 
-impl Expansions {
-    fn improve(&mut self, object: Key<O>, depth: usize) -> bool {
-        let depths = self.0.get_or_insert_with(Default::default);
-        let best = depths.entry(object).or_insert(usize::MAX);
-        if depth >= *best {
-            return false;
+impl SearchCache {
+    pub(super) fn start(&mut self, base: usize, origin: Key<O>) -> Box<Search> {
+        if let Some(mut search) = self.0.take() {
+            search.base = base;
+            search.origin = origin;
+            return search;
         }
-        *best = depth;
-        true
+        Box::new(Search {
+            base,
+            origin,
+            depth: 0,
+            remaining: 0,
+            queue: VecDeque::new(),
+            visited: Seen::default(),
+        })
+    }
+
+    pub(super) fn recycle(&mut self, mut search: Box<Search>) {
+        // Limit retained queue storage to 16 KiB even after a wide search.
+        const MAX_CACHED_KEYS: usize = 4096;
+        if search.queue.capacity() > MAX_CACHED_KEYS {
+            search.queue = VecDeque::new();
+        } else {
+            search.queue.clear();
+        }
+        search.visited = Seen::default();
+        search.depth = 0;
+        search.remaining = 0;
+        self.0 = Some(search);
     }
 }
 
-/// One search per starting object. The cursor holds the step's suspended
-/// fibres above `base`, so a single match can satisfy an existence test.
+/// The cursor holds the step's suspended fibres above `base`. Only keys
+/// are queued. All inputs in a layer produce results at the same depth.
 pub(super) struct Search {
     base: usize,
     origin: Key<O>,
+    // Depth of the results produced by the current input. Zero before
+    // starting. The first `remaining` queued objects are its siblings.
     depth: usize,
-    queue: VecDeque<(Key<O>, usize)>,
+    remaining: usize,
+    queue: VecDeque<Key<O>>,
     visited: Seen,
 }
 
 impl Search {
-    pub(super) fn new(base: usize, origin: Key<O>) -> Self {
-        Self {
-            base,
-            origin,
-            depth: 0,
-            queue: VecDeque::from([(origin, 0)]),
-            // A positive-length cycle can still yield the origin once.
-            visited: Seen::default(),
+    fn next_input(&mut self) -> Option<Record> {
+        if self.depth == 0 {
+            self.depth = 1;
+            return Some(Record::Object(self.origin));
         }
-    }
-
-    fn next_input(&mut self, cursor: &mut Cursor<'_>, step: &Reach<'_>) -> Option<Record> {
-        while let Some((node, depth)) = self.queue.pop_front() {
-            // A shorter route leaves more steps for unseen descendants.
-            // Only a projection shared by several starts needs this check.
-            if let Some(slot) = step.projection
-                && step.max_depth > 1
-                && !cursor.projections[slot.0].expanded.improve(node, depth)
-            {
-                continue;
-            }
-            self.depth = depth;
-            return Some(Record::Object(node));
+        let node = self.queue.pop_front()?;
+        if self.remaining == 0 {
+            // The queue now holds exactly the rest of the new layer.
+            self.remaining = self.queue.len();
+            self.depth += 1;
+        } else {
+            self.remaining -= 1;
         }
-        None
+        Some(Record::Object(node))
     }
 
     pub(super) fn next(&mut self, cursor: &mut Cursor<'_>, step: &Reach<'_>) -> Option<Record> {
-        while cursor.next_from(&step.body, self.base, step.input, |cursor| {
-            self.next_input(cursor, step)
-        }) {
+        let count = cursor.store.objects().len();
+        while cursor.next_from(&step.body, self.base, step.input, || self.next_input()) {
             let record = cursor.get(step.end);
-            if !self.visited.insert(cursor.store, record) {
-                continue;
-            }
             let Record::Object(dest) = record else {
                 unreachable!("validated object path")
             };
-            // Enqueue before projecting. An earlier start may have emitted
-            // this object without enough depth left to explore it.
-            if self.depth + 1 < step.max_depth && dest != self.origin {
-                self.queue.push_back((dest, self.depth + 1));
+            let expand = self.depth < step.max_depth && dest != self.origin;
+            if let Some(slot) = step.projection {
+                // A shorter route can expose new descendants of an object
+                // already emitted for this tuple. Deduplicate at enqueue time.
+                let state = &mut cursor.projections[slot.0];
+                if expand
+                    && state
+                        .expanded
+                        .schedule(dest, self.depth, count, step.max_depth)
+                {
+                    // Only remember starts that actually grow a frontier.
+                    if self.depth == 1 && self.queue.is_empty() {
+                        state
+                            .expanded
+                            .schedule(self.origin, 0, count, step.max_depth);
+                    }
+                    self.queue.push_back(dest);
+                }
+                if state.seen.insert(cursor.store, record) {
+                    return Some(record);
+                }
+            } else if self.visited.insert(cursor.store, record) {
+                // Without a shared projection, first discovery is shortest.
+                if expand {
+                    self.queue.push_back(dest);
+                }
+                return Some(record);
             }
-            if let Some(slot) = step.projection
-                && !cursor.projections[slot.0].seen.insert(cursor.store, record)
-            {
-                continue;
-            }
-            return Some(record);
         }
         None
     }

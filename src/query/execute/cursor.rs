@@ -3,7 +3,8 @@
 //! predicate or repeated path needs a new Rust call frame.
 
 use super::Record;
-use super::reach::{Expansions, Search};
+use super::expansions::Expansions;
+use super::reach::{Search, SearchCache};
 use super::seen::Seen;
 use crate::query::logical::{Endpoint, Role};
 use crate::query::physical::{EdgeCount, EdgeFilter, ExecutionPlan, Instruction};
@@ -112,6 +113,7 @@ pub(super) struct Cursor<'a> {
     slots: Vec<Option<Record>>,
     pub(super) projections: Vec<ProjectionState>,
     pending: Vec<Pending<'a>>,
+    searches: SearchCache,
 }
 
 impl<'a> Cursor<'a> {
@@ -123,6 +125,7 @@ impl<'a> Cursor<'a> {
                 .map(|_| ProjectionState::default())
                 .collect(),
             pending: Vec::new(),
+            searches: SearchCache::default(),
         }
     }
 
@@ -142,7 +145,7 @@ impl<'a> Cursor<'a> {
         plan: &ExecutionPlan<'_>,
         roots: &mut dyn Iterator<Item = Record>,
     ) -> bool {
-        self.next_from(&plan.program, 0, plan.scan.role, |_| roots.next())
+        self.next_from(&plan.program, 0, plan.scan.role, || roots.next())
     }
 
     /// Resume a suspended match before requesting another input. A search
@@ -152,13 +155,13 @@ impl<'a> Cursor<'a> {
         program: &[Instruction<'_>],
         base: usize,
         input: Role,
-        mut next_input: impl FnMut(&mut Self) -> Option<Record>,
+        mut next_input: impl FnMut() -> Option<Record>,
     ) -> bool {
         loop {
             let start = match self.backtrack(program, base) {
                 Some(index) => index,
                 None => {
-                    let Some(record) = next_input(self) else {
+                    let Some(record) = next_input() else {
                         return false;
                     };
                     self.set(input, record);
@@ -182,7 +185,11 @@ impl<'a> Cursor<'a> {
         let mut start = 0;
         loop {
             if self.advance(ops, start) && stop(self) {
-                self.pending.truncate(base);
+                for pending in self.pending.drain(base..) {
+                    if let Pending::Reach { search, .. } = pending {
+                        self.searches.recycle(search);
+                    }
+                }
                 return true;
             }
             let Some(next) = self.backtrack(ops, base) else {
@@ -231,7 +238,7 @@ impl<'a> Cursor<'a> {
                         let Record::Object(origin) = self.get(*from) else {
                             unreachable!()
                         };
-                        let search = Box::new(Search::new(self.pending.len(), origin));
+                        let search = self.searches.start(self.pending.len(), origin);
                         self.pending.push(Pending::Reach { index, search });
                     }
                     return false;
@@ -277,6 +284,7 @@ impl<'a> Cursor<'a> {
                         self.pending.push(Pending::Reach { index, search });
                         return Some(index + 1);
                     }
+                    self.searches.recycle(search);
                 }
             }
         }
