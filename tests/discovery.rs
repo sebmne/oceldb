@@ -38,17 +38,11 @@ fn edges(dfg: &DFG) -> Vec<(&str, &str, &str, u64)> {
         .collect()
 }
 
-/// Type and activity with the related, convergent, deficient and divergent
-/// events.
-fn pairs(dfg: &DFG) -> Vec<(&str, &str, [u64; 4])> {
+/// Type and activity with the participations, starts and ends.
+fn pairs(dfg: &DFG) -> Vec<(&str, &str, [u64; 3])> {
     dfg.pairs()
         .map(|p| {
-            let counts = [
-                p.involvement().related_events(),
-                p.involvement().convergent_events(),
-                p.involvement().deficient_events(),
-                p.involvement().divergent_events(),
-            ];
+            let counts = [p.participations(), p.starts(), p.ends()];
             (p.otype(), p.activity(), counts)
         })
         .collect()
@@ -74,16 +68,14 @@ fn every_object_type_has_its_own_edges() {
     assert_eq!(pick.mean_duration(), Duration::from_micros(15));
     assert_eq!(pick.max_duration(), Duration::from_micros(20));
 
-    let place = dfg.pairs().next().unwrap();
-    assert_eq!((place.otype(), place.activity()), ("i", "place"));
-    assert_eq!(
-        (
-            place.involvement().participations(),
-            place.involvement().related_events()
-        ),
-        (2, 1)
-    );
-    assert_eq!((place.starts(), place.ends()), (2, 0));
+    let expected = [
+        ("i", "place", [2, 2, 0]),
+        ("i", "pick", [2, 0, 0]),
+        ("i", "ship", [2, 0, 2]),
+        ("o", "place", [1, 1, 0]),
+        ("o", "ship", [1, 0, 1]),
+    ];
+    assert_eq!(pairs(&dfg), expected);
 }
 
 #[test]
@@ -91,7 +83,7 @@ fn several_links_to_one_event_are_one_participation() {
     let ocel = log(&[("a", &["o1", "o1"]), ("b", &["o1", "o1", "o1"])]);
     let dfg = DirectlyFollowsMiner::new().mine(&ocel);
     assert_eq!(edges(&dfg), [("o", "a", "b", 1)]);
-    let expected = [("o", "a", [1, 0, 0, 0]), ("o", "b", [1, 0, 0, 0])];
+    let expected = [("o", "a", [1, 1, 0]), ("o", "b", [1, 0, 1])];
     assert_eq!(pairs(&dfg), expected);
 }
 
@@ -111,8 +103,14 @@ fn events_at_the_same_time_keep_the_order_of_the_log() {
     assert!(dfg.to_string().contains("┆ 0s "), "{dfg}");
 }
 
+/// The pairs whose type is divergent for the activity.
+fn divergent(dfg: &DFG) -> Vec<(&str, &str)> {
+    let pairs = dfg.pairs().filter(|p| p.is_divergent());
+    pairs.map(|p| (p.otype(), p.activity())).collect()
+}
+
 #[test]
-fn divergence_counts_the_exceptions() {
+fn edges_between_divergent_activities_are_dropped() {
     // A forklift weighs containers, twice the first one.
     let ocel = log(&[
         ("weigh", &["f1", "c1"]),
@@ -122,13 +120,7 @@ fn divergence_counts_the_exceptions() {
         ("load", &["f1", "c1"]),
     ]);
     let dfg = DirectlyFollowsMiner::new().mine(&ocel);
-    let expected = [
-        ("c", "weigh", [3, 0, 1, 0]),
-        ("c", "load", [1, 0, 0, 0]),
-        ("f", "weigh", [4, 0, 0, 2]),
-        ("f", "load", [1, 0, 0, 0]),
-    ];
-    assert_eq!(pairs(&dfg), expected);
+    assert_eq!(divergent(&dfg), [("f", "weigh")]);
 
     let without = dfg.without_divergence();
     let expected = [
@@ -145,8 +137,7 @@ fn divergence_counts_the_exceptions() {
 #[test]
 fn other_sets_of_the_type_do_not_diverge() {
     let ocel = log(&[("a", &["d1", "p1"]), ("a", &["d1", "d2", "p2"])]);
-    let expected = [("d", "a", [2, 1, 0, 0]), ("p", "a", [2, 0, 0, 0])];
-    assert_eq!(pairs(&DirectlyFollowsMiner::new().mine(&ocel)), expected);
+    assert_eq!(divergent(&DirectlyFollowsMiner::new().mine(&ocel)), []);
 }
 
 #[test]
@@ -267,8 +258,16 @@ edges: 1
 └──────┴────────┴────────┴───────┴───────────────┘
 pairs: 3
 ";
-    let shown = DirectlyFollowsMiner::new().mine(&ocel).to_string();
+    let dfg = DirectlyFollowsMiner::new().mine(&ocel);
+    let shown = dfg.to_string();
     assert!(shown.starts_with(expected), "\n{shown}");
+
+    // The edges and pairs also print alone, without those already taken.
+    assert_eq!(shown, format!("{}\n{}", dfg.edges(), dfg.pairs()));
+    let mut pairs = dfg.pairs();
+    assert_eq!(pairs.nth(1).map(|p| p.activity()), Some("a"));
+    assert_eq!(pairs.len(), 1);
+    assert!(pairs.to_string().starts_with("pairs: 1\n"), "{pairs}");
 }
 
 /// The definitions, evaluated directly on events and their sets of objects.
@@ -298,10 +297,6 @@ fn random_logs_agree_with_the_definitions() {
             .iter()
             .map(|(a, objects)| (*a, objects.iter().copied().collect()))
             .collect();
-        let typed = |set: &BTreeSet<&str>, t: &str| -> Vec<String> {
-            let objects = set.iter().filter(|o| o.starts_with(t));
-            objects.map(|o| o.to_string()).collect()
-        };
         let mut steps = BTreeMap::new();
         for object in names {
             let trace = sets.iter().filter(|(_, set)| set.contains(object));
@@ -316,46 +311,36 @@ fn random_logs_agree_with_the_definitions() {
             .collect();
         assert_eq!(found, steps, "{events:?}");
 
-        let mut related = BTreeSet::new();
+        let mut taken = BTreeMap::new();
         for (activity, set) in &sets {
-            related.extend(set.iter().map(|o| (&o[..1], *activity)));
+            for object in set {
+                *taken.entry((&object[..1], *activity)).or_insert(0) += 1;
+            }
         }
-        let listed: BTreeSet<_> = pairs(&dfg).iter().map(|p| (p.0, p.1)).collect();
-        assert_eq!(listed, related, "{events:?}");
+        let found: BTreeMap<_, _> = dfg
+            .pairs()
+            .map(|p| ((p.otype(), p.activity()), p.participations()))
+            .collect();
+        assert_eq!(found, taken, "{events:?}");
         for pair in dfg.pairs() {
             let (t, a) = (pair.otype(), pair.activity());
+            let typed = |set: &BTreeSet<&str>| -> BTreeSet<String> {
+                let objects = set.iter().filter(|o| o.starts_with(t));
+                objects.map(|o| o.to_string()).collect()
+            };
             let of: Vec<_> = sets.iter().filter(|e| e.0 == a).map(|e| &e.1).collect();
-            let with: Vec<_> = of.iter().filter(|s| !typed(s, t).is_empty()).collect();
-            let several = with.iter().filter(|s| typed(s, t).len() > 1).count();
+            let with = of.iter().filter(|s| !typed(s).is_empty());
             let diverges = with
-                .iter()
-                .any(|x| with.iter().any(|y| x != y && typed(x, t) == typed(y, t)));
-            assert_eq!(pair.involvement().related_events(), with.len() as u64);
-            assert_eq!(pair.involvement().convergent_events(), several as u64);
-            assert_eq!(
-                pair.involvement().deficient_events(),
-                (of.len() - with.len()) as u64
-            );
-            assert_eq!(
-                pair.involvement().divergent_events() > 0,
-                diverges,
-                "{events:?}"
-            );
+                .clone()
+                .any(|x| with.clone().any(|y| x != y && typed(x) == typed(y)));
+            assert_eq!(pair.is_divergent(), diverges, "{events:?}");
 
             // What flows in flows out.
             let of_type = edges(&dfg).into_iter().filter(|e| e.0 == t);
             let into = of_type.clone().filter(|e| e.2 == a).map(|e| e.3);
             let out = of_type.filter(|e| e.1 == a).map(|e| e.3);
-            let total: usize = with.iter().map(|s| typed(s, t).len()).sum();
-            assert_eq!(pair.involvement().participations(), total as u64);
-            assert_eq!(
-                pair.starts() + into.sum::<u64>(),
-                pair.involvement().participations()
-            );
-            assert_eq!(
-                pair.ends() + out.sum::<u64>(),
-                pair.involvement().participations()
-            );
+            assert_eq!(pair.starts() + into.sum::<u64>(), pair.participations());
+            assert_eq!(pair.ends() + out.sum::<u64>(), pair.participations());
         }
 
         for graph in [dfg.without_divergence(), dfg] {

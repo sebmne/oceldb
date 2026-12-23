@@ -44,22 +44,12 @@ other for the objects of each type:
 from oceldb import DirectlyFollowsMiner
 
 dfg = DirectlyFollowsMiner().mine(ocel)
-print(dfg)                            # its edges, and how activities involve types
-for edge in dfg.without_divergence().edges():
+print(dfg)                            # its edges, and how often types take part
+for edge in dfg.without_rare_edges(0.2).edges():
     print(edge.otype(), edge.source(), edge.target(), edge.count())
 ```
 
-The Inductive Miner discovers a process tree. A noise threshold leaves out
-rare behaviour:
-
-```python
-from oceldb import InductiveMiner
-
-tree = InductiveMiner().noise_threshold(0.2).mine(ocel)
-print(tree.notation())                # such as →(place, ×(pay, τ), ship)
-```
-
-In Jupyter, graphs and trees are drawn if [Graphviz](https://graphviz.org) is
+In Jupyter, graphs are drawn if [Graphviz](https://graphviz.org) is
 installed, with their tables below. `to_dot()` returns the DOT text for other
 tools.
 
@@ -72,9 +62,7 @@ tools.
 | `Timestamp` | `datetime` in UTC. A `datetime` without a time zone is rejected |
 | `EffectiveTime::Initial` | `None` |
 | `Duration` | `timedelta` |
-| `ProcessTree::sequence([a, b])` and the like | A `list`, which raises `ValueError` for fewer than two children |
-| `tree.kind()` with `Kind::Loop { body, redo }` and the like | `tree.kind()` as a `str`, such as `"loop"` or `"leaf"`, with `tree.children()` and `tree.leaf()` |
-| `discovery::DirectlyFollowsMiner`, `discovery::InductiveMiner` and the models | `DirectlyFollowsMiner`, `InductiveMiner`, `DFG`, `ProcessTree`, directly in `oceldb` |
+| `discovery::DirectlyFollowsMiner` and the models | `DirectlyFollowsMiner`, `DFG`, directly in `oceldb` |
 | `DataType`, `Issue` | Their names as `str`, such as `"float"` |
 | `Values` | A `dict` from field name to value |
 | `Links`, `Relations`, `Fields`, `History` | A `list` |

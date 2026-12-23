@@ -5,7 +5,5 @@
 //! filters on a model return a model of the same kind.
 
 pub(crate) mod dfg;
-mod tree;
 
-pub use dfg::{DFG, Edge, Involvement, Pair};
-pub use tree::{Arc, ArityError, Kind, Leaf, Operator, ProcessTree};
+pub use dfg::{DFG, Edge, Edges, Pair, Pairs};

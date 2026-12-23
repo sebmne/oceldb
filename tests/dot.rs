@@ -1,7 +1,6 @@
 //! Graphviz output of models.
 
-use oceldb::discovery::{DirectlyFollowsMiner, InductiveMiner};
-use oceldb::models::ProcessTree as T;
+use oceldb::discovery::DirectlyFollowsMiner;
 use oceldb::{OCEL, Timestamp};
 
 fn log() -> OCEL {
@@ -44,42 +43,4 @@ fn a_graph_has_a_start_and_end_for_each_type() {
     // 3 edges, 2 starts and 3 ends.
     let arcs = dot.lines().filter(|l| l.contains("->")).count();
     assert_eq!(arcs, 8, "{dot}");
-}
-
-#[test]
-fn a_tree_keeps_the_order_of_its_children() {
-    let tree = T::sequence([
-        T::activity("a"),
-        T::looping(T::activity("b"), T::tau()),
-        T::activity("<c>"),
-    ]);
-    let dot = tree.to_dot();
-    let expected = [
-        "  n0 [label=\"→\"",
-        "  n1 [label=<<b>a</b>>",
-        "  n0 -> n1;",
-        "  n2 [label=\"↺\"",
-        "  n0 -> n2;",
-        "  n3 [label=<<b>b</b>>",
-        "  n2 -> n3;",
-        "  n4 [label=<τ>",
-        "  n2 -> n4 [style=dashed];",
-        "  n5 [label=<<b>&lt;c&gt;</b>>",
-        "  n0 -> n5;",
-    ];
-    let lines: Vec<&str> = dot
-        .lines()
-        .filter(|l| l.starts_with("  n") && !l.starts_with("  node"))
-        .collect();
-    assert_eq!(lines.len(), expected.len(), "{dot}");
-    for (line, start) in lines.iter().zip(expected) {
-        assert!(line.starts_with(start), "{line} should start with {start}");
-    }
-}
-
-#[test]
-fn annotated_leaves_show_their_types() {
-    let dot = InductiveMiner::new().mine(&log()).to_dot();
-    assert!(dot.contains("item &quot;big&quot;</font>"), "{dot}");
-    assert!(dot.contains("optional"), "{dot}");
 }

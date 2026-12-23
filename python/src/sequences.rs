@@ -9,9 +9,10 @@ use crate::records::{Event, Object};
 use crate::types::{Activity, OType, activity, otype};
 
 /// The methods of a sequence whose `handles` are the Rust iterator, and the
-/// class of its Python iterator.
+/// class of its Python iterator. The last argument makes an item from the
+/// sequence, the position in it and the Rust handle.
 macro_rules! sequence {
-    ($class:ident, $iterator:ident, $item:ident) => {
+    ($class:ident, $iterator:ident, $item:ident, |$sequence:ident, $index:ident, $handle:ident| $new:expr) => {
         #[pymethods]
         impl $class {
             fn __len__(&self) -> PyResult<usize> {
@@ -47,8 +48,9 @@ macro_rules! sequence {
             }
 
             fn __next__(&mut self) -> PyResult<Option<$item>> {
-                let handle = self.sequence.handles()?.nth(self.next);
-                let item = handle.map(|handle| $item::new(&self.sequence.ocel, handle));
+                let ($sequence, $index) = (&self.sequence, self.next);
+                let handle = $sequence.handles()?.nth($index);
+                let item = handle.map(|$handle| $new);
                 self.next += usize::from(item.is_some());
                 Ok(item)
             }
@@ -56,10 +58,23 @@ macro_rules! sequence {
     };
 }
 
-sequence!(Events, EventIterator, Event);
-sequence!(Objects, ObjectIterator, Object);
-sequence!(Activities, ActivityIterator, Activity);
-sequence!(OTypes, OTypeIterator, OType);
+pub(crate) use sequence;
+
+sequence!(Events, EventIterator, Event, |of, _index, handle| {
+    Event::new(&of.ocel, handle)
+});
+sequence!(Objects, ObjectIterator, Object, |of, _index, handle| {
+    Object::new(&of.ocel, handle)
+});
+sequence!(
+    Activities,
+    ActivityIterator,
+    Activity,
+    |of, _index, handle| Activity::new(&of.ocel, handle)
+);
+sequence!(OTypes, OTypeIterator, OType, |of, _index, handle| {
+    OType::new(&of.ocel, handle)
+});
 
 /// Events in time order, printed as a table.
 #[pyclass(frozen, module = "oceldb")]

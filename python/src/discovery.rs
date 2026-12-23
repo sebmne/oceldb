@@ -7,8 +7,18 @@ use oceldb::{discovery, models};
 use pyo3::exceptions::PyIndexError;
 use pyo3::prelude::*;
 
-use crate::convert::{drawing, text};
+use crate::convert::{drawing, html, text};
 use crate::ocel::Ocel;
+use crate::sequences::sequence;
+
+sequence!(Edges, EdgeIterator, Edge, |of, index, _handle| Edge {
+    graph: of.graph.clone(),
+    index
+});
+sequence!(Pairs, PairIterator, Pair, |of, index, _handle| Pair {
+    graph: of.graph.clone(),
+    index
+});
 
 /// Discovers the object-centric directly-follows graph of a log.
 ///
@@ -19,7 +29,7 @@ use crate::ocel::Ocel;
 /// ``OCEL.events``.
 ///
 /// Reads every link twice. The memory needed depends on the size of the
-/// graph, not on the size of the log.
+/// graph and on the links of the activity that has the most of them.
 #[pyclass(frozen, eq, module = "oceldb")]
 #[derive(PartialEq)]
 pub(crate) struct DirectlyFollowsMiner(discovery::DirectlyFollowsMiner);
@@ -47,7 +57,7 @@ impl DirectlyFollowsMiner {
 ///
 /// The nodes are activities. An ``Edge`` leads from one activity to the next
 /// one of the same object, separately for each object type. A ``Pair`` tells
-/// how an activity involves an object type.
+/// how often objects of a type take part in an activity.
 ///
 /// It names its object types and activities but does not hold the log.
 /// Printing a graph shows its edges and its pairs as tables.
@@ -63,21 +73,15 @@ impl PartialEq for Dfg {
 #[pymethods]
 impl Dfg {
     /// The edges, sorted by object type, source and target.
-    fn edges(&self) -> Vec<Edge> {
-        let edge = |index| Edge {
-            graph: self.0.clone(),
-            index,
-        };
-        (0..self.0.edges().len()).map(edge).collect()
+    fn edges(&self) -> Edges {
+        let graph = self.0.clone();
+        Edges { graph }
     }
 
     /// Each object type with each activity that involves it.
-    fn pairs(&self) -> Vec<Pair> {
-        let pair = |index| Pair {
-            graph: self.0.clone(),
-            index,
-        };
-        (0..self.0.pairs().len()).map(pair).collect()
+    fn pairs(&self) -> Pairs {
+        let graph = self.0.clone();
+        Pairs { graph }
     }
 
     /// The graph without the edges that divergence can explain.
@@ -115,6 +119,19 @@ impl Dfg {
 
     fn _repr_html_(&self, py: Python<'_>) -> String {
         drawing(py, &self.0.to_dot(), &*self.0)
+    }
+}
+
+/// Edges, sorted by object type, source and target, printed as a table.
+#[pyclass(frozen, module = "oceldb")]
+#[derive(Clone)]
+pub(crate) struct Edges {
+    graph: Arc<models::DFG>,
+}
+
+impl Edges {
+    fn handles(&self) -> PyResult<models::Edges<'_>> {
+        Ok(self.graph.edges())
     }
 }
 
@@ -179,6 +196,19 @@ impl Edge {
     }
 }
 
+/// Pairs, sorted by object type and activity, printed as a table.
+#[pyclass(frozen, module = "oceldb")]
+#[derive(Clone)]
+pub(crate) struct Pairs {
+    graph: Arc<models::DFG>,
+}
+
+impl Pairs {
+    fn handles(&self) -> PyResult<models::Pairs<'_>> {
+        Ok(self.graph.pairs())
+    }
+}
+
 /// An object type with an activity that involves it.
 ///
 /// The steps into the activity and its starts add up to its participations.
@@ -218,82 +248,24 @@ impl Pair {
         Ok(self.handle()?.ends())
     }
 
-    /// How the events of the activity involve the objects of the type.
-    fn involvement(&self) -> PyResult<Involvement> {
-        Ok(Involvement(self.handle()?.involvement()))
+    /// Whether two events of the activity have the same objects of the type,
+    /// but not the same objects in total.
+    ///
+    /// A forklift that weighs one container after the other makes its type
+    /// divergent, but not the type of the containers.
+    fn is_divergent(&self) -> PyResult<bool> {
+        Ok(self.handle()?.is_divergent())
+    }
+
+    /// How often an object of the type takes part in an event of the
+    /// activity. Several objects in one event count separately.
+    fn participations(&self) -> PyResult<u64> {
+        Ok(self.handle()?.participations())
     }
 
     fn __repr__(&self) -> PyResult<String> {
         let pair = self.handle()?;
         let (activity, otype) = (pair.activity(), pair.otype());
         Ok(format!("Pair({activity:?}, {otype:?})"))
-    }
-}
-
-/// How the events of one activity involve the objects of one type.
-///
-/// An activity is convergent, deficient or divergent for a type if the count
-/// of that name is not zero. The counts tell how often that happens, so that
-/// rare exceptions can be told apart.
-#[pyclass(frozen, eq, hash, module = "oceldb")]
-#[derive(PartialEq, Eq, Hash)]
-pub(crate) struct Involvement(pub(crate) models::Involvement);
-
-#[pymethods]
-impl Involvement {
-    /// How often an object of the type takes part in an event of the
-    /// activity. Several objects in one event count separately.
-    fn participations(&self) -> u64 {
-        self.0.participations()
-    }
-
-    /// The events of the activity with an object of the type.
-    fn related_events(&self) -> u64 {
-        self.0.related_events()
-    }
-
-    /// The events with several objects of the type.
-    fn convergent_events(&self) -> u64 {
-        self.0.convergent_events()
-    }
-
-    /// The events of the activity without an object of the type.
-    fn deficient_events(&self) -> u64 {
-        self.0.deficient_events()
-    }
-
-    /// The smallest number of events to leave out so that no two events have
-    /// the same objects of the type but different objects in total.
-    ///
-    /// A forklift that weighs a different container in each of 100 events
-    /// makes 99 events divergent for the type of the forklift.
-    fn divergent_events(&self) -> u64 {
-        self.0.divergent_events()
-    }
-
-    /// Whether some event has several objects of the type.
-    fn is_convergent(&self) -> bool {
-        self.0.is_convergent()
-    }
-
-    /// Whether some event of the activity has no object of the type.
-    fn is_deficient(&self) -> bool {
-        self.0.is_deficient()
-    }
-
-    /// Whether the type is divergent for the activity.
-    fn is_divergent(&self) -> bool {
-        self.0.is_divergent()
-    }
-
-    fn __repr__(&self) -> String {
-        let of = self.0;
-        format!(
-            "Involvement(participations={}, convergent={}, deficient={}, divergent={})",
-            of.participations(),
-            of.convergent_events(),
-            of.deficient_events(),
-            of.divergent_events()
-        )
     }
 }

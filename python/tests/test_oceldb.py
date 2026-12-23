@@ -10,8 +10,6 @@ from oceldb import (
     OCEL,
     Direction,
     DirectlyFollowsMiner,
-    InductiveMiner,
-    ProcessTree,
     RejectedError,
 )
 
@@ -245,52 +243,18 @@ def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
     assert repr(edge) == 'Edge("weigh", "weigh", otype="fork", count=1)'
     fork, box = dfg.pairs()
     assert (fork.activity(), box.otype()) == ("weigh", "box")
-    assert (fork.involvement().participations(), fork.starts(), fork.ends()) == (2, 1, 1)
-    assert (fork.involvement().divergent_events(), box.involvement().divergent_events()) == (1, 0)
-    assert (box.involvement().related_events(), box.involvement().deficient_events()) == (2, 0)
-    assert not box.involvement().is_convergent()
-    assert fork.involvement().is_divergent()
-    assert dfg.without_divergence().edges() == []
+    assert (fork.participations(), fork.starts(), fork.ends()) == (2, 1, 1)
+    assert (fork.is_divergent(), box.is_divergent()) == (True, False)
+    assert len(dfg.without_divergence().edges()) == 0
     assert len(dfg.without_rare_edges(0.5).edges()) == 1
-    assert str(dfg).startswith("edges: 1\n")
+    assert str(dfg) == f"{dfg.edges()}\n{dfg.pairs()}"
+    assert str(dfg.edges()).startswith("edges: 1\n")
+    assert (len(dfg.pairs()), len(list(dfg.pairs()))) == (2, 2)
+    assert "<pre" in dfg.pairs()._repr_html_()
     assert dfg == DirectlyFollowsMiner().mine(OCEL.read(path))
 
-    tree = ProcessTree.looping(ProcessTree.activity("weigh"), ProcessTree.tau())
-    body, redo = tree.children()
-    assert (tree.kind(), body.leaf().activity(), redo.leaf().is_silent()) == ("loop", "weigh", True)
-    assert repr(tree) == "↺(weigh, τ)\n"
     assert dfg.to_dot().startswith("digraph DFG {")
     assert "<svg" in dfg._repr_html_() or "<pre" in dfg._repr_html_()
-    mined = InductiveMiner().mine(ocel)
-    assert InductiveMiner().noise_threshold(0.2).mine(ocel) == mined
-    assert InductiveMiner().noise_threshold(0.2) != InductiveMiner()
-    miner = InductiveMiner().divergence_threshold(0.5).resources(["truck"])
-    assert miner.divergence() == 0.5
-    assert miner.resource_types() == ["truck"]
-    assert InductiveMiner().resource_types() is None
-    assert repr(miner) == 'InductiveMiner().divergence_threshold(0.5).resources(["truck"])'
-    assert "<b>weigh</b>" in mined.to_dot()
-    assert (mined.kind(), mined.leaf().activity()) == ("leaf", "weigh")
-    assert [(t, of.is_divergent()) for t, of in mined.leaf().types()] == [("box", False), ("fork", True)]
-    assert mined.leaf().types()[0][1] == box.involvement()
-    assert repr(mined).startswith("weigh\ntypes: 2\n")
-
-
-def test_process_trees_are_in_normal_form():
-    a, b, c = (ProcessTree.activity(n) for n in "abc")
-    tree = ProcessTree.sequence([a, ProcessTree.sequence([b, ProcessTree.choice([c, a])])])
-    assert tree.notation() == "→(a, b, ×(a, c))"
-    assert tree == ProcessTree.sequence([a, b, ProcessTree.choice([a, c])])
-    assert len({tree, ProcessTree.sequence([a, b, ProcessTree.choice([a, c])])}) == 1
-    assert [n.kind() for n in tree.children()] == ["leaf", "leaf", "choice"]
-    assert a.children() == [] and a.leaf().types() == []
-    tau = ProcessTree.tau().leaf()
-    assert tau is not None and tau.activity() is None and tau.is_silent()
-    skip = ProcessTree.choice([ProcessTree.skip(["b"]), ProcessTree.skip(["a"])])
-    assert [t for t, _ in skip.leaf().types()] == ["a", "b"]
-    assert a.leaf().arc("order") is None
-    with pytest.raises(ValueError, match="at least two children, not 1"):
-        ProcessTree.choice([a])
 
 
 def test_errors_have_python_types(tmp_path):

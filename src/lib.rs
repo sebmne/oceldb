@@ -100,7 +100,7 @@
 //   api/        the handles, one file per kind of record, and value.rs
 //               (Value, DataType, Timestamp, EffectiveTime)
 //   models/     process models as plain data, such as the DFG
-//   discovery/  functions from a log to a model, and graph algorithms
+//   discovery/  miners, which make a model from a log
 //   display/    how logs and models print, as tables
 //   query/      typed graph traversals, execution and Arrow output
 //   store/      how a log is stored: the attributed C-set, read.rs (the

@@ -10,7 +10,7 @@ use std::fmt::Write;
 use rapidhash::RapidHashMap;
 
 use super::table::thousands;
-use crate::models::{Arc, DFG, Involvement, Kind, Leaf, Operator, ProcessTree};
+use crate::models::DFG;
 
 /// The colors of object types, in the order of their names. They repeat
 /// after the last one.
@@ -136,109 +136,6 @@ impl DFG {
     }
 }
 
-impl ProcessTree {
-    /// Returns the tree in the DOT language of [Graphviz](https://graphviz.org).
-    ///
-    /// Operators are circles with their symbol, activities are boxes and
-    /// `τ` is a dashed box. The children of a node are in their order, and
-    /// the edge to the redo part of a loop is dashed. A mined leaf
-    /// lists its object types in their colors, with how the activity
-    /// involves them.
-    ///
-    /// ```
-    /// use oceldb::models::ProcessTree as T;
-    ///
-    /// let tree = T::sequence([T::activity("place"), T::activity("pay")]);
-    /// let dot = tree.to_dot();
-    /// assert!(dot.contains("label=\"→\""));
-    /// assert!(dot.contains("<b>place</b>"));
-    /// ```
-    pub fn to_dot(&self) -> String {
-        let otypes: BTreeSet<&str> = self
-            .leaves()
-            .flat_map(|leaf| leaf.types().map(|(otype, _)| otype))
-            .collect();
-        let otypes: Vec<&str> = otypes.into_iter().collect();
-
-        let mut dot = String::from("digraph ProcessTree {\n");
-        let _ = writeln!(dot, "  ordering=out;");
-        let _ = writeln!(dot, "  node [{FONT} fontsize=11];");
-        // The subtrees still to draw, the next one last, with the node and
-        // whether they are the redo part of a loop.
-        let mut todo: Vec<(&ProcessTree, Option<usize>, bool)> = vec![(self, None, false)];
-        let mut next = 0;
-        while let Some((tree, parent, redo)) = todo.pop() {
-            let id = next;
-            next += 1;
-            let node = match (tree.kind(), tree.operator_and_children()) {
-                (Kind::Leaf(leaf), _) if leaf.is_silent() => {
-                    format!(
-                        "label=<{}> shape=box style=\"rounded,dashed\"",
-                        leaf_label(leaf, &otypes)
-                    )
-                }
-                (Kind::Leaf(leaf), _) => {
-                    format!(
-                        "label=<{}> shape=box style=rounded",
-                        leaf_label(leaf, &otypes)
-                    )
-                }
-                (_, Some((operator, children))) => {
-                    let is_loop = operator == Operator::Loop;
-                    for (i, child) in children.iter().enumerate().rev() {
-                        todo.push((child, Some(id), is_loop && i == 1));
-                    }
-                    format!(
-                        "label={} shape=circle fixedsize=true width=0.4",
-                        quote(&operator.symbol().to_string())
-                    )
-                }
-                _ => String::new(),
-            };
-            let _ = writeln!(dot, "  n{id} [{node}];");
-            if let Some(parent) = parent {
-                let style = if redo { " [style=dashed]" } else { "" };
-                let _ = writeln!(dot, "  n{parent} -> n{id}{style};");
-            }
-        }
-        dot.push_str("}\n");
-        dot
-    }
-}
-
-/// The name of an activity, bold, or `τ`, and its object types below it.
-fn leaf_label(leaf: &Leaf, otypes: &[&str]) -> String {
-    let mut label = match leaf.activity() {
-        Some(activity) => format!("<b>{}</b>", html(activity)),
-        None => "τ".to_owned(),
-    };
-    for (otype, of) in leaf.types() {
-        let c = color(otypes.binary_search(&otype).unwrap_or(0));
-        let _ = write!(label, "<br/><font color=\"{c}\">{}</font>", html(otype));
-        if leaf.is_silent() {
-            continue;
-        }
-        let how = involved(of, leaf.arc(otype).unwrap_or_default());
-        if !how.is_empty() {
-            let _ = write!(label, " <font point-size=\"9\">{}</font>", how.join(", "));
-        }
-    }
-    label
-}
-
-/// The words for how an activity involves a type, if it is not one object
-/// in each event.
-fn involved(of: Involvement, arc: Arc) -> Vec<&'static str> {
-    [
-        (arc.is_variable(), "variable"),
-        (arc.is_optional(), "optional"),
-        (of.is_divergent(), "divergent"),
-    ]
-    .into_iter()
-    .filter_map(|(is, word)| is.then_some(word))
-    .collect()
-}
-
 fn color(otype: usize) -> &'static str {
     COLORS[otype % COLORS.len()]
 }
@@ -250,12 +147,4 @@ fn quote(text: &str) -> String {
         .replace('"', "\\\"")
         .replace('\n', "\\n");
     format!("\"{text}\"")
-}
-
-/// Text inside a DOT label in HTML.
-fn html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }

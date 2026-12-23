@@ -8,4 +8,3 @@ mod dfg;
 mod dot;
 mod log;
 mod table;
-mod tree;
