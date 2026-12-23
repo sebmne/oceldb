@@ -46,6 +46,27 @@ impl KeySet {
         }
     }
 
+    /// Consume a membership test chosen as a scan source. Bitmap words
+    /// already follow scan order, so only sparse keys need sorting.
+    pub(super) fn into_sorted(self) -> Vec<u32> {
+        let mut positions = match self {
+            Self::Inline { keys, len } => keys[..len as usize].to_vec(),
+            Self::Sparse(keys) => keys.into_iter().collect(),
+            Self::Dense(bits) => {
+                let mut positions = Vec::new();
+                for (i, mut word) in bits.into_iter().enumerate() {
+                    while word != 0 {
+                        positions.push(i as u32 * 64 + word.trailing_zeros());
+                        word &= word - 1;
+                    }
+                }
+                return positions;
+            }
+        };
+        positions.sort_unstable();
+        positions
+    }
+
     /// Returns true on the first insertion of a position.
     #[inline]
     pub(super) fn insert(&mut self, position: u32, count: usize) -> bool {

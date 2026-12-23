@@ -1,9 +1,10 @@
 # An OCEL as an attributed C-set
 
-This is the **design model** for oceldb. The [Rust tables](../src/store/mod.rs)
-implement all ten record sorts in memory.
+This is the **design model** for oceldb. The [Rust store](../src/store/mod.rs)
+represents the ten record sorts as memory-mapped columns.
 [Implementation status](#implementation-status) describes their layout and limits.
-The [Rust API contract](api.md) maps these rules to lookups and selections.
+The [Rust API contract](api.md) maps these rules to record access, queries
+and sublog filters.
 
 One schema describes many logs. Adding an activity such as `ship` adds an
 element to a set and leaves the schema unchanged.
@@ -145,9 +146,9 @@ object `b` precedes `a`, two relations from `b` to `x` precede one from
 `a` to `x`, even when `a` sorts first by ID. Self-loops follow the same
 rule. No extra incoming rank is needed.
 
-`Direction::Both` merges the two ordered lists by occurrence key. A
-self-loop occurs in both lists and is emitted once. Two separately
-recorded copies have different keys and both survive. Traversal always
+`Object::relations` accepts `Direction::Incoming` or `Direction::Outgoing`.
+A self-loop appears once in each direction. Two separately recorded
+copies have different occurrence keys and both survive. Traversal always
 preserves the recorded source and target.
 
 **Equality.** Two logs are equal up to an order-preserving isomorphism.
@@ -307,8 +308,9 @@ other records have been removed.
 
 For $f\colon B\to C$, the fibre over $c$ is
 $f^{-1}(\{c\})=\{b\in B\mid f(b)=c\}$. This set may be empty or have
-many members. In Rust, `apply` follows a function and `fibre` enumerates
-its inverse image. The schema requires no inverse function.
+many members. For example, `event.activity()` follows the activity
+function and `activity.events()` enumerates its fibre. The schema
+requires no inverse function.
 
 For subsets $S\subseteq X_B$ and $T\subseteq X_C$, set operations
 lift both directions.
@@ -441,7 +443,13 @@ type, enforcing both [path equations](#equations-and-validity), and values
 are checked against the declared type. Ties are always broken by input
 position, so the store does not depend on the memory limit.
 
-A store written by the builder is trusted when it is opened: release builds
-check only file sizes, debug builds check every invariant. Converting other
-formats and checking foreign files is the job of a future converter. Log
-equality, restriction and exchange format adapters remain future work.
+[`Filter::build()`](api.md#building-a-sublog-filter) uses the builder to
+materialize a restriction. The [exchange adapters](import.md) read and
+write OCEL 2.0 JSON, XML and SQLite files. XES support is import-only.
+The [equality rule](#order-and-equality) describes the model. There is
+no public operation for comparing two logs up to isomorphism.
+
+Use [`OCEL::open`](../README.md#large-logs-and-persistent-stores) only
+with complete, unmodified stores from a compatible writer. Opening a store
+checks the manifest, column sizes and selected boundaries. Builds with
+debug assertions also scan the contents to check indexes, ordering and values.

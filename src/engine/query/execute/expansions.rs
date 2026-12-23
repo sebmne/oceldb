@@ -33,9 +33,9 @@ impl Expansions {
         count: usize,
         limit: usize,
     ) -> bool {
-        // Only depths strictly below the limit are queued. A shortest
-        // expansion depth is also below the store's u32 object count.
-        debug_assert!(depth < limit && depth < count);
+        // A shortest path has at most count - 1 steps. Closing a cycle
+        // can take one more step before improve rejects the revisit.
+        debug_assert!(depth < limit && depth <= count);
         let table = self
             .0
             .get_or_insert_with(|| Box::new(Depths::Sparse(RapidHashMap::default())));

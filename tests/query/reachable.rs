@@ -3,7 +3,7 @@
 use super::{assert_batches, text, time};
 use arrow_array::RecordBatch;
 use oceldb::query::{ObjectVar, Path, Var, binding};
-use oceldb::{OCEL, Query, QueryError};
+use oceldb::{Filter, OCEL, Query, QueryError};
 use std::collections::BTreeSet;
 
 fn ids<'a>(batch: &'a RecordBatch, name: &str) -> Vec<&'a str> {
@@ -31,6 +31,27 @@ fn graph() -> OCEL {
         .link("f", "d", Some("TO"))
         .build()
         .unwrap()
+}
+
+#[test]
+fn a_self_loop_beyond_the_start_emits_its_target_once() {
+    let ocel = OCEL::builder()
+        .object("a", "node")
+        .object("b", "node")
+        .relation("a", "b", None)
+        .relation("b", "b", None)
+        .build()
+        .unwrap();
+
+    let reached = Query::new(&ocel).objects().reachable(3, |o| o.targets());
+    assert_eq!(ids(&reached.collect().unwrap(), "id"), ["b"]);
+    assert_batches(&reached, &[1]);
+
+    let filtered = Filter::new(&ocel).keep(|_| reached).build().unwrap();
+    assert_eq!(
+        filtered.objects().map(|o| o.id()).collect::<Vec<_>>(),
+        ["b"]
+    );
 }
 
 #[test]

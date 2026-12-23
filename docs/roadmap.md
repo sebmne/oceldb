@@ -1,4 +1,4 @@
-# Query roadmap
+# Query and filter roadmap
 
 The [current API](api.md#typed-graph-navigation) follows paths through an
 OCEL and returns Arrow batches. Grouping and aggregation belong in the
@@ -37,3 +37,25 @@ execution methods use the same nullable Arrow types and column order.
 one or more times up to a given depth. For example,
 `orders.reachable(3, |o| o.targets_via("contains"))` visits nested contents.
 The same operation works in relative paths and cardinality filters.
+
+## 5. Build a sublog (implemented)
+
+[`Filter::keep`](api.md#building-a-sublog-filter) accepts a traversal ending
+at events or objects. Each clause reads the original OCEL. `Filter::build()`
+writes the retained records and their surviving connections to an
+independent temporary store.
+
+## Open questions
+
+Should `Direction::Both` combine incoming and outgoing relations in one
+step? A possible rule is to merge the two lists in occurrence order.
+Emit each occurrence once, even for a self-loop or when both endpoints
+are selected. Preserve parallel occurrences and the recorded orientation.
+Today callers choose `Direction::Incoming` or `Direction::Outgoing`.
+
+## Execution strategy
+
+Keep the general interpreter for traversal and reachability. Revisit
+specialized execution when a recurring workload justifies the extra code.
+The [performance study](query-performance.md) records the measurements
+and trade-offs. Use the [benchmark suite](benchmarks.md) to compare changes.

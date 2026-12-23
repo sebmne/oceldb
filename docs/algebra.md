@@ -4,10 +4,10 @@ How many shipments involved an item in an order? How many ways can we
 reach each shipment through the order's items? Both questions follow the
 same relations and links. They differ in what counts as one result.
 
-This is a **design note** for [typed graph navigation](api.md#typed-graph-navigation)
-and [planned selections](api.md#selections-and-navigation). The Rust API
-can build navigation plans and provides iterators for reading records.
-Semirings describe how to evaluate a query internally.
+This design note covers [typed graph navigation](api.md#typed-graph-navigation)
+and [sublog filters](api.md#building-a-sublog-filter). Both use the same
+traversals. A query returns matching rows, while a sublog filter uses the
+final event or object identities to restrict the log.
 
 | Layer | Responsibility |
 |---|---|
@@ -253,8 +253,22 @@ the retained tuple resets both the depth table and the output membership set.
 
 ### Choosing the starting point
 
-The [scan planner](../src/engine/query/planner/scan.rs) uses an ID lookup when
-available. Otherwise it can start from an activity or object type index.
+The [scan planner](../src/engine/query/planner/scan.rs) prefers a single ID
+lookup, then a list of literal IDs, then an activity or object type index.
+A positive ID list on the starting role can supply the scan. The planner
+visits its distinct keys in store order. An explicit `or` chain of ID
+equalities on that role also qualifies. After a navigation step the
+cursor keeps encounter order, which can differ from key order.
+
+The [ID planner](../src/engine/query/planner/ids.rs) resolves each
+`IdIn` predicate once per execution using the referenced role's event
+or object index. Unknown IDs contribute no keys. Unless the list supplies
+the scan, the cursor checks the current key against the same immutable
+[set](../src/engine/key_set.rs) for every match, including every input
+of a relative path and every depth of a repeated step. Negation changes
+the expected truth value without constructing a complement. A list that
+reads a binding or attribute keeps its individual comparisons.
+
 Events are ordered by time both globally and within each activity. The
 planner records literal time bounds on the root event. When opening the
 [scan](../src/engine/query/execute/scan.rs), the executor cuts the ordered
@@ -267,7 +281,7 @@ filters in sequence. This exposes indexable conditions inside a conjunction.
 Conditions inside a disjunction, negation or nested path retain their scope.
 All branches are bound before a lookup can return an empty result.
 
-The first literal ID constraint on the main path can also change the
+The first single-ID equality on the main path can also change the
 direction of the search. Consider `events().links().objects()` followed by
 `filter(|o| o.id().eq("o1"))`. Only one object can survive. Look up `o1`
 and check whether it has a link to a qualifying event. Each reversed
@@ -445,7 +459,7 @@ walk counts. The others illustrate possible extensions.
 ## Rules for filters
 
 These rules apply to pure predicates on the same immutable log. Preserve
-[validation errors](api.md#execution-and-errors) even when a selection is
+[validation errors](api.md#query-validation) even when a selection is
 empty or a search can stop at its first match.
 
 - **Move an endpoint predicate across a projection** by testing it on the
@@ -508,8 +522,8 @@ is enough here. This is a **commutative monoid**.
 If a later plan groups parallel edges first, it must multiply the incoming
 count by the group's multiplicity. Weighted edges also need multiplication.
 Introduce a private semiring abstraction when such plans need to share that
-operation. The public selection API can keep its ordinary membership rules
-and `count` semantics.
+operation. The public [cardinality predicates](api.md#cardinality-filters)
+still count distinct records at the end of a path.
 
 Choose temporary storage according to the query. A sparse map holds only
 reached keys. A dense buffer uses one slot per possible target and can be

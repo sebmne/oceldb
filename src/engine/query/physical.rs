@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::logical::expr::{Cardinality, Comparison, Property, TimeSource};
 use super::logical::{Endpoint, Role, Sort};
+use crate::engine::key_set::KeySet;
 use crate::store::{A, E, FE, FO, Key, O, Q, Snapshot, T};
 use crate::{DataType, Value};
 
@@ -44,12 +45,14 @@ pub(super) struct RootScan {
     pub(super) edge_count: Option<EdgeCount>,
 }
 
-/// A point lookup has already resolved to zero or one key. A range scan
-/// opens a fresh iterator over the entire set or a declaration's fibre.
+/// ID lookups supply distinct keys in scan order. A range scan opens a
+/// fresh iterator over the entire set or a declaration's fibre.
 pub(super) enum Source {
     Empty,
     Event(Option<Key<E>>),
     Object(Option<Key<O>>),
+    EventKeys(Arc<[Key<E>]>),
+    ObjectKeys(Arc<[Key<O>]>),
     Events {
         activity: Option<Key<A>>,
         bounds: Vec<TimeBound>,
@@ -146,7 +149,7 @@ pub(super) struct Decision<'a> {
     pub(super) fail: Target,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
     Test(usize),
     Accept,
@@ -176,6 +179,8 @@ pub(super) enum BoundPredicate<'a> {
     Activity(Role, Key<A>),
     OType(Role, Key<T>),
     Id(Role, &'a str),
+    /// The positions belong to the referenced role's event or object domain.
+    IdIn(Role, KeySet),
     Qualifier(Role, Option<Key<Q>>),
     Missing(Role),
     Compare(Operand<'a>, Comparison, Operand<'a>),

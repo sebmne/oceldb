@@ -56,12 +56,12 @@ impl Cursor<'_> {
             Operand::Attribute(attr) => return self.attribute(attr).flatten(),
             Operand::Literal(value) => *value,
             Operand::Property(role, property) => match (self.get(*role), property) {
-                (Record::Event(e), Id) => Value::String(store.event_id(e)),
+                (Record::Event(e), Id(_)) => Value::String(store.event_id(e)),
                 (Record::Event(e), Activity) => {
                     Value::String(store.activity_name(store.activity_of(e)))
                 }
                 (Record::Event(e), Time) => Value::Time(Timestamp::from_unix_micros(store.time(e))),
-                (Record::Object(o), Id) => Value::String(store.object_id(o)),
+                (Record::Object(o), Id(_)) => Value::String(store.object_id(o)),
                 (Record::Object(o), OType) => Value::String(store.otype_name(store.otype_of(o))),
                 (Record::Link(l, ..), Qualifier) => Value::String(store.link_qualifier(l)?),
                 (Record::Relation(r, ..), Qualifier) => Value::String(store.relation_qualifier(r)?),

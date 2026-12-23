@@ -1,8 +1,10 @@
 //! Open fresh root iterators for one run of a prepared scan.
 
+use std::sync::Arc;
+
 use super::Record;
 use crate::query::physical::{RootScan, Source, TimeBound};
-use crate::store::{E, Keys, Snapshot};
+use crate::store::{E, Key, Keys, Snapshot};
 
 impl RootScan {
     pub(super) fn open<'a>(
@@ -13,6 +15,8 @@ impl RootScan {
             Source::Empty => Box::new(std::iter::empty()),
             Source::Event(key) => self.candidates(store, key.map(Record::Event).into_iter()),
             Source::Object(key) => self.candidates(store, key.map(Record::Object).into_iter()),
+            Source::EventKeys(keys) => self.candidates(store, selected(keys).map(Record::Event)),
+            Source::ObjectKeys(keys) => self.candidates(store, selected(keys).map(Record::Object)),
             Source::Events { activity, bounds } => {
                 let events = activity.map_or_else(|| store.events(), |a| store.events_of(a));
                 let events = window(store, events, bounds);
@@ -35,6 +39,12 @@ impl RootScan {
             None => Box::new(roots),
         }
     }
+}
+
+/// A batch stream owns its plan, so its iterator cannot borrow the plan's keys.
+fn selected<X>(keys: &Arc<[Key<X>]>) -> impl Iterator<Item = Key<X>> + use<X> {
+    let keys = Arc::clone(keys);
+    (0..keys.len()).map(move |i| keys[i])
 }
 
 /// Both event scans and activity fibres are time ordered. Split before

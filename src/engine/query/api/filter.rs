@@ -8,6 +8,7 @@ use super::binding::Binding;
 use super::field::Selector;
 use super::{EventVar, LinkVar, ObjectVar, RelationVar, Scalar};
 use crate::Timestamp;
+use crate::query::logical::Sort;
 use crate::query::logical::expr::{Attribute, Expr, Predicate, Property, RoleRef, Term};
 
 // An outer filter and all its relative paths share one lifetime. Invariance
@@ -54,7 +55,7 @@ macro_rules! properties {
         impl<'s> $kind<$lifetime, EventVar> {
             /// The external event ID.
             pub fn id(self) -> Scalar<'s, String> {
-                Scalar::property(self.reference(), Property::Id)
+                Scalar::property(self.reference(), Property::Id(Sort::Event))
             }
 
             /// The name of the event's activity.
@@ -85,7 +86,7 @@ macro_rules! properties {
         impl<'s> $kind<$lifetime, ObjectVar> {
             /// The external object ID.
             pub fn id(self) -> Scalar<'s, String> {
-                Scalar::property(self.reference(), Property::Id)
+                Scalar::property(self.reference(), Property::Id(Sort::Object))
             }
 
             /// The name of the object's type.

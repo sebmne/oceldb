@@ -1,16 +1,22 @@
 # Rust API contract
 
-This document separates the **current API** from the **target API**. The
-[README](../README.md) lists the API rules. The [OCEL model](ocel.md)
-defines identity, order and the meaning of a filter. Every example marked
-*runnable* is compiled and run by `cargo test --doc`.
+Choose an entry point by the result you need.
+
+| Goal | Start with | Result |
+|---|---|---|
+| [Read records and follow their links](#one-order-two-items-one-shipment) | `ocel.events()` or `ocel.objects()` | An iterator over records borrowed from the original OCEL |
+| [Traverse the graph](#typed-graph-navigation) | `Query::new(&ocel)` | An Arrow batch from `collect()` or an iterator over batches from `batches()` |
+| [Restrict the graph](#building-a-sublog-filter) | `Filter::new(&ocel)` | An independent OCEL from `build()` |
+
+The [OCEL model](ocel.md) defines record identity, order and the meaning
+of a filter. Run `cargo test --doc` to check the examples in this guide.
 
 ## One order, two items, one shipment
 
 How many distinct shipments involved items contained in order `o1`?
 What was the order's status at shipment?
 
-**Current API · runnable.** The order contains `i1` and `i2`. It also has a
+The order contains `i1` and `i2`. It also has a
 `replaces` relation to `i3`. Shipment `e3` links to the order and to both
 contained items. Two links give `i1` different qualifiers. A second
 shipment `e6` involves only `i3` and must fall outside the result.
@@ -86,7 +92,7 @@ events qualify. Each event keeps its full context in the original log.
 
 ## Counting links and walks
 
-**Current API · runnable.** Suppose the order has two recorded `contains`
+Suppose the order has two recorded `contains`
 relations to the same item. Three links connect that item to one shipment.
 An iterator visits each link once per relation. Collecting the items into
 a set first visits each item's links only once.
@@ -126,8 +132,8 @@ when this projection changes the answer.
 
 ## Lookups and declarations
 
-**Current API · runnable.** A lookup by name or ID returns an `Option`. An
-unknown name is an ordinary answer, not an error, as for a map.
+Direct lookups by name or ID return `None` for an unknown key. A
+[query](#query-validation) also checks names against the declarations.
 
 ```rust
 use oceldb::{DataType, OCEL};
@@ -171,8 +177,6 @@ record? That is the `Result`. Does it have a value? That is the `Option`.
 | Declared field with no assignments | `Ok(None)` | Empty |
 | First dated value lies after `t`, no initial value | `Ok(None)` | Includes the later assignment |
 | Assigned zero, false or empty text | `Ok(Some(…))` | Includes the assignment |
-
-**Current API · runnable.**
 
 ```rust
 use oceldb::{DataType, EffectiveTime, FieldError, OCEL, Timestamp, Value};
@@ -285,6 +289,8 @@ Use `with_ids`, `with_activities`, `with_otypes` and `with_qualifiers` to
 match any value in a list. For example, `with_activities(["pay", "refund"])`
 expands to `filter(|e| e.activity().is_in(["pay", "refund"]))`. An empty
 list matches nothing. All activity and object type names must be declared.
+Unknown IDs are ignored. For example, `events().with_ids(["b", "a", "b"])`
+visits each matching event once in the OCEL's event order.
 
 `during` takes a Rust range of timestamps. Use `start..=end` to include
 both ends, `start..` or `..end` for one bound, and `..` for all events.
@@ -542,10 +548,17 @@ declaration and are outside the default schema. Results follow first
 encounter during traversal. A path through objects can therefore return
 events in a different order than an event scan.
 
-Before visiting records, execution checks every branch for unknown
-activity and object type literals. These return `QueryError::UnknownActivity`
+### Query validation
+
+`collect()` and `batches()` validate every branch before scanning records.
+An unknown activity or object type returns `QueryError::UnknownActivity`
 or `QueryError::UnknownOType` even when the input is empty. An unknown
-ID or qualifier matches no records.
+ID or qualifier matches no records. See [attribute filters](#attribute-filters)
+for field names and types.
+
+`Filter::build()` checks each `keep` clause in order. Even if an earlier
+clause selected nothing, a later invalid clause still returns
+`FilterError::Query`.
 
 ### Streaming Arrow batches
 
@@ -616,7 +629,11 @@ to the link, so its filter precedes `objects()`.
 | Link or relation | `qualifier()` | `eq`, `is_in`, `is_null`, `is_not_null` |
 
 `is_in(values)` works on any comparable scalar, including attributes.
-It builds one equality per value joined by `or`, so prefer short lists.
+The planner resolves literal ID lists once per execution. It can start a
+traversal at the matching records or test membership as the path visits
+each record. This works inside `with`, `reachable` and negated filters.
+Other lists, including those containing a binding's ID, use equality
+comparisons joined by `or`.
 Duplicates never multiply results. An empty list yields false even for
 missing values. Field names and bindings are still validated.
 `is_not_null()` is the negation of `is_null()`.
@@ -929,111 +946,3 @@ fn invalid(ocel: &OCEL) {
     let _ = Filter::new(ocel).keep(|q| q.events().links());
 }
 ```
-
-## Changes still planned
-
-| Operation | Today | Target |
-|---|---|---|
-| `events()`, `objects()`, `links()`, `relations(direction)`, `fields()` | Iterators | Reusable selections with explicit execution |
-| `Direction` | `Outgoing`, `Incoming` | Also `Both` |
-
-The sections below describe an earlier **selection proposal** for the
-record API. Its asynchronous methods do not apply to [typed graph
-traversals](#typed-graph-navigation).
-
-## Selections and navigation
-
-A selection borrows the log and owns its query state. It can outlive
-the temporary handle that created it and the name supplied to a filter.
-Building a chain is synchronous. Evaluation is lazy. Each execution
-has its own cursor and may repeat work. A record returned by a stream
-continues to borrow the log after that stream closes.
-
-| From | Operation | What counts as one member |
-|---|---|---|
-| `OCEL` or `Activity` | `events()` → `EventSet` | One event in the log or activity |
-| `OCEL` or `OType` | `objects()` → `ObjectSet` | One object in the log or object type |
-| `Event` or `EventSet` | `links()` → `LinkSet` | One recorded link |
-| `Object` or `ObjectSet` | `links()` → `LinkSet` | One recorded link |
-| `Object` or `ObjectSet` | `relations(direction)` → `RelationSet` | One recorded relation |
-| `LinkSet` | `events()`, `objects()` | One distinct endpoint of the requested kind |
-| `RelationSet` | `sources()`, `targets()` | One distinct object at the recorded end |
-
-`object.events()` means `object.links().events()`. The same shortcut works
-on an `ObjectSet`. In the opposite direction, `event.objects()` means
-`event.links().objects()`, also for an `EventSet`. Use `with_qualifier`
-**before** projecting when the label matters. Two equal rows remain two
-occurrences. After projection an endpoint appears once, regardless of how
-many paths reached it. A per-order report must retain the order alongside
-each event.
-
-Both `Link` and `Relation` expose `qualifier()`. Missing text differs
-from `Some("")`. A link exposes `event()` and `object()`. A relation
-always exposes its recorded `source()` and `target()`.
-
-| Direction | A relation qualifies when |
-|---|---|
-| `Outgoing` | Its source is selected. |
-| `Incoming` | Its target is selected. |
-| `Both` | At least one endpoint is selected. |
-
-For `{o1, i1}`, `Both` yields three relations. The relation from `o1`
-to `i1` is reached twice and counted once. The same rule counts a
-self-loop once. If the input contains two copies, each copy still counts.
-
-Union, intersection and difference require the same kind of member and
-the same originating log. Two independently built logs remain distinct
-even when all IDs and values agree. The same check applies to `contains`.
-
-A set specifies membership. The current event iterator follows time order.
-Use an explicitly ordered traversal when the [order](ocel.md#order-and-equality)
-matters, for example to find the first event in a timeline.
-[Restricting a log](ocel.md#restricting-a-log) creates a separate context.
-Selecting events by time leaves object histories intact.
-
-## Execution and errors
-
-A direct lookup returns `None` for an unknown ID, declaration or field.
-A selection filter accepts a name directly. Validate names against the
-relevant catalogue as soon as possible. Preserve the failing operation,
-input and cause through later steps, even if the selection changes kind.
-
-```rust,ignore
-let item = ocel.object("i1").unwrap();
-let shipments = item.events().with_activity("ship");
-assert_eq!(shipments.count().await?, 1);
-assert_eq!(shipments.count().await?, 1);
-
-let payments = item.events().with_activity("pay");
-assert!(payments.is_empty().await?);
-
-let invalid = payments.with_activity("shpi").objects();
-assert!(invalid.count().await.is_err());
-```
-
-The example declares `pay`, but the item never participates in payment.
-The unknown activity `shpi` remains an error even on this empty selection.
-An incompatible log also produces a selection error when combining sets.
-Report known errors at execution before scanning or returning an early
-answer.
-
-| Request | Behaviour |
-|---|---|
-| `count().await?`, `is_empty().await?`, `contains(&event).await?` | Evaluate enough of the selection to answer the question. |
-| `collect().await?` | Materialize all members. |
-| `stream().await?` | Open one traversal. Opening and subsequent reads may fail separately. |
-
-The target keeps asynchronous execution at the selection boundary.
-An in-memory operation can complete immediately. Individual methods
-do not start a runtime. Streaming lets callers consume results incrementally.
-Deduplication and sorting can still need intermediate memory. Storage,
-indexes and any future query backend stay private.
-
-## Open decisions
-
-- Which public error and borrowed value types best express these outcomes?
-- Should a qualifier absent from the log match zero occurrences or
-  produce a diagnostic? [Qualifiers](ocel.md#qualifiers) have no independent
-  declarations. Activity and object type names do.
-- How should callers request an ordered timeline?
-- What happens to ongoing work when callers drop a stream?

@@ -51,6 +51,11 @@ impl BoundPredicate<'_> {
                 Record::Object(o) => store.object_id(o) == *id,
                 _ => unreachable!("validated ID property"),
             },
+            Self::IdIn(role, keys) => match cursor.get(*role) {
+                Record::Event(e) => keys.contains(e.pos()),
+                Record::Object(o) => keys.contains(o.pos()),
+                _ => unreachable!("validated ID property"),
+            },
             Self::Qualifier(role, key) => Some(cursor.qualifier(*role)?) == *key,
             Self::Missing(role) => cursor.qualifier(*role).is_none(),
             Self::IsNull(attr) => cursor.attribute(attr)?.is_none(),

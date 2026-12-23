@@ -1,15 +1,13 @@
 //! Choose the root and move indexable restrictions into the scan.
 //! Only the planner can remove instructions from the program.
 
+use super::ids;
 use crate::query::logical::expr::{Cardinality, Comparison, Property};
 use crate::query::logical::{Endpoint, Role, Scan};
 use crate::query::physical::{BoundPredicate, Instruction, Operand, RootScan, Source, TimeBound};
 use crate::store::Snapshot;
 
 pub(super) fn choose(store: &Snapshot, scan: Scan, program: &mut Vec<Instruction<'_>>) -> RootScan {
-    let root = |scan| match scan {
-        Scan::Events(r) | Scan::Objects(r) => r,
-    };
     if super::reach::is_empty(program) {
         program.clear();
         return RootScan {
@@ -20,26 +18,7 @@ pub(super) fn choose(store: &Snapshot, scan: Scan, program: &mut Vec<Instruction
     }
     let scan = start_at_id(scan, program);
     let role = root(scan);
-    let index = take_index(role, program);
-    use BoundPredicate::{Activity, Id, OType};
-    let source = match (scan, index) {
-        (Scan::Events(_), Some(Id(_, id))) => Source::Event(store.event(id)),
-        (Scan::Objects(_), Some(Id(_, id))) => Source::Object(store.object(id)),
-        (Scan::Events(_), index) => {
-            let activity = match index {
-                Some(Activity(_, key)) => Some(key),
-                None => None,
-                _ => unreachable!("validated event scan"),
-            };
-            Source::Events {
-                activity,
-                bounds: take_bounds(role, program),
-            }
-        }
-        (Scan::Objects(_), Some(OType(_, key))) => Source::Objects(Some(key)),
-        (Scan::Objects(_), None) => Source::Objects(None),
-        _ => unreachable!("validated object scan"),
-    };
+    let source = take_source(store, scan, program);
 
     // A point lookup supplies at most one start. Its local visited set
     // already deduplicates all destinations of a search from this role.
@@ -71,36 +50,63 @@ pub(super) fn choose(store: &Snapshot, scan: Scan, program: &mut Vec<Instruction
     }
 }
 
-/// An ID selects at most one record. Otherwise start at the first
-/// indexed declaration before the first navigation step.
-fn take_index<'a>(root: Role, program: &mut Vec<Instruction<'a>>) -> Option<BoundPredicate<'a>> {
-    let mut index = None;
+fn root(scan: Scan) -> Role {
+    match scan {
+        Scan::Events(r) | Scan::Objects(r) => r,
+    }
+}
+
+fn take_source(store: &Snapshot, scan: Scan, program: &mut Vec<Instruction<'_>>) -> Source {
+    use BoundPredicate::{Activity, Id, IdIn, OType};
+    use Instruction::{Branch, Filter};
+    match (scan, take_index(root(scan), program)) {
+        (Scan::Events(_), Some(Filter(Id(_, id)))) => Source::Event(store.event(id)),
+        (Scan::Objects(_), Some(Filter(Id(_, id)))) => Source::Object(store.object(id)),
+        (_, Some(Filter(IdIn(_, keys)))) => ids::source(store, scan, keys),
+        (_, Some(Branch(tests))) => ids::disjunction_source(store, scan, tests),
+        (Scan::Events(role), Some(Filter(Activity(_, key)))) => Source::Events {
+            activity: Some(key),
+            bounds: take_bounds(role, program),
+        },
+        (Scan::Events(role), None) => Source::Events {
+            activity: None,
+            bounds: take_bounds(role, program),
+        },
+        (Scan::Objects(_), Some(Filter(OType(_, key)))) => Source::Objects(Some(key)),
+        (Scan::Objects(_), None) => Source::Objects(None),
+        _ => unreachable!("index matches the validated root sort"),
+    }
+}
+
+/// Prefer a point lookup, then a literal ID list, then a declaration.
+/// Only remove the chosen restriction and never cross a navigation step.
+fn take_index<'a>(root: Role, program: &mut Vec<Instruction<'a>>) -> Option<Instruction<'a>> {
+    use BoundPredicate::{Activity, Id, IdIn, OType};
+    let mut list = None;
+    let mut declaration = None;
     for (i, op) in program.iter().enumerate() {
-        let test = match op {
-            Instruction::Begin(_) | Instruction::Branch(_) | Instruction::ResetPrevious(_) => {
-                continue;
+        match op {
+            Instruction::Filter(Id(r, _)) if *r == root => return Some(program.remove(i)),
+            Instruction::Filter(IdIn(r, _)) if *r == root => {
+                list.get_or_insert(i);
             }
-            Instruction::Filter(test) => test,
+            Instruction::Branch(tests) if list.is_none() && ids::is_disjunction(root, tests) => {
+                list = Some(i);
+            }
+            Instruction::Filter(Activity(r, _) | OType(r, _)) if *r == root => {
+                declaration.get_or_insert(i);
+            }
+            Instruction::Begin(_)
+            | Instruction::ResetPrevious(_)
+            | Instruction::Branch(_)
+            | Instruction::Filter(_) => {}
             Instruction::Incident { .. }
             | Instruction::Follow { .. }
             | Instruction::Assign { .. }
             | Instruction::Reach { .. } => break,
-        };
-        match test {
-            BoundPredicate::Id(r, _) if *r == root => {
-                index = Some(i);
-                break;
-            }
-            BoundPredicate::Activity(r, _) | BoundPredicate::OType(r, _) if *r == root => {
-                index.get_or_insert(i);
-            }
-            _ => {}
         }
     }
-    let Instruction::Filter(test) = program.remove(index?) else {
-        unreachable!("only a filter can select an index")
-    };
-    Some(test)
+    Some(program.remove(list.or(declaration)?))
 }
 
 /// Keep comparisons against another role and predicates inside OR or NOT

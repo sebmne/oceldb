@@ -67,6 +67,9 @@ macro_rules! identities {
             }
 
             /// Keeps records whose external ID is in the supplied list.
+            ///
+            /// Preserves traversal order. Unknown IDs have no effect and
+            /// repeated IDs do not duplicate matches. An empty list matches nothing.
             pub fn with_ids(self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
                 self.filter(|record| record.id().is_in(ids))
             }

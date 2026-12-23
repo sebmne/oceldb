@@ -18,9 +18,9 @@ with logs larger than RAM.
 cargo add oceldb
 ```
 
-There is also a [Python package](https://pypi.org/project/oceldb/) with the
-same API. oceldb is under development, so a new minor version can change the
-API and the format of stores.
+The [Python package](https://pypi.org/project/oceldb/) supports reading
+logs and navigating records. The `Query` and `Filter` examples below use
+the Rust API. A new minor version can change the API and the store format.
 
 ### Read and export a log
 
@@ -97,9 +97,9 @@ is available through `order.history("status")?`.
 
 ## Large logs and persistent stores
 
-`OCEL::read` and `OCEL::builder().build()` create temporary stores that
-last until the final `OCEL` handle is dropped. For repeated analysis,
-use `import_to` with a new directory whose parent already exists.
+`OCEL::read`, `OCEL::builder().build()` and `Filter::build()` create temporary
+stores that last until the final `OCEL` handle is dropped. For repeated
+analysis, use `import_to` with a new directory whose parent already exists.
 
 ```rust,no_run
 use oceldb::OCEL;
@@ -185,10 +185,11 @@ cargo test --locked --all-features
 cargo doc --locked --all-features --no-deps --open
 ```
 
-- [Rust API guide](docs/api.md) covers navigation, lookups, and planned selections.
+- [Rust API guide](docs/api.md) covers record access, graph queries and sublog filters.
 - [OCEL model](docs/ocel.md) defines record identity, ordering, and the attributed C-set.
 - [Query algebra](docs/algebra.md) explains how selections and walks count results.
-- [Query roadmap](docs/roadmap.md) tracks implemented shortcuts and proposed traversal features.
+- [Query and filter roadmap](docs/roadmap.md) tracks implemented features and open questions.
+- [Query benchmarks](docs/benchmarks.md) cover graph traversal, reachability and local baseline comparisons.
 - [Storage layout](src/store/mod.rs) describes the columns and reverse indexes.
 
 ## License

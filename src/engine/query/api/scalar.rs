@@ -98,18 +98,38 @@ impl<'s, T: Comparable> Scalar<'s, T> {
         compare(self.expr, Comparison::Eq, right.into().expr)
     }
 
-    /// Tests equality with any of the supplied values, in iteration order.
+    /// Tests equality with any of the supplied values.
     ///
-    /// Builds one equality per value joined by `or`. An empty list is
-    /// always false, even for a missing value. Field and binding references
-    /// are still validated.
+    /// Literal event and object IDs are resolved once per execution.
+    /// Other lists use equality comparisons joined by `or`. An empty list
+    /// is always false, even for a missing value. Field and binding
+    /// references are still validated.
     pub fn is_in(
         self,
         values: impl IntoIterator<Item = impl Into<Scalar<'s, Option<T::Base>>>>,
     ) -> Condition<'s> {
-        let comparisons = values
-            .into_iter()
-            .map(|value| compare(self.expr.clone(), Comparison::Eq, value.into().expr));
+        let mut values = values.into_iter().map(|value| value.into().expr);
+        if let Expr::Property(role, Property::Id(sort)) = &self.expr {
+            let mut ids = Vec::new();
+            while let Some(value) = values.next() {
+                let Expr::String(id) = value else {
+                    // A binding or attribute can change with every match.
+                    let prefix = ids.into_iter().map(Expr::String);
+                    return self.any_equal(prefix.chain([value]).chain(values));
+                };
+                ids.push(id);
+            }
+            if ids.len() <= 1 {
+                // Preserve the empty-list validation and single-ID lookup.
+                return self.any_equal(ids.into_iter().map(Expr::String));
+            }
+            return Condition::new(Predicate::test(Test::IdIn(role.clone(), *sort, ids)));
+        }
+        self.any_equal(values)
+    }
+
+    fn any_equal(self, values: impl Iterator<Item = Expr>) -> Condition<'s> {
+        let comparisons = values.map(|value| compare(self.expr.clone(), Comparison::Eq, value));
         comparisons.reduce(Condition::or).unwrap_or_else(|| {
             // FALSE AND ... short-circuits even for unknown values. Keep the
             // left operand in the plan so an empty list cannot hide errors.

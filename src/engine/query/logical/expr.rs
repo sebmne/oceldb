@@ -8,7 +8,7 @@ use crate::{DataType, Timestamp};
 /// Built-in properties. Activity and object type refer to declaration names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine::query) enum Property {
-    Id,
+    Id(Sort),
     Activity,
     OType,
     Time,
@@ -98,6 +98,8 @@ impl Cardinality {
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::engine::query) enum Test {
     Compare(Expr, Comparison, Expr),
+    /// Literal IDs in the namespace of the referenced role.
+    IdIn(RoleRef, Sort, Vec<String>),
     IsNull(Expr),
     Cardinality(Vec<Op>, Cardinality),
 }

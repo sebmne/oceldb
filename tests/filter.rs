@@ -29,6 +29,34 @@ fn shipments() -> OCEL {
 }
 
 #[test]
+fn id_lists_select_both_sorts_without_duplicating_occurrences() {
+    let ocel = shipments();
+    let result = Filter::new(&ocel)
+        .keep(|q| q.events().with_ids(["s", "p", "s", "absent"]))
+        .keep(|q| q.objects().with_ids(["o", "i", "o", "absent"]))
+        .build()
+        .unwrap();
+
+    assert_eq!(
+        result.events().map(|e| e.id()).collect::<Vec<_>>(),
+        ["p", "s"]
+    );
+    assert_eq!(
+        result.objects().map(|o| o.id()).collect::<Vec<_>>(),
+        ["i", "o"]
+    );
+    assert_eq!(result.event("s").unwrap().links().len(), 4);
+    assert_eq!(
+        result
+            .object("o")
+            .unwrap()
+            .relations(Direction::Outgoing)
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn clauses_share_the_original_graph_and_intersect_by_sort() {
     let ocel = shipments();
     let result = Filter::new(&ocel)

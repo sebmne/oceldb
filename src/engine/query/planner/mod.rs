@@ -2,6 +2,7 @@
 //! All rewrites finish before the executor receives the plan.
 
 mod field;
+mod ids;
 mod predicate;
 mod projection;
 mod reach;

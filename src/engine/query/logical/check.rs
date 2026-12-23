@@ -263,6 +263,7 @@ impl<'a> Scope<'a> {
                 }
                 Ok(())
             }
+            Test::IdIn(role, sort, _) => self.require(self.symbols.resolve(role)?, *sort),
             Test::IsNull(expr) => self.scalar(expr).map(|_| ()),
             Test::Cardinality(ops, _) => {
                 let base = self.locals.len();
@@ -278,7 +279,8 @@ impl<'a> Scope<'a> {
             Expr::Property(role, property) => {
                 match (self.read(self.symbols.resolve(role)?)?, property) {
                     (Sort::Event, Property::Time) => DataType::Time,
-                    (Sort::Event | Sort::Object, Property::Id)
+                    (Sort::Event, Property::Id(Sort::Event))
+                    | (Sort::Object, Property::Id(Sort::Object))
                     | (Sort::Event, Property::Activity)
                     | (Sort::Object, Property::OType)
                     | (Sort::Link | Sort::Relation, Property::Qualifier) => DataType::String,

@@ -1,6 +1,6 @@
 //! Resolve literal names and push local qualifier tests into their fibre.
 
-use super::{Planner, projection, reach};
+use super::{Planner, ids, projection, reach};
 use crate::query::QueryError;
 use crate::query::logical::expr::{Cardinality, Comparison, Expr, Predicate, Property, Term, Test};
 use crate::query::physical::{
@@ -137,12 +137,16 @@ impl<'a> Planner<'a> {
                             .otype(name)
                             .ok_or_else(|| QueryError::UnknownOType(name.clone()))?,
                     ),
-                    Property::Id => BoundPredicate::Id(role, name),
+                    Property::Id(_) => BoundPredicate::Id(role, name),
                     Property::Qualifier => BoundPredicate::Qualifier(role, store.qualifier(name)),
                     Property::Time => unreachable!("validated text comparison"),
                 }
             }
             Compare(a, op, b) => BoundPredicate::Compare(self.operand(a)?, *op, self.operand(b)?),
+            IdIn(role, sort, names) => {
+                let role = self.symbols.resolve(role)?;
+                ids::bind(store, role, *sort, names)
+            }
             IsNull(Prop(role, Property::Qualifier)) => {
                 BoundPredicate::Missing(self.symbols.resolve(role)?)
             }
