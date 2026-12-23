@@ -14,6 +14,7 @@
 //! | An OCEL 2.0 JSON, XML or SQLite file, or an XES file | Load it with [`OCEL::read`]. |
 //! | Import options or a warning report | Start with [`OCEL::importer`]. |
 //! | Records from your application | Add them with [`OCEL::builder`] and call [`build`](OCELBuilder::build). |
+//! | A subset of an existing OCEL | Specify traversals with [`Filter::keep`] and call [`Filter::build`]. |
 //! | A store directory written by oceldb | Reopen it with [`OCEL::open`]. |
 //! | A log to share with another tool | Write it with [`OCEL::export`]. |
 //!
@@ -102,7 +103,8 @@
 //   models/     process models as plain data, such as the DFG
 //   discovery/  miners, which make a model from a log
 //   display/    how logs and models print, as tables
-//   query/      typed graph traversals, execution and Arrow output
+//   engine/     query/ for graph traversal and Arrow output, filter/ for
+//               sublog membership, and key_set.rs for shared storage
 //   store/      how a log is stored: the attributed C-set, read.rs (the
 //               typed reads api/ uses), and build/, the only code that
 //               writes one (OCELBuilder, sorting on disk past its limit)
@@ -117,10 +119,10 @@
 mod api;
 pub mod discovery;
 mod display;
+mod engine;
 pub mod io;
 pub mod models;
 mod ocel;
-pub mod query;
 mod store;
 
 pub use api::{
@@ -128,6 +130,7 @@ pub use api::{
     FieldKey, Fields, History, Link, Links, OType, OTypes, Object, Objects, Relation, Relations,
     Timestamp, Value, Values,
 };
+pub use engine::{Filter, FilterError, FilterTarget, query};
 pub use ocel::OCEL;
 pub use query::{Query, QueryError};
 pub use store::{BuildError, OCELBuilder};

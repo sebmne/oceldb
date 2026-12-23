@@ -4,7 +4,9 @@
 use super::binding::IntoBinding;
 use super::{Condition, Path, Var};
 use crate::query::logical::{Endpoint, Op, Plan, Retention, Role, Scan, Sort, Step};
+use crate::query::physical::ExecutionPlan;
 use crate::query::{QueryError, RecordBatch, execute, planner};
+use crate::store::{E, Key, O, Snapshot};
 use crate::{Direction, OCEL};
 use std::cell::Cell;
 
@@ -80,6 +82,22 @@ pub struct Traversal<'a, S> {
 }
 
 impl<'a, S> Traversal<'a, S> {
+    /// Validate the complete traversal before opening any output stream.
+    fn prepare(&self) -> Result<ExecutionPlan<'_>, QueryError> {
+        planner::prepare(&self.ocel.store, &self.plan)
+    }
+
+    /// Keys are local to a single snapshot. A closure can capture a
+    /// traversal from another OCEL, even when both logs have the same IDs.
+    fn prepare_for(&self, store: &Snapshot) -> Result<ExecutionPlan<'_>, QueryError> {
+        if !std::ptr::eq(self.ocel.store.as_ref(), store) {
+            return Err(QueryError::InvalidPlan(
+                "the traversal belongs to a different OCEL".into(),
+            ));
+        }
+        self.prepare()
+    }
+
     /// Adds an `occurrence_id` column to each link and relation in the result.
     ///
     /// The non-null Arrow `UInt32` identifies a recorded occurrence within
@@ -128,8 +146,7 @@ impl<'a, S> Traversal<'a, S> {
     /// More than 64 nested relative paths yield [`QueryError::InvalidPlan`].
     /// Unknown IDs and qualifier texts simply match no records.
     pub fn collect(&self) -> Result<RecordBatch, QueryError> {
-        let plan = planner::prepare(&self.ocel.store, &self.plan)?;
-        execute::collect(&plan)
+        execute::collect(&self.prepare()?)
     }
 
     /// Yields nonempty Arrow batches of up to 4,096 rows each.
@@ -149,8 +166,7 @@ impl<'a, S> Traversal<'a, S> {
     pub fn batches(
         &self,
     ) -> Result<impl Iterator<Item = Result<RecordBatch, QueryError>> + Send + '_, QueryError> {
-        let plan = planner::prepare(&self.ocel.store, &self.plan)?;
-        Ok(execute::batches(plan))
+        Ok(execute::batches(self.prepare()?))
     }
 
     /// Restricts the current matches without changing their identities.
@@ -193,7 +209,25 @@ impl<'a, S> Traversal<'a, S> {
     }
 }
 
+impl Traversal<'_, EventVar> {
+    /// Stream the final event of each match without materializing Arrow rows.
+    pub(in crate::engine) fn keys(
+        &self,
+        store: &Snapshot,
+    ) -> Result<impl Iterator<Item = Key<E>> + Send + '_, QueryError> {
+        Ok(execute::event_keys(self.prepare_for(store)?))
+    }
+}
+
 impl Traversal<'_, ObjectVar> {
+    /// Stream the final object of each match without materializing Arrow rows.
+    pub(in crate::engine) fn keys(
+        &self,
+        store: &Snapshot,
+    ) -> Result<impl Iterator<Item = Key<O>> + Send + '_, QueryError> {
+        Ok(execute::object_keys(self.prepare_for(store)?))
+    }
+
     /// Visits objects reachable in `1..=max_depth` repetitions of `step`.
     ///
     /// The closure runs once to build an object-to-object path. One step

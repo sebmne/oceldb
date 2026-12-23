@@ -865,6 +865,71 @@ At more than 64 levels, both `collect()` and `batches()` return
 `QueryError::InvalidPlan`. Independent paths and navigation steps within
 one path do not increase the nesting depth.
 
+## Building a sublog filter
+
+[`Filter`](../src/engine/filter/README.md) describes which events and
+objects to keep in a [restricted OCEL](ocel.md#restricting-a-log).
+Call `build()` to evaluate the plan and return an independent OCEL.
+
+Each `keep` calls its closure once with a fresh `Query` on the original
+OCEL. It stores the resulting traversal without scanning the log.
+The final role determines which set the clause restricts.
+
+```rust
+use oceldb::{Filter, FilterError, OCEL};
+
+fn shipped_items(ocel: &OCEL) -> Result<OCEL, FilterError> {
+    Filter::new(ocel)
+        .keep(|q| q.events().with_activity("ship"))
+        .keep(|q| q.events().with_activity("ship").objects())
+        .keep(|q| q.objects().with_otype("item"))
+        .build()
+}
+```
+
+The first clause selects shipments. The two object clauses intersect,
+keeping items involved in a shipment. Removing the first clause would
+leave **all** events eligible. A clause never changes the graph seen
+by another clause. To allow several activities, use one clause with
+`with_activities(["pay", "ship"])`.
+
+The result keeps all activity, object type and field declarations.
+Retained records keep their IDs, relative order, values and full object
+histories. Every link or relation between surviving endpoints remains,
+including parallel occurrences and self-loops. To evaluate another
+condition on the reduced graph, start a new `Filter` on the result.
+
+Each `build()` writes a new temporary store through `OCELBuilder`, even
+without clauses. Record handles and indices belong to that store. The
+result can outlive the input. The first invalid clause returns
+`FilterError::Query`. Store creation failures return `FilterError::Build`.
+
+Use `S: FilterTarget` in a generic helper that accepts either kind of
+traversal. The trait is sealed. Only `EventVar` and `ObjectVar` implement it.
+
+```rust
+use oceldb::query::Traversal;
+use oceldb::{Filter, FilterError, FilterTarget, OCEL, Query};
+
+fn sublog<'a, S: FilterTarget>(
+    ocel: &'a OCEL,
+    select: impl FnOnce(Query<'a>) -> Traversal<'a, S>,
+) -> Result<OCEL, FilterError> {
+    Filter::new(ocel).keep(select).build()
+}
+```
+
+Links and relations may occur along the path. Finish at an event or
+object before returning the traversal.
+
+```compile_fail,E0277
+use oceldb::{Filter, OCEL};
+
+fn invalid(ocel: &OCEL) {
+    let _ = Filter::new(ocel).keep(|q| q.events().links());
+}
+```
+
 ## Changes still planned
 
 | Operation | Today | Target |

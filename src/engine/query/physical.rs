@@ -14,6 +14,8 @@ pub(super) struct ExecutionPlan<'a> {
     pub(super) store: &'a Snapshot,
     pub(super) scan: RootScan,
     pub(super) program: Vec<Instruction<'a>>,
+    /// Final traversal role, independent of the retained Arrow columns.
+    pub(super) result: Role,
     pub(super) outputs: Vec<Output<'a>>,
     pub(super) role_count: usize,
     pub(super) occurrence_ids: bool,

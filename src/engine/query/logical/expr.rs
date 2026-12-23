@@ -7,7 +7,7 @@ use crate::{DataType, Timestamp};
 
 /// Built-in properties. Activity and object type refer to declaration names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::query) enum Property {
+pub(in crate::engine::query) enum Property {
     Id,
     Activity,
     OType,
@@ -18,14 +18,14 @@ pub(in crate::query) enum Property {
 /// Filter variables carry slots. Named references are resolved in scope
 /// when validating a traversal, including references inside relative paths.
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::query) enum RoleRef {
+pub(in crate::engine::query) enum RoleRef {
     Local(Role),
     Named(Box<str>, Sort),
 }
 
 /// A scalar read from a bound role or a literal owned by the plan.
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::query) enum Expr {
+pub(in crate::engine::query) enum Expr {
     Property(RoleRef, Property),
     Attribute(Box<Attribute>),
     String(String),
@@ -37,21 +37,21 @@ pub(in crate::query) enum Expr {
 
 /// A bare name must be unambiguous even if Rust inferred its expected type.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(in crate::query) struct Field {
-    pub(in crate::query) name: String,
-    pub(in crate::query) data_type: DataType,
-    pub(in crate::query) explicit: bool,
+pub(in crate::engine::query) struct Field {
+    pub(in crate::engine::query) name: String,
+    pub(in crate::engine::query) data_type: DataType,
+    pub(in crate::engine::query) explicit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::query) enum Attribute {
+pub(in crate::engine::query) enum Attribute {
     Event(RoleRef, Field),
     Object(RoleRef, Field, TimeSource<RoleRef>),
 }
 
 /// A history lookup always has a definite instant.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::query) enum TimeSource<R> {
+pub(in crate::engine::query) enum TimeSource<R> {
     Literal(Timestamp),
     Event(R),
 }
@@ -60,7 +60,7 @@ pub(in crate::query) enum TimeSource<R> {
 /// Greater-than comparisons swap operands. Keeping `Le` preserves inclusive
 /// bounds in a single comparison, including for partially ordered values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::query) enum Comparison {
+pub(in crate::engine::query) enum Comparison {
     Eq,
     Lt,
     Le,
@@ -69,23 +69,23 @@ pub(in crate::query) enum Comparison {
 /// Inclusive bounds on the number of distinct records at the end of a path.
 /// usize::MAX is the largest possible count and acts as an open upper bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::query) struct Cardinality {
-    pub(in crate::query) min: usize,
-    pub(in crate::query) max: usize,
+pub(in crate::engine::query) struct Cardinality {
+    pub(in crate::engine::query) min: usize,
+    pub(in crate::engine::query) max: usize,
 }
 
 impl Cardinality {
-    pub(in crate::query) const EXISTS: Self = Self {
+    pub(in crate::engine::query) const EXISTS: Self = Self {
         min: 1,
         max: usize::MAX,
     };
 
-    pub(in crate::query) fn accepts(self, count: usize) -> bool {
+    pub(in crate::engine::query) fn accepts(self, count: usize) -> bool {
         (self.min..=self.max).contains(&count)
     }
 
     /// Stop at the required minimum or the first count above a finite maximum.
-    pub(in crate::query) fn limit(self) -> usize {
+    pub(in crate::engine::query) fn limit(self) -> usize {
         if self.max == usize::MAX {
             self.min
         } else {
@@ -96,7 +96,7 @@ impl Cardinality {
 
 /// A leaf in a boolean expression.
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::query) enum Test {
+pub(in crate::engine::query) enum Test {
     Compare(Expr, Comparison, Expr),
     IsNull(Expr),
     Cardinality(Vec<Op>, Cardinality),
@@ -106,7 +106,7 @@ pub(in crate::query) enum Test {
 /// validation, cloning and drop. A binary operator records how many tests
 /// its left operand contains, so the planner can jump to the right one.
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::query) enum Term {
+pub(in crate::engine::query) enum Term {
     Test(Test),
     And(usize),
     Or(usize),
@@ -114,17 +114,17 @@ pub(in crate::query) enum Term {
 }
 
 /// Only nested subqueries recurse through the planner and the cursor.
-pub(in crate::query) const MAX_PATH_DEPTH: usize = 64;
+pub(in crate::engine::query) const MAX_PATH_DEPTH: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::query) struct Predicate {
+pub(in crate::engine::query) struct Predicate {
     terms: VecDeque<Term>,
     tests: usize,
     depth: usize,
 }
 
 impl Predicate {
-    pub(in crate::query) fn test(test: Test) -> Self {
+    pub(in crate::engine::query) fn test(test: Test) -> Self {
         Self {
             terms: VecDeque::from([Term::Test(test)]),
             tests: 1,
@@ -132,7 +132,7 @@ impl Predicate {
         }
     }
 
-    pub(in crate::query) fn cardinality(ops: Vec<Op>, bounds: Cardinality) -> Self {
+    pub(in crate::engine::query) fn cardinality(ops: Vec<Op>, bounds: Cardinality) -> Self {
         let depth = super::path_depth(&ops);
 
         // Stop growing the recursive part while building. Even an invalid
@@ -150,20 +150,24 @@ impl Predicate {
         }
     }
 
-    pub(in crate::query) fn terms(&self) -> impl Iterator<Item = &Term> {
+    pub(in crate::engine::query) fn terms(&self) -> impl Iterator<Item = &Term> {
         self.terms.iter()
     }
 
-    pub(in crate::query) fn depth(&self) -> usize {
+    pub(in crate::engine::query) fn depth(&self) -> usize {
         self.depth
     }
 
-    pub(in crate::query) fn negate(mut self) -> Self {
+    pub(in crate::engine::query) fn negate(mut self) -> Self {
         self.terms.push_front(Term::Not);
         self
     }
 
-    pub(in crate::query) fn combine(mut self, op: fn(usize) -> Term, mut rhs: Self) -> Self {
+    pub(in crate::engine::query) fn combine(
+        mut self,
+        op: fn(usize) -> Term,
+        mut rhs: Self,
+    ) -> Self {
         // Grow the longer sequence in place for both left and right folds.
         if self.terms.len() >= rhs.terms.len() {
             self.terms.append(&mut rhs.terms);

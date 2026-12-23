@@ -28,7 +28,7 @@ impl fmt::Display for Sort {
 /// Only the main traversal introduces names. Validate references in order
 /// before sharing this table with the planner. Names borrow the logical plan.
 #[derive(Default)]
-pub(in crate::query) struct Symbols<'a> {
+pub(in crate::engine::query) struct Symbols<'a> {
     usage: Vec<RoleUsage>,
     names: HashMap<&'a str, (Role, Sort)>,
 }
@@ -36,17 +36,17 @@ pub(in crate::query) struct Symbols<'a> {
 /// Positions in validation order, including tests in nested paths.
 /// Relative paths use these positions to identify independent suffixes.
 #[derive(Clone, Copy, Default)]
-pub(in crate::query) struct RoleUsage {
-    pub(in crate::query) defined_at: usize,
-    pub(in crate::query) last_read: usize,
+pub(in crate::engine::query) struct RoleUsage {
+    pub(in crate::engine::query) defined_at: usize,
+    pub(in crate::engine::query) last_read: usize,
 }
 
 impl Symbols<'_> {
-    pub(in crate::query) fn usage(&self, role: Role) -> RoleUsage {
+    pub(in crate::engine::query) fn usage(&self, role: Role) -> RoleUsage {
         self.usage[role.0]
     }
 
-    pub(in crate::query) fn resolve(&self, reference: &RoleRef) -> Result<Role> {
+    pub(in crate::engine::query) fn resolve(&self, reference: &RoleRef) -> Result<Role> {
         match reference {
             RoleRef::Local(role) => Ok(*role),
             RoleRef::Named(name, expected) => match self.names.get(name.as_ref()) {
@@ -64,7 +64,7 @@ impl Symbols<'_> {
 
 impl Plan {
     /// Check every branch and determine the final role even for an empty result.
-    pub(in crate::query) fn validate(&self) -> Result<(Role, Sort, Symbols<'_>)> {
+    pub(in crate::engine::query) fn validate(&self) -> Result<(Role, Sort, Symbols<'_>)> {
         let (root, sort) = match self.scan {
             Scan::Events(role) => (role, Sort::Event),
             Scan::Objects(role) => (role, Sort::Object),

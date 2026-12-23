@@ -1,9 +1,6 @@
-//! Membership of distinct records in a projection or a relative path.
+//! Adaptive membership for positions in a single record sort.
 
 use rapidhash::{HashSetExt, RapidHashSet};
-
-use super::Record;
-use crate::store::Snapshot;
 
 // Seven keys, a length and the enum tag fit in 32 bytes on 64-bit targets.
 const INLINE: usize = 7;
@@ -14,16 +11,16 @@ const INLINE: usize = 7;
 const POSITIONS_PER_KEY: usize = 1024;
 const MAX_INITIAL_CAPACITY: usize = 512;
 
-/// Each projection grows independently. Only the membership test changes
-/// representation. The cursor always emits records in encounter order.
-pub(super) enum Seen {
+/// The caller supplies the same domain size on every insertion. Keeping
+/// it outside the set saves space in cursors with many projection slots.
+pub(super) enum KeySet {
     Inline { keys: [u32; INLINE], len: u8 },
     // Box the table header so every other projection stays small.
     Sparse(Box<RapidHashSet<u32>>),
     Dense(Vec<u64>),
 }
 
-impl Default for Seen {
+impl Default for KeySet {
     fn default() -> Self {
         Self::Inline {
             keys: [0; INLINE],
@@ -32,31 +29,41 @@ impl Default for Seen {
     }
 }
 
-impl Seen {
+impl KeySet {
+    /// Only an inline set can be empty. Promotion requires several
+    /// insertions and keys are never removed.
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self, Self::Inline { len: 0, .. })
+    }
+
+    /// Returns whether this position has already been inserted.
     #[inline]
-    pub(super) fn insert(&mut self, store: &Snapshot, record: Record) -> bool {
-        let (position, count) = match record {
-            Record::Event(e) => (e.pos(), store.events().len()),
-            Record::Object(o) => (o.pos(), store.objects().len()),
-            Record::Link(l, ..) => (l.pos(), store.link_count()),
-            Record::Relation(r, ..) => (r.pos(), store.relation_count()),
-        };
+    pub(super) fn contains(&self, position: u32) -> bool {
+        match self {
+            Self::Inline { keys, len } => keys[..*len as usize].contains(&position),
+            Self::Sparse(keys) => keys.contains(&position),
+            Self::Dense(bits) => bits[position as usize / 64] & (1u64 << (position % 64)) != 0,
+        }
+    }
+
+    /// Returns true on the first insertion of a position.
+    #[inline]
+    pub(super) fn insert(&mut self, position: u32, count: usize) -> bool {
+        debug_assert!((position as usize) < count);
         match self {
             Self::Dense(bits) => mark(bits, position),
             _ => self.insert_sparse(position, count),
         }
     }
 
-    // Keep hash table growth out of the cursor's dense traversal loop.
+    // Keep hash table growth out of the dense insertion loop.
     #[inline(never)]
     fn insert_sparse(&mut self, position: u32, count: usize) -> bool {
         let threshold = count.div_ceil(POSITIONS_PER_KEY);
         match self {
+            Self::Inline { .. } if self.contains(position) => return false,
             Self::Inline { keys, len } => {
                 let used = *len as usize;
-                if keys[..used].contains(&position) {
-                    return false;
-                }
                 if used < INLINE {
                     keys[used] = position;
                     *len += 1;
@@ -79,7 +86,7 @@ impl Seen {
                     *self = Self::bitmap(count, keys.iter().copied());
                 }
             }
-            Self::Dense(_) => unreachable!("dense projections insert directly"),
+            Self::Dense(_) => unreachable!("dense sets insert directly"),
         }
         true
     }

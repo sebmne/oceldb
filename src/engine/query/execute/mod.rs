@@ -1,9 +1,9 @@
-//! Execute a prepared traversal. Only the cursor, the root iterator
-//! and the Arrow builders change during a run.
+//! Execute a prepared traversal as Arrow batches or internal record keys.
 
 mod batch;
 mod cursor;
 mod expansions;
+mod keys;
 mod operand;
 mod predicate;
 mod reach;
@@ -12,6 +12,7 @@ mod seen;
 
 use batch::Batch;
 use cursor::Cursor;
+pub(super) use keys::{event_keys, object_keys};
 
 use super::physical::ExecutionPlan;
 use super::{QueryError, RecordBatch};

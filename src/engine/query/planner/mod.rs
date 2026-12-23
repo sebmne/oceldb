@@ -44,6 +44,7 @@ pub(super) fn prepare<'a>(
         store,
         scan,
         program,
+        result,
         outputs: planner.outputs,
         role_count: plan.role_count,
         occurrence_ids: plan.occurrence_ids,

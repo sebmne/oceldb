@@ -240,6 +240,9 @@ alone places no restriction on the other sorts.
 
 ### Restricting a log
 
+The [Filter API](../src/engine/filter/README.md) applies these rules
+to event and object selections and illustrates how clauses compose.
+
 A sublog $Y\hookrightarrow X$ is an **ordered subobject** of the
 attributed C-set. It selects a subset $Y_B\subseteq X_B$ for each record
 sort and is closed under every generating record arrow

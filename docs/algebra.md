@@ -47,7 +47,7 @@ predicate that needs it, such as a check of its status at shipment time.
 
 ## Logical plan
 
-The internal [Rust model](../src/query/logical/mod.rs) describes a query over a
+The internal [Rust model](../src/engine/query/logical/mod.rs) describes a query over a
 single OCEL. A **role** is a variable ranging over events, objects, links
 or relations. Two roles can refer to the same record, for example when
 following a self-loop. A `Scan` binds the first role to each event or
@@ -72,10 +72,10 @@ and the destination. The first encounter of each tuple determines its
 position in the result. `Extend` keeps the earlier bindings available
 to later predicates.
 For example, a payment reached through an order can be compared with the
-shipment time that started the path. An [existence predicate](../src/query/logical/expr.rs)
+shipment time that started the path. An [existence predicate](../src/engine/query/logical/expr.rs)
 needs just one such match. Its local roles go out of scope when it returns.
 
-The [structural check](../src/query/logical/check.rs) verifies scopes, step
+The [structural check](../src/engine/query/logical/check.rs) verifies scopes, step
 directions, properties and scalar types without reading the OCEL. Each
 role has its own slot. Checking a branch temporarily adds its local roles
 to the surrounding scope. Sibling branches cannot read them.
@@ -88,14 +88,14 @@ An object field also requires an instant, either a literal timestamp
 or the time of a visible event role. The same scope check applies to
 that event as to any other reference in a correlated predicate.
 
-The [planner](../src/query/planner/field.rs) resolves each selector once
+The [planner](../src/engine/query/planner/field.rs) resolves each selector once
 per run. For events it constructs a partial map from activities to event
 fields. For objects it maps object types to object fields. A bare name
 requires one common data type across its declarations. A typed selector
 restricts the map to declarations of the requested type. Resolving both
 maps independently of the scan preserves errors under filter reordering.
 
-The [executor](../src/query/execute/operand.rs) first looks up the
+The [executor](../src/engine/query/execute/operand.rs) first looks up the
 declaration, then reads the value by the record's rank within its owner.
 An absent declaration makes the predicate unknown. An unset declared
 field makes comparisons unknown and `is_null()` true.
@@ -110,7 +110,7 @@ keeping the order and item merges parallel relations between the same
 two records while distinguishing orders that share an item. Binding the
 relation itself preserves each occurrence.
 
-The [public API](../src/query/api/mod.rs) builds scalar expressions
+The [public API](../src/engine/query/api/mod.rs) builds scalar expressions
 from local variables and typed names. The structural check adds each
 binding to a symbol table as it visits the plan. A filter may read only
 names already present, including in its nested paths. The planner uses
@@ -127,16 +127,16 @@ the requested values only when emitting a completed match.
 
 ### Planning and executing a traversal
 
-Each call to `collect()` or `batches()` asks the [planner](../src/query/planner/mod.rs)
+Each execution asks the [planner](../src/engine/query/planner/mod.rs)
 to prepare the logical plan for the borrowed OCEL. The planner checks
 every branch, resolves names, chooses the starting index and rewrites
-the program. The resulting [execution plan](../src/query/physical.rs)
+the program. The resulting [execution plan](../src/engine/query/physical.rs)
 borrows the snapshot and the query literals. It describes the root scan,
-the instructions and the output roles.
+the instructions, the final traversal role and the Arrow output roles.
 
-The [executor](../src/query/execute/mod.rs) opens a fresh root iterator
+The [executor](../src/engine/query/execute/mod.rs) opens a fresh root iterator
 per run. When there are remaining instructions, a
-[cursor](../src/query/execute/cursor.rs)
+[cursor](../src/engine/query/execute/cursor.rs)
 holds the role bindings and an iterator for each open fibre. An
 existential branch can read outer roles and stop at its first complete
 match. It leaves the outer iterators in place.
@@ -148,10 +148,18 @@ Arrow builders start fresh for each batch. When a batch fills in the middle
 of a fibre, the cursor resumes with the next edge. It advances to a new
 root only after exhausting all open fibres.
 
+For [filter masks](../src/engine/filter/README.md#internal-masks), the
+executor can also [stream internal keys](../src/engine/query/execute/keys.rs)
+of the final event or object. Each match yields one key in encounter
+order. For example, `events().bind("message").objects_via("TO")` can
+yield a recipient once per message. The mask keeps that recipient once
+across all messages. The planner still validates bindings and included
+fields, but the executor builds no Arrow columns.
+
 Occurrences reached from distinct records through one endpoint belong
 to disjoint fibres. Endpoint projections and repeated object paths can
 reach the same destination twice. The planner assigns each projection
-that needs deduplication across inputs a slot. The cursor keeps a separate [membership set](../src/query/execute/seen.rs)
+that needs deduplication across inputs a slot. The cursor keeps a separate [membership set](../src/engine/query/execute/seen.rs)
 per slot. On the main traversal, sets before the first binding span the
 entire run.
 
@@ -162,7 +170,8 @@ steps up to and including the projection that produces the next bound
 role. Sets for earlier steps survive backtracking within their tuple.
 Batch boundaries leave all sets intact. A new run starts with empty sets.
 
-The set stores up to seven distinct positions inline. From the eighth
+The [adaptive key set](../src/engine/key_set.rs) stores up to seven
+distinct positions inline. From the eighth
 position on, it uses a sparse hash set until it reaches the bitmap
 threshold. For $N$ possible destinations, the switch happens at
 $\max(8, \lceil N / 1024 \rceil)$ distinct positions. Small domains
@@ -183,7 +192,7 @@ parallel relations to the same middle object need only one scan of its
 outgoing relations. This applies both to `o.targets().targets().exactly(1)`
 and to the step in `reachable(1, |o| o.targets().targets())`.
 
-The [planner](../src/query/planner/projection.rs) skips a repeated endpoint
+The [planner](../src/engine/query/planner/projection.rs) skips a repeated endpoint
 only when the rest of the path is independent of every earlier local role.
 A filter comparing the two relations' qualifiers still needs both witnesses.
 Validation tracks these reads even in nested predicates and attribute time
@@ -203,7 +212,7 @@ object-to-object path. [`reachable(n, step)`](api.md#bounded-reachability)
 computes $R \cup R^2 \cup \cdots \cup R^n$. The union is empty at $n=0$.
 There is no identity term. A positive-length cycle can reach its start.
 
-The [planner](../src/query/planner/reach.rs) validates the whole path and
+The [planner](../src/engine/query/planner/reach.rs) validates the whole path and
 resolves the output schema even when the depth is zero. At depth zero the
 main traversal opens an empty iterator. Inside a predicate, the count is
 zero for that relative path alone.
@@ -215,7 +224,7 @@ filters and the result is projected only after the step succeeds. Each
 relative invocation starts with a fresh projection. The main traversal
 shares its projection across starts with the same retained tuple.
 
-For larger depths the [breadth-first search](../src/query/execute/reach.rs)
+For larger depths the [breadth-first search](../src/engine/query/execute/reach.rs)
 runs the same prepared path from each object. It starts directly at the origin. A FIFO
 queue holds only object keys that still have a step left. A counter tracks
 how many inputs remain in the current layer, so a batch boundary can fall
@@ -235,7 +244,7 @@ descendants, even when the object itself was already emitted.
 
 A start enters the depth table only when it first queues a destination.
 Isolated starts therefore consume no table entries. The table begins as
-a sparse map. The [depth table](../src/query/execute/expansions.rs)
+a sparse map. The [depth table](../src/engine/query/execute/expansions.rs)
 switches to an array when the array would cost at most 16 bytes per
 tracked key. A depth limit up to 255 needs one byte per object because
 only smaller depths can be expanded. Larger limits use four bytes per
@@ -244,11 +253,11 @@ the retained tuple resets both the depth table and the output membership set.
 
 ### Choosing the starting point
 
-The [scan planner](../src/query/planner/scan.rs) uses an ID lookup when
+The [scan planner](../src/engine/query/planner/scan.rs) uses an ID lookup when
 available. Otherwise it can start from an activity or object type index.
 Events are ordered by time both globally and within each activity. The
 planner records literal time bounds on the root event. When opening the
-[scan](../src/query/execute/scan.rs), the executor cuts the ordered
+[scan](../src/engine/query/execute/scan.rs), the executor cuts the ordered
 sequence by binary search. Splitting before or after all events at the
 bound handles ties without adding a microsecond to a timestamp. A
 comparison between two roles stays in the cursor.
@@ -278,16 +287,16 @@ a repeated path in their original direction.
 
 ### Boolean filters
 
-The [logical predicate](../src/query/logical/expr.rs) stores tests and operators
+The [logical predicate](../src/engine/query/logical/expr.rs) stores tests and operators
 in a flat sequence, with each operator before its operands. For example,
 `a.or(b.and(!c))` becomes `OR a AND b NOT c`. Each binary operator records
 the number of tests in its left operand. This locates the first test on
 the right without walking the subtree.
 
-The [planner](../src/query/planner/predicate.rs) uses an explicit stack
+The [planner](../src/engine/query/planner/predicate.rs) uses an explicit stack
 to turn each compound filter into a list of decisions. In the example,
 if `a` is true the row survives immediately. Otherwise `b` must be true
-and `c` must be false. The [cursor](../src/query/execute/predicate.rs)
+and `c` must be false. The [cursor](../src/engine/query/execute/predicate.rs)
 follows these decisions in order, skipping tests when the outcome is known.
 
 Each decision asks for a particular truth value. An unknown comparison
@@ -314,7 +323,7 @@ A repeated walk to one occurrence contributes one key. Parallel links
 and relations have different keys. Projecting to their common endpoint
 can therefore change the count.
 
-The [planner](../src/query/planner/projection.rs) counts complete matches
+The [planner](../src/engine/query/planner/projection.rs) counts complete matches
 directly when their final records are unique. A single breadth-first
 search already visits each destination once. Filters preserve uniqueness,
 as does opening disjoint fibres from distinct inputs. An
