@@ -131,7 +131,12 @@ fn write_edges(
     let mut pos = 0u32;
     while let Some(r) = rows.next_row()? {
         if r.from != current {
-            seen.clear();
+            // Clearing costs as much as the largest set so far.
+            if seen.capacity() > 1024 {
+                seen = HashSet::new();
+            } else {
+                seen.clear();
+            }
             current = r.from;
         }
         if !seen.insert((r.to, r.qualifier)) {

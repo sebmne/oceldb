@@ -393,6 +393,44 @@ fn a_small_memory_limit_gives_the_same_store() {
     }
 }
 
+/// The builder keeps the links of one event to find repeated ones.
+#[test]
+fn an_event_with_many_links_is_read_beside_others() {
+    let link = |o: usize| format!(r#"{{ "objectId": "x{o}" }}"#);
+    let event = |id: &str, links: Vec<String>| {
+        format!(
+            r#"{{ "id": "{id}", "type": "A", "time": "2022-01-09T15:00:00Z",
+                 "relationships": [ {} ] }}"#,
+            links.join(",")
+        )
+    };
+    let objects: Vec<_> = (0..5_000)
+        .map(|o| format!(r#"{{ "id": "x{o}", "type": "T" }}"#))
+        .collect();
+    let json = format!(
+        r#"{{ "eventTypes": [ {{ "name": "A" }} ], "objectTypes": [ {{ "name": "T" }} ],
+             "objects": [ {} ], "events": [ {} ] }}"#,
+        objects.join(","),
+        [
+            event("before", vec![link(1), link(1)]),
+            event("big", (0..5_000).chain([7]).map(link).collect()),
+            event("same", vec![link(7)]),
+            event("after", vec![link(7), link(8), link(7)]),
+        ]
+        .join(",")
+    );
+    let (ocel, report) = import(&json).unwrap();
+    assert_eq!(report.count(Issue::DuplicateRelationship), 3);
+    let links = |id| ocel.event(id).unwrap().links().count();
+    assert_eq!(
+        ["before", "big", "same", "after"].map(links),
+        [2, 5_001, 1, 3]
+    );
+    let big: Vec<_> = ocel.event("big").unwrap().links().collect();
+    assert_eq!(big[4_999].object().id(), "x4999");
+    assert_eq!(ocel.object("x7").unwrap().links().count(), 5);
+}
+
 #[test]
 fn what_the_model_allows_but_the_specification_does_not_is_reported() {
     let json = r#"{
