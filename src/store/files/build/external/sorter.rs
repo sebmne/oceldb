@@ -2,7 +2,8 @@
 //!
 //! The in-memory path sorts once. When a buffer fills, the sorter writes a
 //! sorted run and reuses the budget for later rows. Finalization merges only
-//! as many runs at a time as the budget allows, with a minimum fan-in of two.
+//! as many runs at a time as the budget allows, but at least two and at most
+//! [`MOST_RUNS`].
 //!
 //! The two paths must agree on tie order. Put the input sequence in the key
 //! wherever order is observable. A run number alone depends on the budget.
@@ -20,6 +21,10 @@ use super::{Buffer, Spill, block_bytes};
 
 /// Bytes read from a run at a time while merging.
 const CHUNK: usize = 64 * 1024;
+
+/// The most runs to read at once. Each one is an open file, and macOS lets a
+/// process have no more than 256 by default.
+const MOST_RUNS: usize = 64;
 
 /// A plain-data row with an ordering shared by in-memory sorting and run merging.
 pub(crate) trait Row: Pod {
@@ -122,7 +127,7 @@ impl<T: Row> Sorter<T> {
 
     /// How many runs can be read at once within the budget.
     fn fan_in(&self) -> usize {
-        (self.budget / CHUNK).max(2)
+        (self.budget / CHUNK).clamp(2, MOST_RUNS)
     }
 
     /// Returns a single ordered stream, merging older runs first when necessary.
@@ -134,10 +139,12 @@ impl<T: Row> Sorter<T> {
             return Ok(Sorted::Memory(self.sorted_rows().into_iter()));
         }
         self.spill_now(spill)?;
-        // Merge the oldest runs until the rest can be read at once.
+        // Merge the oldest runs until the rest can be read at once, but no
+        // more than necessary.
         let fan_in = self.fan_in();
         while self.runs.len() > fan_in {
-            let group: Vec<PathBuf> = self.runs.drain(..fan_in).collect();
+            let surplus = self.runs.len() - fan_in;
+            let group: Vec<PathBuf> = self.runs.drain(..fan_in.min(surplus + 1)).collect();
             let mut merge = Merge::<T>::open(&group, self.budget)?;
             let path = spill.path(self.name)?;
             let mut out = BufWriter::new(File::create(&path)?);
@@ -323,5 +330,42 @@ impl<T: Pod> Run<T> {
         self.chunk.truncate(filled / size_of::<T>());
         self.next = 0;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl Row for u64 {
+        type Key = Self;
+
+        fn key(&self) -> Self {
+            *self
+        }
+    }
+
+    /// With a budget that would allow to read all runs at once.
+    #[test]
+    fn only_so_many_runs_are_open_at_once() {
+        let mut spill = Spill::new();
+        for runs in [1, 2, MOST_RUNS, MOST_RUNS + 1, 3 * MOST_RUNS] {
+            let mut sorter = Sorter::new("numbers", 1 << 30);
+            let count = 5 * runs as u64;
+            for i in 0..count {
+                // 7 and the count have no common divisor.
+                sorter.push(i * 7 % count, &mut spill).unwrap();
+                if i % 5 == 4 {
+                    sorter.spill_now(&mut spill).unwrap();
+                }
+            }
+            let mut sorted = sorter.finish(&mut spill).unwrap();
+            let Sorted::Merge(merge, _) = &sorted else {
+                panic!("the runs are in files");
+            };
+            assert!(merge.runs.len() <= MOST_RUNS);
+            let rows = std::iter::from_fn(|| sorted.next_row().unwrap());
+            assert!(rows.eq(0..count), "{runs} runs");
+        }
     }
 }
