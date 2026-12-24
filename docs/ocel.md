@@ -436,9 +436,10 @@ any assignment and ranges for those only), whichever is smaller. The
 [history tests](../tests/history.rs) and [value tests](../tests/values.rs)
 check both layouts.
 
-The [builder](../src/store/build/mod.rs) is the only code that writes a
-store. It first collects records into sorters that move sorted runs to
-disk past a memory limit, then writes every column front to back. First
+The [builder](../src/builder.rs) passes its input to
+[`src/store/build/`](../src/store/build/mod.rs), the only code that writes a
+store. Records are first collected into sorters that move sorted runs to
+disk past a memory limit, then every column is written front to back. First
 mention assigns catalogue keys; a declaration can have neither fields nor
 instances. Every name is resolved within the record's activity or object
 type, enforcing both [path equations](#equations-and-validity), and values

@@ -14,6 +14,7 @@ oceldb/
 ├── crates/
 │   ├── oceldb-core/src/
 │   │   ├── ocel.rs
+│   │   ├── builder.rs
 │   │   ├── api/
 │   │   ├── algebra/
 │   │   ├── store/

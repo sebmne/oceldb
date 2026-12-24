@@ -3,8 +3,7 @@
 use std::fmt;
 use std::io;
 
-use crate::BuildError;
-use crate::store::Findings;
+use crate::builder::{BuildError, Findings};
 
 /// A classification shared by import errors and warnings.
 ///

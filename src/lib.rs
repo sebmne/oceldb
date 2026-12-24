@@ -95,10 +95,12 @@
 //
 //   lib.rs      this overview and the re-exports
 //   ocel.rs     OCEL: the log and its entry points
+//   builder.rs  OCELBuilder: collects records, has store/ write them and
+//               opens the result
 //   value.rs    Value, DataType, Timestamp and EffectiveTime
 //   store/      the files of a log: columns, texts, name indexes, and
-//               build/, the only code that writes them (OCELBuilder, sorting
-//               on disk past its limit)
+//               build/, the only code that writes them (sorting on disk
+//               past its limit)
 //   algebra/    the mathematics of docs/ocel.md on top of these files. Log
 //               holds all sets and functions, and image, preimage and set
 //               algebra work with them
@@ -111,13 +113,14 @@
 //
 // Each layer only uses those below it: store/, then algebra/, then the
 // rest. Only algebra/ reads the files of a log. Everything above it asks
-// the Log. OCEL::build passes the files of the builder on to it, and io/
-// maps the files that it imports.
+// the Log. Only builder.rs uses store/ as well, to write a log, and io/ to
+// map the files that it imports.
 
 #![deny(rustdoc::broken_intra_doc_links)]
 
 mod algebra;
 mod api;
+mod builder;
 mod display;
 pub mod io;
 mod ocel;
@@ -129,9 +132,9 @@ pub use api::{
     Activities, Activity, Direction, Event, Events, Field, FieldError, FieldKey, Fields, History,
     Link, Links, OType, OTypes, Object, Objects, Relation, Relations, Values,
 };
+pub use builder::{BuildError, OCELBuilder};
 pub use ocel::OCEL;
 pub use query::{Query, QueryError};
-pub use store::{BuildError, OCELBuilder};
 pub use value::{DataType, EffectiveTime, Timestamp, Value};
 
 // Existing bindings and benchmark crates still import the original name.

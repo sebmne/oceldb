@@ -74,7 +74,7 @@
 //! | `column.rs` | `Column<T>` and `Strings`                         |
 //! | `values.rs` | `Values`: one column per data type                |
 //! | `index.rs`  | `NameIndex`: finds a name                         |
-//! | `build/`    | `OCELBuilder`: the only code that writes a log    |
+//! | `build/`    | `Input`: the only code that writes a log          |
 
 mod build;
 mod column;
@@ -86,8 +86,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-pub(crate) use build::Findings;
-pub use build::{BuildError, OCELBuilder};
+pub use build::BuildError;
+pub(crate) use build::{Findings, Input};
 pub(crate) use column::{Column, Strings, invalid};
 #[cfg(any(feature = "json", feature = "xml"))]
 pub(crate) use disk::Mapped;
