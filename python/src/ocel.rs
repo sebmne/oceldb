@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use pyo3::prelude::*;
 
+use crate::builder::Builder;
 use crate::convert::{html, text};
 use crate::io::{Importer, import_error};
 use crate::records::{Event, Object};
@@ -37,7 +38,14 @@ impl Ocel {
         Importer(oceldb::OCEL::importer())
     }
 
-    /// Opens a store that ``Importer.import_to`` has written.
+    /// Returns a builder, for a log from records of your program.
+    #[staticmethod]
+    fn builder() -> Builder {
+        Builder::new()
+    }
+
+    /// Opens a store that ``Importer.import_to``, ``OCELBuilder.write`` or
+    /// ``Filter.write`` has written.
     ///
     /// Only open stores you trust, and keep their files unchanged.
     #[staticmethod]

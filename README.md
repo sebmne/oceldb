@@ -18,9 +18,9 @@ with logs larger than RAM.
 cargo add oceldb
 ```
 
-The [Python package](https://pypi.org/project/oceldb/) supports reading
-logs and navigating records. The `Query` and `Filter` examples below use
-the Rust API. A new minor version can change the API and the store format.
+The [Python package](https://pypi.org/project/oceldb/) has the same classes
+and methods, see its [README](python/README.md). The examples below use the
+Rust API. A new minor version can change the API and the store format.
 
 ### Read and export a log
 

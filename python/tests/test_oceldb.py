@@ -9,7 +9,6 @@ import pytest
 from oceldb import (
     OCEL,
     Direction,
-    DirectlyFollowsMiner,
     RejectedError,
 )
 
@@ -214,49 +213,6 @@ def test_a_log_is_kept_and_exported(path, tmp_path):
     assert OCEL.read(target).event("e2").value("amount") == 9.5
 
 
-def test_a_directly_follows_graph_leads_back_to_the_log(tmp_path):
-    def weigh(id, minute, container):
-        objects = [{"objectId": "f1"}, {"objectId": container}]
-        time = at(minute).isoformat()
-        return {"id": id, "type": "weigh", "time": time, "relationships": objects}
-
-    log = {
-        "objectTypes": [{"name": n, "attributes": []} for n in ("fork", "box")],
-        "eventTypes": [{"name": "weigh", "attributes": []}],
-        "objects": [
-            {"id": "f1", "type": "fork"},
-            {"id": "b1", "type": "box"},
-            {"id": "b2", "type": "box"},
-        ],
-        "events": [weigh("e1", 1, "b1"), weigh("e2", 4, "b2")],
-    }
-    path = tmp_path / "log.json"
-    path.write_text(json.dumps(log))
-    ocel = OCEL.read(path)
-    dfg = DirectlyFollowsMiner().mine(ocel)
-    (edge,) = dfg.edges()
-    assert edge.otype() == "fork"
-    assert edge.source() == edge.target() == "weigh"
-    assert len(ocel.activity(edge.source()).events()) == 2
-    assert edge.count() == 1
-    assert edge.mean_duration() == edge.min_duration() == timedelta(minutes=3)
-    assert repr(edge) == 'Edge("weigh", "weigh", otype="fork", count=1)'
-    fork, box = dfg.pairs()
-    assert (fork.activity(), box.otype()) == ("weigh", "box")
-    assert (fork.participations(), fork.starts(), fork.ends()) == (2, 1, 1)
-    assert (fork.is_divergent(), box.is_divergent()) == (True, False)
-    assert len(dfg.without_divergence().edges()) == 0
-    assert len(dfg.without_rare_edges(0.5).edges()) == 1
-    assert str(dfg) == f"{dfg.edges()}\n{dfg.pairs()}"
-    assert str(dfg.edges()).startswith("edges: 1\n")
-    assert (len(dfg.pairs()), len(list(dfg.pairs()))) == (2, 2)
-    assert "<pre" in dfg.pairs()._repr_html_()
-    assert dfg == DirectlyFollowsMiner().mine(OCEL.read(path))
-
-    assert dfg.to_dot().startswith("digraph DFG {")
-    assert "<svg" in dfg._repr_html_() or "<pre" in dfg._repr_html_()
-
-
 def test_errors_have_python_types(tmp_path):
     with pytest.raises(FileNotFoundError):
         OCEL.read(tmp_path / "missing.json")
@@ -282,10 +238,11 @@ def test_a_time_that_datetime_cannot_hold_is_an_error(tmp_path):
         event.time()
 
 
-def test_the_type_hints_match_the_module(tmp_path):
-    # The compiled module inside of the package, which is an internal.
-    (tmp_path / "allow").write_text("oceldb.oceldb")
-    allow = ["--allowlist", tmp_path / "allow"]
-    command = [sys.executable, "-m", "mypy.stubtest", "oceldb", *allow]
-    result = subprocess.run(command, capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
+def test_the_type_hints_are_right(tmp_path):
+    # What PyO3 adds, such as the reflected operators.
+    (tmp_path / "allow").write_text(r"oceldb\._oceldb\.(__all__|\w+\.__r(and|or|add|sub)__)")
+    stubtest = ["mypy.stubtest", "oceldb._oceldb", "--allowlist", tmp_path / "allow"]
+    for check in (stubtest, ["mypy", "--strict", "-p", "oceldb"]):
+        command = [sys.executable, "-m", *check]
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout + result.stderr

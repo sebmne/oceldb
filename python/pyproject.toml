@@ -25,6 +25,7 @@ dev = [
     "ipykernel>=7.4.0",
     "maturin>=1.9,<2",
     "mypy>=1.18",
+    "polars>=1.35",
     "pytest>=8",
 ]
 
@@ -33,7 +34,8 @@ requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [tool.maturin]
-module-name = "oceldb"
+module-name = "oceldb._oceldb"
+python-source = "python"
 
 [tool.uv]
 # Rebuild when Rust code changes.

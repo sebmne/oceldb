@@ -12,6 +12,7 @@ name = "_oceldb"
 crate-type = ["cdylib"]
 
 [dependencies]
+arrow-array = { version = "60", features = ["ffi"] }
 oceldb = { path = ".." }
 pyo3 = { version = "0.30.1", features = ["abi3-py311"] }
 

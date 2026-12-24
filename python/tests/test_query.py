@@ -1,0 +1,241 @@
+"""Queries against a small log. What they mean is tested in Rust, so these
+tests cover how Python writes a path and what it says about mistakes."""
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import polars
+import pytest
+from oceldb import OCEL, Direction, Query
+from oceldb.expr import binding, field
+
+
+def at(hour):
+    return datetime(2024, 1, 1, hour, tzinfo=timezone.utc)
+
+
+def event(id, activity, hour, links, **values):
+    return {
+        "id": id,
+        "type": activity,
+        "time": at(hour).isoformat(),
+        "attributes": [{"name": n, "value": v} for n, v in values.items()],
+        "relationships": [{"objectId": o, "qualifier": q} for o, q in links],
+    }
+
+
+def declare(name, **fields):
+    return {"name": name, "attributes": [{"name": n, "type": t} for n, t in fields.items()]}
+
+
+LOG = {
+    "objectTypes": [declare("order", status="string"), declare("item")],
+    "eventTypes": [
+        declare("pay", amount="float"),
+        declare("ship"),
+        declare("count", size="integer"),
+        declare("weigh", size="float"),
+    ],
+    "objects": [
+        {
+            "id": "o1",
+            "type": "order",
+            "attributes": [
+                {"name": "status", "time": "1970-01-01T00:00:00Z", "value": "open"},
+                {"name": "status", "time": at(6).isoformat(), "value": "shipped"},
+            ],
+            "relationships": [{"objectId": "i1", "qualifier": "contains"}],
+        },
+        {"id": "o2", "type": "order"},
+        {
+            "id": "i1",
+            "type": "item",
+            "relationships": [{"objectId": "i2", "qualifier": "contains"}],
+        },
+        {"id": "i2", "type": "item"},
+    ],
+    "events": [
+        event("p1", "pay", 1, [("o1", "for")], amount=120.0),
+        event("s1", "ship", 6, [("o1", "of"), ("i1", None)]),
+        event("s2", "ship", 7, [("o2", "of")]),
+        event("p2", "pay", 8, [("o2", "for")], amount=80.0),
+        event("c1", "count", 9, [("i1", None)], size=3),
+        event("w1", "weigh", 10, [("i1", None)], size=3.5),
+    ],
+}
+
+
+@pytest.fixture(scope="module")
+def query(tmp_path_factory):
+    path = tmp_path_factory.mktemp("query") / "log.json"
+    path.write_text(json.dumps(LOG))
+    return Query(OCEL.read(path))
+
+
+def ids(steps):
+    return sorted(polars.DataFrame(steps.collect())["id"])
+
+
+def test_steps_lead_from_records_to_others(query):
+    o1, i1 = query.objects().with_id("o1"), query.objects().with_id("i1")
+    assert ids(o1.events()) == ["p1", "s1"]
+    assert ids(o1.events_via("of")) == ["s1"]
+    assert ids(o1.events().objects()) == ["i1", "o1"]
+    assert ids(o1.events().objects_via("of")) == ["o1"]
+    assert (ids(i1.targets()), ids(i1.sources())) == (["i2"], ["o1"])
+    assert (ids(i1.targets_via("contains")), ids(i1.sources_via("x"))) == (["i2"], [])
+    assert ids(i1.relations(Direction.Outgoing).sources()) == ["i1"]
+    assert ids(i1.relations(Direction.Incoming).targets()) == ["i1"]
+    links = query.events().with_id("s1").links()
+    assert len(links.collect()) == 2
+    assert ids(links.without_qualifier().objects()) == ["i1"]
+    assert ids(links.with_qualifiers(["of", "for"]).objects()) == ["o1"]
+    assert ids(links.events()) == ["s1"]
+
+
+def test_steps_do_not_change_the_ones_before(query):
+    orders = query.objects().with_otype("order")
+    orders.events().with_activity("pay")
+    assert ids(orders) == ["o1", "o2"]
+
+
+def test_a_filter_compares_properties(query):
+    events, objects = query.events(), query.objects()
+    assert ids(events.filter(lambda e: e.value("amount") > 100)) == ["p1"]
+    assert ids(events.filter(lambda e: e.value("amount") >= 80)) == ["p1", "p2"]
+    assert ids(events.filter(lambda e: e.value("amount").is_in([80, 1.5]))) == ["p2"]
+    assert ids(events.filter(lambda e: e.time() <= at(6))) == ["p1", "s1"]
+    assert ids(events.filter(lambda e: at(9) < e.time())) == ["w1"]
+    pay_or_ship = events.filter(lambda e: (e.activity() == "pay") | (e.activity() == "ship"))
+    assert ids(pay_or_ship) == ["p1", "p2", "s1", "s2"]
+    other = events.filter(lambda e: ~(e.activity() == "pay") & (e.activity() != "ship"))
+    assert ids(other) == ["c1", "w1"]
+    assert ids(events.filter(lambda e: e.value(field.float("size")) > 3)) == ["w1"]
+    assert ids(events.filter(lambda e: e.value(field.integer("size")).is_not_null())) == ["c1"]
+    assert ids(objects.filter(lambda o: o.value_at("status", at(1)) == "open")) == ["o1"]
+    assert ids(objects.filter(lambda o: o.values("status").any(lambda v: v == "shipped"))) == ["o1"]
+    assert ids(
+        objects.with_otype("order").filter(lambda o: o.values("status").all(lambda v: v == "open"))
+    ) == ["o2"]
+
+
+def test_a_filter_takes_further_steps(query):
+    orders = query.objects().with_otype("order")
+    assert ids(orders.filter(lambda o: o.events().at_least(2))) == ["o1", "o2"]
+    assert ids(query.objects().filter(lambda o: o.events().exactly(3))) == ["i1"]
+    assert ids(query.objects().filter(lambda o: o.events().at_most(0))) == ["i2"]
+    assert ids(query.objects().without(lambda o: o.events())) == ["i2"]
+    # A filter inside another one reads the record of the outer one.
+    ships = query.events().with_activity("ship")
+    paid = ships.with_(
+        lambda s: s.objects().events().with_activity("pay").filter(lambda p: p.time() < s.time())
+    )
+    assert ids(paid) == ["s1"]
+    soon = ships.with_(
+        lambda s: s.objects().events().after(s.time()).before(s.time() + timedelta(hours=2))
+    )
+    assert ids(soon) == ["s2"]
+
+
+def test_short_forms_filter(query):
+    events, objects = query.events(), query.objects()
+    assert ids(events.with_activities(["count", "weigh"])) == ["c1", "w1"]
+    assert ids(events.with_ids(id for id in ("p1", "p2", "x"))) == ["p1", "p2"]
+    assert ids(events.during(at(6), at(8))) == ["s1", "s2"]
+    assert ids(events.before(at(6)).after(at(0))) == ["p1"]
+    assert ids(objects.with_otypes([])) == []
+
+
+def test_reachable_repeats_a_path(query):
+    order = query.objects().with_id("o1")
+    assert ids(order.reachable(1, lambda o: o.targets())) == ["i1"]
+    assert ids(order.reachable(None, lambda o: o.targets_via("contains"))) == ["i1", "i2"]
+
+
+def test_bound_records_are_columns_and_can_be_read(query):
+    payment, order = binding.event("payment"), binding.object("order")
+    rows = (
+        query.events()
+        .with_activity("pay")
+        .bind(payment.include("amount"))
+        .objects()
+        .bind(order.include_at("status", payment.time()))
+        .events()
+        .excluding(payment)
+        .after(payment.time())
+        .bind("later")
+        .collect()
+    )
+    (row,) = polars.DataFrame(rows).to_dicts()
+    assert row == {
+        "payment.id": "p1",
+        "payment.activity": "pay",
+        "payment.time": at(1),
+        "payment.amount": 120.0,
+        "order.id": "o1",
+        "order.otype": "order",
+        "order.status": "open",
+        "later.id": "s1",
+        "later.activity": "ship",
+        "later.time": at(6),
+    }
+    # `include` returned a new name.
+    assert "payment.amount" not in polars.DataFrame(query.events().bind(payment).collect())
+    again = query.events().bind(payment).objects().events().matching(payment)
+    assert len(again.collect()) == 6
+
+
+def test_a_result_tells_its_columns(query):
+    assert repr(query.objects().collect()) == "RecordBatch(4 rows: id, otype)"
+    empty = query.objects().with_ids([]).collect()
+    assert (len(empty), polars.DataFrame(empty).columns) == (0, ["id", "otype"])
+
+
+def test_what_does_not_fit_the_log_is_a_value_error(query):
+    events, objects = query.events(), query.objects()
+    for steps, reason in [
+        (events.with_activity("payy"), 'unknown activity "payy"'),
+        (events.filter(lambda e: e.value("amuont") > 1), 'unknown field "amuont"'),
+        (events.filter(lambda e: e.value("size") > 1), "several types, choose one"),
+        (events.filter(lambda e: e.activity() == 5), "type string is compared with one of type int"),
+        (events.filter(lambda e: e.activity() < "a"), "type string have no order"),
+        (events.filter(lambda e: e.value("amount") + timedelta(1) > at(1)), "a time is needed"),
+        (objects.filter(lambda o: o.value_at("status", o.id()) == "open"), "a time is needed"),
+        (events.bind("a").objects().bind("a"), 'two records are bound as "a"'),
+        (events.after(binding.event("a").time()), 'no event was bound as "a"'),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            steps.collect()
+    with pytest.raises(ValueError, match="time zone"):
+        events.before(datetime(2024, 1, 1))
+
+
+def test_what_the_rust_compiler_rejects_is_a_type_error(query):
+    events, objects = query.events(), query.objects()
+    for write, reason in [
+        (lambda: events.filter(lambda e: e.activity() == "pay" and e.time() < at(1)), "Use `&`"),
+        (lambda: events.filter(lambda e: at(0) < e.time() < at(1)), "Use `&`"),
+        (lambda: events.filter(lambda e: e.objects()), r"must return Condition.*exists\(\)"),
+        (lambda: events.filter(lambda e: True), "must return Condition, not bool"),
+        (lambda: events.with_(lambda e: e.objects().exists()), "must return Steps, not Condition"),
+        (lambda: events.filter(lambda e: e.objects().otype() == "x"), "only the record that a filter"),
+        (lambda: events.filter(lambda e: events.time() < at(1)), "only the record that a filter"),
+        (lambda: events.filter(lambda e: e.value("amount") == None), "is_null"),  # noqa: E711
+        (lambda: events.filter(lambda e: e.activity() == ["pay"]), "a value of type list"),
+        (lambda: events.with_activities("pay"), "several values"),
+        (lambda: events.exists(), r"ends with collect\(\)"),
+        (lambda: events.filter(lambda e: e.objects().collect()), r"ends with exists\(\)"),
+        (lambda: events.with_(lambda e: e.objects().bind("a")), "only a query can bind"),
+        (lambda: events.bind(binding.object("a")), "kind event, not object"),
+        (lambda: objects.excluding(binding.event("a")), "kind object, not event"),
+        (lambda: objects.reachable(2, lambda o: o.events()), "must return ObjectSteps"),
+    ]:
+        with pytest.raises(TypeError, match=reason):
+            write()
+
+
+def test_moving_a_time_too_far_reaches_the_end(query):
+    far = query.events().filter(lambda e: e.time() + timedelta.max > at(1))
+    assert len(far.collect()) == 6
+    far = query.events().filter(lambda e: e.time() - timedelta.max > at(1))
+    assert len(far.collect()) == 0

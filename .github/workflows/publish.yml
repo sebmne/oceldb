@@ -61,7 +61,7 @@ jobs:
         shell: bash
         working-directory: python
         run: |
-          pip install dist/*.whl pytest mypy
+          pip install dist/*.whl pytest mypy polars
           pytest
       - uses: actions/upload-artifact@v7
         with:
@@ -85,7 +85,7 @@ jobs:
       - name: Test the source distribution
         working-directory: python
         run: |
-          pip install dist/*.tar.gz pytest mypy
+          pip install dist/*.tar.gz pytest mypy polars
           pytest
       - uses: actions/upload-artifact@v7
         with:

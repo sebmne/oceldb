@@ -1,6 +1,6 @@
 # oceldb for Python
 
-Read, traverse and export object-centric event logs (OCEL 2.0). The log is
+Read, build, query, filter and export object-centric event logs (OCEL 2.0). The log is
 stored as memory-mapped columns, so it can be larger than RAM.
 
 ```bash
@@ -11,7 +11,7 @@ These are bindings of the Rust crate [oceldb](https://crates.io/crates/oceldb)
 with the same names.
 
 > **Version 0.11 is a rewrite.** It shares no API with 0.10, which was built
-> on Polars, and has no queries yet. Pin `oceldb<0.11` to stay on the old one.
+> on Polars. Pin `oceldb<0.11` to stay on the old one.
 
 ```python
 from oceldb import OCEL
@@ -37,21 +37,107 @@ for warning in report.warnings():
     print(warning.issue, warning.count, warning.examples)
 ```
 
-The object-centric directly-follows graph shows which activities follow each
-other for the objects of each type:
+## Queries
+
+A query starts at all events or all objects and takes steps along their links
+and relations. `collect()` runs it.
 
 ```python
-from oceldb import DirectlyFollowsMiner
+import polars
+from oceldb import Query
 
-dfg = DirectlyFollowsMiner().mine(ocel)
-print(dfg)                            # its edges, and how often types take part
-for edge in dfg.without_rare_edges(0.2).edges():
-    print(edge.otype(), edge.source(), edge.target(), edge.count())
+orders = Query(ocel).objects().with_otype("order")
+
+# Orders that were paid more than once.
+twice = orders.filter(lambda o: o.events().with_activity("pay").at_least(2))
+polars.DataFrame(twice.collect())
 ```
 
-In Jupyter, graphs are drawn if [Graphviz](https://graphviz.org) is
-installed, with their tables below. `to_dot()` returns the DOT text for other
-tools.
+`filter` takes a function that receives the tested record and returns a
+condition. It runs once, when the query is written, and the query itself runs
+without Python. Compare with `==`, `!=`, `<`, `<=`, `>`, `>=` and `is_in(...)`.
+Combine conditions with `&`, `|` and `~`, with parentheses around each
+comparison. `and`, `or`, `not` and `in` raise an error.
+
+```python
+# Shipments after which one of their orders was still paid.
+shipments = Query(ocel).events().with_activity("ship")
+early = shipments.with_(
+    lambda s: s.objects_via("order").events().with_activity("pay").after(s.time())
+)
+
+large = Query(ocel).events().filter(
+    lambda e: (e.activity() == "pay") & (e.value("amount") > 100)
+)
+```
+
+`bind` keeps the records of an earlier step in the result. A name from
+`oceldb.expr.binding` lets later filters read them.
+
+```python
+from oceldb.expr import binding
+
+payment = binding.event("payment")
+rows = (
+    Query(ocel)
+    .events()
+    .with_activity("pay")
+    .bind(payment.include("amount"))   # payment.id, …, payment.amount
+    .objects()
+    .bind("order")                     # order.id, order.otype
+    .events()
+    .after(payment.time())
+    .collect()                         # id, activity, time
+)
+```
+
+The result is a batch of Arrow columns, which other libraries read directly:
+`polars.DataFrame(rows)`, `pandas.DataFrame.from_arrow(rows)`,
+`pyarrow.table(rows)` or DuckDB. oceldb itself needs none of them.
+
+The [API document](https://github.com/sebmne/oceldb/blob/master/docs/api.md#query-a-log)
+describes all steps, conditions and columns. It is written for Rust, and the
+table below lists what differs.
+
+## Filters
+
+A filter keeps or removes records and returns a new log. Each rule sees only
+what the rules before it have left. Events without a link, and objects
+without a link or a relation, are removed at the end.
+
+```python
+from oceldb import Filter
+
+paid = (
+    Filter(ocel)
+    .remove_activities(["print label"])
+    .keep(lambda log: log.objects().with_(lambda o: o.events().with_activity("pay")))
+    .collect()                         # or .write("paid.oceldb")
+)
+```
+
+## Build a log
+
+```python
+from datetime import datetime, timezone
+
+time = datetime(2024, 1, 1, tzinfo=timezone.utc)
+built = (
+    OCEL.builder()
+    .event_field("pay", "amount", "float")
+    .object_field("order", "status", "string")
+    .event("e1", "pay", time)
+    .object("o1", "order")
+    .link("e1", "o1", "for")
+    .event_value("e1", "amount", 120.0)
+    .object_value("o1", "status", None, "open")     # from the start
+    .object_value("o1", "status", time, "paid")
+    .build()                           # or .write("log.oceldb"), for OCEL.open
+)
+```
+
+Records can be added in any order, also in a loop with one call per line.
+`build` and `write` check the input and raise a `BuildError`.
 
 ## Differences from Rust
 
@@ -62,14 +148,27 @@ tools.
 | `Timestamp` | `datetime` in UTC. A `datetime` without a time zone is rejected |
 | `EffectiveTime::Initial` | `None` |
 | `Duration` | `timedelta` |
-| `discovery::DirectlyFollowsMiner` and the models | `DirectlyFollowsMiner`, `DFG`, directly in `oceldb` |
 | `DataType`, `Issue` | Their names as `str`, such as `"float"` |
 | `Values` | A `dict` from field name to value |
 | `Links`, `Relations`, `Fields`, `History` | A `list` |
+| `eq`, `ne`, `lt`, `le`, `gt`, `ge` in conditions | `==`, `!=`, `<`, `<=`, `>`, `>=` |
+| `and`, `or`, `!` in conditions | `&`, `\|`, `~` |
+| `with` | `with_`, as `with` is a keyword |
+| `during(start..end)` | `during(start, end)`, without the end |
+| `reachable(usize::MAX, …)` | `reachable(None, …)` |
+| `oceldb::expr::{binding, field}` | `oceldb.expr.binding`, `oceldb.expr.field` |
+| `link(e, o, None)`, `relation(s, t, None)` | `link(e, o)`, `relation(s, t)` |
+| `OCELBuilder` is moved by each call | Each call changes the builder and returns it. `build` and `write` use it up |
+| `RecordBatch` of the `arrow` crates | `RecordBatch` with the Arrow PyCapsule interface |
+| `PlanError`, `BuildError` as `Result` | Exceptions of the same name, which are also `ValueError` |
+| Failed file access | `OSError` |
 | `FieldError` | `KeyError` |
 | `ImportError::Rejected` | `RejectedError` with `issue` and `detail` |
 
-`OCEL.builder()` is not available yet.
+The Rust compiler rejects a comparison of different types, such as a time with
+a number. Python raises a `TypeError` when the query is written, or a
+`PlanError` when it runs. Only an integer can stand for a float, as in
+`e.value("amount") > 100`.
 
 ## Development
 

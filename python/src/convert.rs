@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use oceldb::{EffectiveTime, FieldError, Timestamp, Value, Values};
+use oceldb::{DataType, EffectiveTime, FieldError, Timestamp, Value, Values};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
@@ -27,6 +27,18 @@ pub(crate) fn datetime(py: Python<'_>, time: Timestamp) -> PyResult<Bound<'_, Py
     epoch(py)?.add(since)
 }
 
+/// The data type with this name, as in `Field.data_type()`.
+pub(crate) fn data_type(name: &str) -> PyResult<DataType> {
+    Ok(match name {
+        "integer" => DataType::Integer,
+        "float" => DataType::Float,
+        "boolean" => DataType::Boolean,
+        "string" => DataType::String,
+        "time" => DataType::Time,
+        _ => return Err(PyValueError::new_err(format!("unknown data type {name:?}"))),
+    })
+}
+
 /// The instant of an aware `datetime`.
 pub(crate) fn timestamp(time: &Bound<'_, PyDateTime>) -> PyResult<Timestamp> {
     if time.call_method0("utcoffset")?.is_none() {
@@ -34,9 +46,14 @@ pub(crate) fn timestamp(time: &Bound<'_, PyDateTime>) -> PyResult<Timestamp> {
         return Err(PyValueError::new_err(message));
     }
     let since = time.sub(epoch(time.py())?)?;
-    let part = |name: &str| since.getattr(name)?.extract::<i64>();
-    let micros = part("days")? * DAY + part("seconds")? * SECOND + part("microseconds")?;
-    Ok(Timestamp::from_unix_micros(micros))
+    Ok(Timestamp::from_unix_micros(micros(since.cast()?)?))
+}
+
+/// The microseconds of a `timedelta`, which can exceed an i64.
+pub(crate) fn micros(delta: &Bound<'_, PyDelta>) -> PyResult<i64> {
+    let part = |name: &str| delta.getattr(name)?.extract::<i64>();
+    let days = part("days")?.saturating_mul(DAY);
+    Ok(days.saturating_add(part("seconds")? * SECOND + part("microseconds")?))
 }
 
 pub(crate) fn value<'py>(py: Python<'py>, value: Value<'_>) -> PyResult<Bound<'py, PyAny>> {
@@ -86,41 +103,4 @@ pub(crate) fn html(tables: impl Display) -> String {
     let text = tables.to_string();
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
     format!("<pre style=\"white-space: pre; overflow-x: auto\">{text}</pre>")
-}
-
-/// A model for Jupyter: drawn by Graphviz if its `dot` program is
-/// installed, with the tables below. Without it, only the tables.
-pub(crate) fn drawing(py: Python<'_>, dot: &str, tables: impl Display) -> String {
-    let tables = html(tables);
-    match py.detach(|| svg(dot)) {
-        Some(svg) => format!(
-            "<div style=\"overflow-x: auto\">{svg}</div>\
-             <details><summary>tables</summary>{tables}</details>"
-        ),
-        None => tables,
-    }
-}
-
-/// The graph drawn as SVG by `dot`, unless it can't be run.
-fn svg(dot: &str) -> Option<String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new("dot")
-        .arg("-Tsvg")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    // Written while dot reads, so a large graph can't block both.
-    let mut input = child.stdin.take()?;
-    let dot = dot.to_owned();
-    let writer = std::thread::spawn(move || input.write_all(dot.as_bytes()));
-    let output = child.wait_with_output().ok()?;
-    writer.join().ok()?.ok()?;
-    let svg = String::from_utf8(output.stdout).ok()?;
-    // Jupyter needs the drawing itself, not the XML header before it.
-    let start = svg.find("<svg")?;
-    output.status.success().then(|| svg[start..].to_owned())
 }

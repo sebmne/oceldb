@@ -58,8 +58,6 @@ macro_rules! sequence {
     };
 }
 
-pub(crate) use sequence;
-
 sequence!(Events, EventIterator, Event, |of, _index, handle| {
     Event::new(&of.ocel, handle)
 });
