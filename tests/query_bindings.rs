@@ -1,9 +1,11 @@
 //! Retained roles, their visibility in predicates and their Arrow columns.
 
 use arrow_array::{LargeStringArray, RecordBatch};
-use oceldb::query::{Log, Steps, binding, field};
+use oceldb::path::{Steps, binding, field};
+use oceldb::query::Log;
 use oceldb::{
-    DataType, Direction::Outgoing, EffectiveTime, OCEL, Query, QueryError, Timestamp, Value,
+    DataType, Direction::Outgoing, EffectiveTime, OCEL, PlanError, Query, QueryError, Timestamp,
+    Value,
 };
 
 fn time(micros: i64) -> Timestamp {
@@ -182,7 +184,10 @@ fn a_binding_after_an_id_lookup_keeps_the_schema_even_when_empty() {
 }
 
 fn invalid<S>(path: Steps<Log<'_>, S>) {
-    assert!(matches!(path.collect(), Err(QueryError::InvalidPlan(_))));
+    assert!(matches!(
+        path.collect(),
+        Err(QueryError::Plan(PlanError::Invalid(_)))
+    ));
 }
 
 #[test]

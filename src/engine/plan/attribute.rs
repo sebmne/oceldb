@@ -2,8 +2,8 @@
 
 use crate::DataType;
 use crate::algebra::{Key, Log, Owner};
-use crate::query::QueryError;
-use crate::query::path::Field;
+use crate::engine::PlanError;
+use crate::engine::path::Field;
 
 /// The declaration of one attribute for each activity or object type.
 pub(crate) struct Declarations<F> {
@@ -12,7 +12,7 @@ pub(crate) struct Declarations<F> {
 }
 
 impl<F> Declarations<F> {
-    pub(super) fn find<X: Owner<Field = F>>(field: &Field, log: &Log) -> Result<Self, QueryError> {
+    pub(super) fn find<X: Owner<Field = F>>(field: &Field, log: &Log) -> Result<Self, PlanError> {
         let name = || field.name.clone();
         let declared = X::fields(log);
         let owners = declared.owner.codomain().iter();
@@ -20,17 +20,17 @@ impl<F> Declarations<F> {
         let mut fields: Vec<_> = owners.map(|x| declared.named(x, &field.name)).collect();
         let mut types = fields.iter().flatten().map(|&f| data_type(f));
         let Some(first) = types.next() else {
-            return Err(QueryError::UnknownField(name()));
+            return Err(PlanError::UnknownField(name()));
         };
         if !field.typed && types.any(|other| other != first) {
-            return Err(QueryError::AmbiguousField(name()));
+            return Err(PlanError::AmbiguousField(name()));
         }
         let expected = field.data_type.unwrap_or(first);
         for found in &mut fields {
             *found = found.filter(|&f| data_type(f) == expected);
         }
         if fields.iter().all(Option::is_none) {
-            return Err(QueryError::FieldTypeMismatch {
+            return Err(PlanError::FieldTypeMismatch {
                 name: name(),
                 expected,
             });

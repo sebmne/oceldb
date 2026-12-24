@@ -97,7 +97,7 @@ is available through `order.history("status")?`.
 
 ## Large logs and persistent stores
 
-`OCEL::read`, `OCEL::builder().build()` and `Filter::build()` create temporary
+`OCEL::read`, `OCEL::builder().build()` and `Filter::collect()` create temporary
 stores that last until the final `OCEL` handle is dropped. For repeated
 analysis, use `import_to` with a new directory whose parent already exists.
 
@@ -168,7 +168,7 @@ warnings, and how initial values are encoded.
 | [Keep an earlier record](docs/api.md#retaining-roles-with-bind) | `orders.bind("order").events()` | Return each order with each of its events. Use `binding::object("order")` to read the order in later filters. |
 | [Include attributes in Arrow](docs/api.md#including-attributes-in-arrow-results) | `.bind(payment.include("amount"))`, `.bind(order.include_at("status", payment.time()))` | Append `payment.amount` and the order's status at payment time as `order.status`. |
 | Read [query results](docs/api.md#collecting-an-arrow-batch) | `orders.collect()?` | Return one Arrow batch. The rows have no particular order. |
-| [Build a sublog](docs/api.md#building-a-sublog-filter) | `Filter::new(&ocel).keep(\|q\| q.events().with_activity("ship")).build()?` | Create an independent OCEL with only shipment events and all objects. |
+| [Reduce a log](docs/api.md#building-a-sublog-filter) | `Filter::new(&ocel).keep_activities(["ship"]).collect()?` | Create an independent OCEL with the shipments and the objects connected to them or to each other. |
 | [Filter by attributes](docs/api.md#attribute-filters) | `e.value("amount").gt(100.0)`, `o.value_at("status", e.time()).eq("open")` | Use a typed selector such as `field::float("amount")` for names with multiple types. |
 | Read an attribute | `event.value(name)`, `object.value_at(name, time)` | An unset field returns `Ok(None)`. An undeclared field returns `Err(FieldError::Undeclared(_))`. |
 
@@ -185,7 +185,7 @@ cargo test --locked --all-features
 cargo doc --locked --all-features --no-deps --open
 ```
 
-- [Rust API guide](docs/api.md) covers record access and graph queries.
+- [Rust API guide](docs/api.md) covers record access, graph queries and filters.
 - [OCEL model](docs/ocel.md) defines record identity, ordering, and the attributed C-set.
 - [Query algebra](docs/algebra.md) explains how selections and walks count results.
 - [Query and filter roadmap](docs/roadmap.md) tracks implemented features and open questions.

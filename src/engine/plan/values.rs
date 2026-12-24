@@ -1,7 +1,7 @@
 //! The values of an attribute over time.
 
 use crate::algebra::{FO, H, Key, Log, O, Set, T, Truth};
-use crate::query::path::Row;
+use crate::engine::path::Row;
 
 /// All values that an attribute ever had, for all objects of a log.
 ///

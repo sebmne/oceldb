@@ -5,8 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use oceldb::query::{Log, ObjectVar, Steps};
-use oceldb::{OCEL, Query, QueryError};
+use oceldb::path::{ObjectVar, Steps};
+use oceldb::query::Log;
+use oceldb::{OCEL, PlanError, Query, QueryError};
 
 const GRAPHS: u32 = 1 << 9;
 
@@ -145,7 +146,10 @@ fn invalid_steps_are_errors_at_any_depth() {
     for depth in [0, 1, 5] {
         let nothing = objects.with_id("unknown");
         let typo = nothing.reachable(depth, |o| o.targets().with_otype("typo"));
-        assert!(matches!(typo.collect(), Err(QueryError::UnknownOType(_))));
+        assert!(matches!(
+            typo.collect(),
+            Err(QueryError::Plan(PlanError::UnknownOType(_)))
+        ));
     }
 
     let mut escaped = None;
@@ -154,5 +158,8 @@ fn invalid_steps_are_errors_at_any_depth() {
         o.targets()
     });
     let other = objects.reachable(1, |_| escaped.unwrap());
-    assert!(matches!(other.collect(), Err(QueryError::InvalidPlan(_))));
+    assert!(matches!(
+        other.collect(),
+        Err(QueryError::Plan(PlanError::Invalid(_)))
+    ));
 }

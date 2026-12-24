@@ -109,7 +109,7 @@ keeping the order and item merges parallel relations between the same
 two records while distinguishing orders that share an item. Binding the
 relation itself preserves each occurrence.
 
-The [public API](../src/query/mod.rs) builds scalar expressions
+The [public API](../src/path/mod.rs) builds scalar expressions
 from local variables and typed names. The structural check adds each
 binding to a symbol table as it visits the plan. A filter may read only
 names already present, including in its nested paths. The planner uses
@@ -121,7 +121,7 @@ Binding the final role names its columns without duplicating them.
 functions of the retained tuple. An object state can depend on both the
 object and a bound event's time. Adding a field to a binding preserves
 the tuple key and row count. The planner resolves
-fields against the same catalogue as filters. The [output](../src/query/run/output.rs)
+fields against the same catalogue as filters. The [output](../src/query/output.rs)
 reads the requested values only for completed matches.
 
 ### From a plan to operations
@@ -151,7 +151,7 @@ compares two records, or the output if the role is bound. From there on
 the executor handles each record of that role on its own. All other
 queries work on whole sets, so distinct results need no extra step.
 
-The [output](../src/query/run/output.rs) receives one list of positions per
+The [output](../src/query/output.rs) receives one list of positions per
 output role and reads one Arrow column at a time. `collect()` does this
 once for all rows. The batch iterator
 owns the program and asks for up to 4,096 rows per batch. A

@@ -1,6 +1,6 @@
 //! Find what a path refers to in a log, and decide how to follow it.
 //!
-//! All errors of a query arise here, before any record is read.
+//! All errors arise here, before any record is read.
 
 mod attribute;
 mod condition;
@@ -13,13 +13,13 @@ pub(crate) use context::{Attribute, Side, Table};
 pub(crate) use route::{Move, Route};
 pub(crate) use values::Values;
 
-use super::QueryError;
+use super::PlanError;
 use super::path::{Kind, Path, Step};
 use crate::DataType;
-use crate::algebra::Log;
+use crate::algebra::{Log, Sublog};
 use context::Context;
 
-/// A query that cannot fail anymore.
+/// A path that cannot fail anymore.
 ///
 /// Every `bind` divides the path. The first route is followed for all
 /// starts together, the others for each row of bound records on its own.
@@ -46,8 +46,20 @@ pub(crate) struct Column<'a> {
 }
 
 impl<'a> Plan<'a> {
-    pub(crate) fn new(path: &'a Path, log: &'a Log) -> Result<Self, QueryError> {
-        let mut context = Context::new(log);
+    pub(crate) fn new(path: &'a Path, log: &'a Log) -> Result<Self, PlanError> {
+        Self::resolve(path, Context::new(log, None))
+    }
+
+    /// Only follows the links and relations that are left.
+    pub(crate) fn within(
+        path: &'a Path,
+        log: &'a Log,
+        left: &'a Sublog,
+    ) -> Result<Self, PlanError> {
+        Self::resolve(path, Context::new(log, Some(left)))
+    }
+
+    fn resolve(path: &'a Path, mut context: Context<'a>) -> Result<Self, PlanError> {
         let (mut routes, mut parts) = (Vec::new(), Vec::new());
         let mut start = path.start;
         let mut bindings = path.steps.iter().filter_map(|step| match step {
@@ -55,7 +67,7 @@ impl<'a> Plan<'a> {
             _ => None,
         });
         for steps in path.steps.split(|step| matches!(step, Step::Bind(_))) {
-            // Filters alone do not lead to another record.
+            // Conditions alone do not lead to another record.
             let is_bound = !routes.is_empty() && steps.iter().all(|step| step.end().is_none());
             let route = Route::new(start, steps, &context)?;
             start = route.end;
@@ -64,7 +76,7 @@ impl<'a> Plan<'a> {
                 if is_bound {
                     let name = &binding.name;
                     let reason = format!("the record bound as {name:?} has a name already");
-                    return Err(QueryError::InvalidPlan(reason));
+                    return Err(PlanError::Invalid(reason));
                 }
                 context = context.bind(&binding.name, start)?;
                 parts.push(Part {

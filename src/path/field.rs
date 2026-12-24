@@ -16,7 +16,7 @@
 
 use std::marker::PhantomData;
 
-use crate::query::path::Field;
+use crate::engine::path::Field;
 use crate::{DataType, Timestamp};
 
 /// The name of an attribute to read as type `T`.

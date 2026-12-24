@@ -72,7 +72,7 @@ impl<O: Clone, S: Identified> Steps<O, S> {
     /// # Examples
     ///
     /// ```
-    /// use oceldb::query::binding;
+    /// use oceldb::path::binding;
     /// use oceldb::{OCEL, Query, Timestamp};
     ///
     /// let ocel = OCEL::builder()

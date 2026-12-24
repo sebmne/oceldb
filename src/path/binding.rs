@@ -5,7 +5,7 @@
 //! name first.
 //!
 //! ```
-//! use oceldb::query::binding;
+//! use oceldb::path::binding;
 //! use oceldb::{OCEL, Query, Timestamp};
 //!
 //! let t = Timestamp::from_unix_micros;
@@ -34,7 +34,7 @@ use std::marker::PhantomData;
 use super::field::OutputSelector;
 use super::{EventVar, LinkVar, ObjectVar, RelationVar, Scalar};
 use crate::Timestamp;
-use crate::query::path::{Bound, Included, Kind, Operand};
+use crate::engine::path::{Bound, Included, Kind, Operand};
 
 /// The name of a kept record of kind `S`.
 ///
@@ -147,7 +147,7 @@ impl Binding<'_, EventVar> {
     /// # Examples
     ///
     /// ```
-    /// use oceldb::query::binding;
+    /// use oceldb::path::binding;
     /// use oceldb::{DataType, OCEL, Query, Timestamp, Value};
     ///
     /// let ocel = OCEL::builder()
@@ -176,7 +176,7 @@ impl Binding<'_, ObjectVar> {
     /// # Examples
     ///
     /// ```
-    /// use oceldb::query::binding;
+    /// use oceldb::path::binding;
     /// use oceldb::{DataType, OCEL, Query, Timestamp, Value};
     ///
     /// let t = Timestamp::from_unix_micros;

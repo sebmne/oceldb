@@ -2,8 +2,8 @@
 
 use super::rows::Rows;
 use crate::algebra::{Interval, Key, Log};
-use crate::query::path::{Kind, Property, Row};
-use crate::query::plan::{Attribute, Side, Table, Values};
+use crate::engine::path::{Kind, Property, Row};
+use crate::engine::plan::{Attribute, Side, Table, Values};
 use crate::{Timestamp, Value};
 
 impl Kind {
@@ -32,7 +32,7 @@ impl Kind {
             (Self::Relation, Property::Qualifier) => {
                 log.qualifier_name(log.relation_qualifier(Key::at(x))?)
             }
-            _ => unreachable!("Steps only offers what its kind of record has"),
+            _ => unreachable!("a path only reads what its kind of record has"),
         }))
     }
 }

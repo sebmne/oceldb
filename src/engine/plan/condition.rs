@@ -10,8 +10,8 @@ use super::context::{Attribute, Context, Side, Table};
 use super::route::Route;
 use crate::Value;
 use crate::algebra::{Key, Log, Q, Ranks, Set, T, Truth};
-use crate::query::QueryError;
-use crate::query::path::{self, Connective, Kind, Operand, Owner, Property, Row, Scope};
+use crate::engine::PlanError;
+use crate::engine::path::{self, Connective, End, Kind, Operand, Owner, Property, Row, Scope};
 
 /// A condition whose names are resolved, so that it cannot fail anymore.
 pub(crate) struct Check<'a> {
@@ -88,7 +88,7 @@ impl Check<'_> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn check(&self, test: &'a path::Test) -> Result<Check<'a>, QueryError> {
+    pub(super) fn check(&self, test: &'a path::Test) -> Result<Check<'a>, PlanError> {
         let (test, reads) = match test {
             path::Test::In(value, others) => self.is_in(value, others)?,
             path::Test::Less(a, b) => self.compare(a, b, Ordering::is_lt)?,
@@ -122,6 +122,21 @@ impl<'a> Context<'a> {
             path::Test::Not(test) => self.not(self.check(test)?),
         };
         Ok(self.new_check(test, reads))
+    }
+
+    /// Whether a link or relation with this end is in the part of the log
+    /// that a path can use.
+    pub(super) fn is_left(&self, end: End) -> Option<Check<'a>> {
+        let (kind, set) = match end {
+            End::Event | End::Object => (Kind::Link, self.left?.links.clone().cast()),
+            End::Source | End::Target => (Kind::Relation, self.left?.relations.clone().cast()),
+        };
+        Some(Check {
+            test: Test::Is(set),
+            reads: 1,
+            table: kind.into(),
+            known: OnceCell::new(),
+        })
     }
 
     fn new_check(&self, test: Test<'a>, reads: u64) -> Check<'a> {
@@ -180,7 +195,7 @@ impl<'a> Context<'a> {
         left: &'a Operand,
         right: &'a Operand,
         test: fn(Ordering) -> bool,
-    ) -> Result<(Test<'a>, u64), QueryError> {
+    ) -> Result<(Test<'a>, u64), PlanError> {
         let (left, right) = (self.side(left)?, self.side(right)?);
         let reads = left.reads() | right.reads();
         Ok((Test::Compare(left, right, test), reads))
@@ -190,7 +205,7 @@ impl<'a> Context<'a> {
         &self,
         value: &'a Operand,
         others: &'a [Operand],
-    ) -> Result<(Test<'a>, u64), QueryError> {
+    ) -> Result<(Test<'a>, u64), PlanError> {
         let value = self.side(value)?;
         let others: Result<Vec<_>, _> = others.iter().map(|other| self.side(other)).collect();
         let others = others?;
@@ -212,12 +227,7 @@ impl<'a> Context<'a> {
 
     /// Finds the records whose property is one of the names, without
     /// reading the text of every record.
-    fn named(
-        &self,
-        kind: Kind,
-        property: Property,
-        names: &[&str],
-    ) -> Result<Test<'a>, QueryError> {
+    fn named(&self, kind: Kind, property: Property, names: &[&str]) -> Result<Test<'a>, PlanError> {
         let log = self.log;
         Ok(match (kind, property) {
             (Kind::Event, Property::Id) => {
@@ -230,14 +240,14 @@ impl<'a> Context<'a> {
             }
             (Kind::Event, Property::Activity) => {
                 let find = |name: &str| log.activity_name.find(name);
-                let known = declared(names, find, QueryError::UnknownActivity)?;
+                let known = declared(names, find, PlanError::UnknownActivity)?;
                 let known = Set::of(log.activities, known);
                 let is_known = move |e| Some(known.contains(log.activity(e)));
                 Test::Named(Box::new(move || Truth::of(log.events, &is_known).cast()))
             }
             (Kind::Object, Property::OType) => {
                 let find = |name: &str| log.otype_name.find(name);
-                let known = declared(names, find, QueryError::UnknownOType)?;
+                let known = declared(names, find, PlanError::UnknownOType)?;
                 let known = Set::of(log.otypes, known);
                 let is_known = move |o| Some(known.contains(log.otype(o)));
                 Test::Named(Box::new(move || Truth::of(log.objects, &is_known).cast()))
@@ -252,11 +262,11 @@ impl<'a> Context<'a> {
                 let is_known = move |r| Some(known.contains(log.relation_qualifier(r)?));
                 Test::Named(Box::new(move || Truth::of(log.relations, &is_known).cast()))
             }
-            _ => unreachable!("Steps only offers what its kind of record has"),
+            _ => unreachable!("a path only reads what its kind of record has"),
         })
     }
 
-    /// Whether a test in a filter inside of these compares the time of the
+    /// Whether a test in a condition inside of these compares the time of the
     /// tested event with one that does not depend on the event.
     pub(super) fn time_bound(&self, scope: &Scope, test: &'a path::Test) -> Option<TimeBound<'a>> {
         let (left, right, test): (_, _, fn(Ordering) -> bool) = match test {
@@ -295,8 +305,8 @@ impl<'a> Context<'a> {
 fn declared<X>(
     names: &[&str],
     find: impl Fn(&str) -> Option<Key<X>>,
-    unknown: fn(String) -> QueryError,
-) -> Result<Vec<Key<X>>, QueryError> {
+    unknown: fn(String) -> PlanError,
+) -> Result<Vec<Key<X>>, PlanError> {
     let find = |&name: &&str| find(name).ok_or_else(|| unknown(name.into()));
     names.iter().map(find).collect()
 }

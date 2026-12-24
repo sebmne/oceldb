@@ -5,8 +5,8 @@ use arrow_array::{
     TimestampMicrosecondArray,
 };
 use arrow_schema::{DataType as ArrowType, TimeUnit};
-use oceldb::query::{binding, field};
-use oceldb::{DataType, EffectiveTime, OCEL, Query, QueryError, Timestamp, Value};
+use oceldb::path::{binding, field};
+use oceldb::{DataType, EffectiveTime, OCEL, PlanError, Query, QueryError, Timestamp, Value};
 
 fn time(t: i64) -> Timestamp {
     Timestamp::from_unix_micros(t)
@@ -260,7 +260,7 @@ fn explicit_types_select_declarations_without_converting_other_values() {
     let invalid = query.events().with_activity("a").bind(e.include("mixed"));
     assert!(matches!(
         invalid.collect(),
-        Err(QueryError::AmbiguousField(_))
+        Err(QueryError::Plan(PlanError::AmbiguousField(_)))
     ));
     assert!(matches!(
         query
@@ -268,7 +268,7 @@ fn explicit_types_select_declarations_without_converting_other_values() {
             .with_otype("x")
             .bind(o.include_at("mixed", time(0)))
             .collect(),
-        Err(QueryError::AmbiguousField(_))
+        Err(QueryError::Plan(PlanError::AmbiguousField(_)))
     ));
 }
 
@@ -282,14 +282,14 @@ fn errors_are_reported_before_scanning_even_for_empty_results() {
     let order = binding::object("order");
     assert!(matches!(
         events.clone().bind(payment.include("missing")).collect(),
-        Err(QueryError::UnknownField(_))
+        Err(QueryError::Plan(PlanError::UnknownField(_)))
     ));
     assert!(matches!(
         objects
             .clone()
             .bind(order.include_at(field::float("status"), time(0)))
             .collect(),
-        Err(QueryError::FieldTypeMismatch { .. })
+        Err(QueryError::Plan(PlanError::FieldTypeMismatch { .. }))
     ));
     for spec in [
         payment.include("amount").include("amount"),
@@ -299,7 +299,7 @@ fn errors_are_reported_before_scanning_even_for_empty_results() {
     ] {
         assert!(matches!(
             events.clone().bind(spec).collect(),
-            Err(QueryError::InvalidPlan(_))
+            Err(QueryError::Plan(PlanError::Invalid(_)))
         ));
     }
     for spec in [
@@ -311,7 +311,7 @@ fn errors_are_reported_before_scanning_even_for_empty_results() {
     ] {
         assert!(matches!(
             objects.clone().bind(spec).collect(),
-            Err(QueryError::InvalidPlan(_))
+            Err(QueryError::Plan(PlanError::Invalid(_)))
         ));
     }
     let invalid = objects
@@ -319,13 +319,19 @@ fn errors_are_reported_before_scanning_even_for_empty_results() {
         .bind(order.include_at("status", payment.time()))
         .events()
         .bind(payment);
-    assert!(matches!(invalid.collect(), Err(QueryError::InvalidPlan(_))));
+    assert!(matches!(
+        invalid.collect(),
+        Err(QueryError::Plan(PlanError::Invalid(_)))
+    ));
     let wrong = objects
         .bind("payment")
         .events()
         .objects()
         .bind(order.include_at("status", payment.time()));
-    assert!(matches!(wrong.collect(), Err(QueryError::InvalidPlan(_))));
+    assert!(matches!(
+        wrong.collect(),
+        Err(QueryError::Plan(PlanError::Invalid(_)))
+    ));
 }
 
 #[test]

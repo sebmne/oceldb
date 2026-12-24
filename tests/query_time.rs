@@ -5,8 +5,9 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use arrow_array::cast::AsArray;
-use oceldb::query::field::time;
-use oceldb::query::{Condition, EventVar, Log, ObjectVar, Scalar, Scope, Steps, binding};
+use oceldb::path::field::time;
+use oceldb::path::{Condition, EventVar, ObjectVar, Scalar, Scope, Steps, binding};
+use oceldb::query::Log;
 use oceldb::{DataType, Direction, Event, OCEL, Object, Query, Timestamp, Value};
 
 fn at(time: u64) -> Timestamp {

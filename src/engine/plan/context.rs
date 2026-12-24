@@ -6,9 +6,9 @@ use std::rc::Rc;
 use super::attribute::Declarations;
 use super::{Column, Values};
 use crate::Value;
-use crate::algebra::{A, FE, FO, Log, T};
-use crate::query::QueryError;
-use crate::query::path::{Included, Kind, Literal, Operand, Owner, Property, Scope};
+use crate::algebra::{A, FE, FO, Log, Sublog, T};
+use crate::engine::PlanError;
+use crate::engine::path::{Included, Kind, Literal, Operand, Owner, Property, Scope};
 
 /// The most records that a condition can choose from.
 const MAX_DEPTH: usize = 64;
@@ -17,8 +17,10 @@ const MAX_DEPTH: usize = 64;
 #[derive(Clone)]
 pub(super) struct Context<'a> {
     pub(super) log: &'a Log,
-    /// Bound records first, then those that the filters test, from the
-    /// outermost to the innermost.
+    /// The part of the log that a path can use, unless it is the whole log.
+    pub(super) left: Option<&'a Sublog>,
+    /// Bound records first, then those under test, from the outermost to
+    /// the innermost.
     levels: Vec<(Level<'a>, Table)>,
 }
 
@@ -29,7 +31,7 @@ enum Level<'a> {
     Bound(&'a str),
 }
 
-/// What a filter tests.
+/// What a condition tests.
 #[derive(Clone)]
 pub(crate) enum Table {
     Records(Kind),
@@ -50,7 +52,7 @@ impl From<Kind> for Table {
 }
 
 /// One side of a comparison. A depth of zero is the tested record, one is
-/// the one before it, from the filter around it or from `bind`, and so on.
+/// the one before it, from the condition around it or from a bound record, and so on.
 pub(crate) enum Side<'a> {
     Value(Value<'a>),
     Property(usize, Table, Property),
@@ -75,22 +77,22 @@ impl Side<'_> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(log: &'a Log) -> Self {
+    pub(super) fn new(log: &'a Log, left: Option<&'a Sublog>) -> Self {
         let levels = Vec::new();
-        Self { log, levels }
+        Self { log, left, levels }
     }
 
-    /// Enters one more filter.
+    /// Enters one more condition.
     pub(super) fn within(
         &self,
         scope: &'a Scope,
         table: impl Into<Table>,
-    ) -> Result<Self, QueryError> {
+    ) -> Result<Self, PlanError> {
         self.with(Level::Tested(scope), table.into())
     }
 
     /// Makes a record readable for all that follows on the main path.
-    pub(super) fn bind(&self, name: &'a str, kind: Kind) -> Result<Self, QueryError> {
+    pub(super) fn bind(&self, name: &'a str, kind: Kind) -> Result<Self, PlanError> {
         let is_used = |(level, _): &(Level<'_>, _)| matches!(level, Level::Bound(n) if *n == name);
         let reason = match name {
             "" => "a bound record needs a name that is not empty".into(),
@@ -98,13 +100,13 @@ impl<'a> Context<'a> {
             _ if self.levels.iter().any(is_used) => format!("two records are bound as {name:?}"),
             _ => return self.with(Level::Bound(name), kind.into()),
         };
-        Err(QueryError::InvalidPlan(reason))
+        Err(PlanError::Invalid(reason))
     }
 
-    fn with(&self, level: Level<'a>, table: Table) -> Result<Self, QueryError> {
+    fn with(&self, level: Level<'a>, table: Table) -> Result<Self, PlanError> {
         if self.levels.len() == MAX_DEPTH {
             let reason = format!("more than {MAX_DEPTH} nested filters and bound records");
-            return Err(QueryError::InvalidPlan(reason));
+            return Err(PlanError::Invalid(reason));
         }
         let mut inner = self.clone();
         inner.levels.push((level, table));
@@ -116,13 +118,13 @@ impl<'a> Context<'a> {
         &self,
         kind: Kind,
         included: &'a [Included],
-    ) -> Result<Vec<Column<'a>>, QueryError> {
+    ) -> Result<Vec<Column<'a>>, PlanError> {
         let mut columns: Vec<Column<'a>> = Vec::new();
         for Included { field, time } in included {
             let name = field.name.as_str();
             if kind.columns().contains(&name) || columns.iter().any(|c| c.name == name) {
                 let reason = format!("a record has more than one column {name:?}");
-                return Err(QueryError::InvalidPlan(reason));
+                return Err(PlanError::Invalid(reason));
             }
             let (data_type, value) = match time {
                 None => {
@@ -149,7 +151,7 @@ impl<'a> Context<'a> {
         &self.levels[self.levels.len() - 1 - depth].1
     }
 
-    pub(super) fn side(&self, operand: &'a Operand) -> Result<Side<'a>, QueryError> {
+    pub(super) fn side(&self, operand: &'a Operand) -> Result<Side<'a>, PlanError> {
         Ok(match operand {
             Operand::Literal(literal) => Side::Value(match literal {
                 Literal::Integer(value) => Value::Integer(*value),
@@ -176,14 +178,14 @@ impl<'a> Context<'a> {
     }
 
     /// How many records further out the owner of a property is.
-    pub(super) fn owner(&self, owner: &Owner) -> Result<usize, QueryError> {
+    pub(super) fn owner(&self, owner: &Owner) -> Result<usize, PlanError> {
         match owner {
             Owner::Tested(scope) => self.depth(scope),
             Owner::Reached => {
                 let reason = "a property was read after a step, which can reach several \
                     records. Use a filter there, as in \
                     `o.events().filter(|e| e.activity().eq(\"pay\")).exists()`";
-                Err(QueryError::InvalidPlan(reason.into()))
+                Err(PlanError::Invalid(reason.into()))
             }
             Owner::Bound(name, kind) => {
                 let bound = |(level, table): &(Level<'_>, Table)| {
@@ -192,17 +194,17 @@ impl<'a> Context<'a> {
                 };
                 self.levels.iter().rev().position(bound).ok_or_else(|| {
                     let reason = format!("no {kind} was bound as {name:?} before it is read");
-                    QueryError::InvalidPlan(reason)
+                    PlanError::Invalid(reason)
                 })
             }
         }
     }
 
-    pub(super) fn depth(&self, scope: &Scope) -> Result<usize, QueryError> {
+    pub(super) fn depth(&self, scope: &Scope) -> Result<usize, PlanError> {
         let tested = |(level, _): &(Level<'_>, _)| matches!(level, Level::Tested(s) if *s == scope);
         self.levels.iter().rev().position(tested).ok_or_else(|| {
             let reason = "a condition uses the record of a filter that is not around it";
-            QueryError::InvalidPlan(reason.into())
+            PlanError::Invalid(reason.into())
         })
     }
 }

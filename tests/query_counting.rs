@@ -5,8 +5,11 @@ use std::cell::Cell;
 use std::collections::HashSet;
 
 use arrow_array::cast::AsArray;
-use oceldb::query::{Condition, EventVar, LinkVar, Log, ObjectVar, RelationVar, Scope, Steps};
-use oceldb::{Direction, Event, Link, OCEL, Object, Query, QueryError, Relation, Timestamp};
+use oceldb::path::{Condition, EventVar, LinkVar, ObjectVar, RelationVar, Scope, Steps};
+use oceldb::query::Log;
+use oceldb::{
+    Direction, Event, Link, OCEL, Object, PlanError, Query, QueryError, Relation, Timestamp,
+};
 
 /// Copies of a small log with parallel links and relations and a cycle.
 /// Together they are more records than are counted at once.
@@ -340,5 +343,8 @@ fn the_largest_numbers_are_allowed() {
         all
     );
     let typo = count(|e| e.objects().with_otype("typo").at_most(usize::MAX));
-    assert!(matches!(typo, Err(QueryError::UnknownOType(_))));
+    assert!(matches!(
+        typo,
+        Err(QueryError::Plan(PlanError::UnknownOType(_)))
+    ));
 }

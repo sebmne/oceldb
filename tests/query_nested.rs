@@ -4,10 +4,12 @@
 use std::collections::HashSet;
 
 use arrow_array::cast::AsArray;
-use oceldb::query::field::integer;
-use oceldb::query::{Condition, EventVar, Log, ObjectVar, Scope, Steps};
+use oceldb::path::field::integer;
+use oceldb::path::{Condition, EventVar, ObjectVar, Scope, Steps};
+use oceldb::query::Log;
 use oceldb::{
-    DataType, Direction, EffectiveTime, Event, OCEL, Object, Query, QueryError, Timestamp, Value,
+    DataType, Direction, EffectiveTime, Event, OCEL, Object, PlanError, Query, QueryError,
+    Timestamp, Value,
 };
 
 fn at(time: u64) -> Timestamp {
@@ -519,12 +521,18 @@ fn names_of_outer_records_are_checked() {
     let typo = nothing.with(|e| e.objects().filter(|_| e.activity().eq("typo")));
     assert!(matches!(
         typo.collect(),
-        Err(QueryError::UnknownActivity(_))
+        Err(QueryError::Plan(PlanError::UnknownActivity(_)))
     ));
     let typo = nothing.with(|e| e.objects().filter(|_| e.value("typo").eq(1)));
-    assert!(matches!(typo.collect(), Err(QueryError::UnknownField(_))));
+    assert!(matches!(
+        typo.collect(),
+        Err(QueryError::Plan(PlanError::UnknownField(_)))
+    ));
     let outside = Query::new(&ocel)
         .objects()
         .with(|o| o.reachable(2, |_| o.targets()));
-    assert!(matches!(outside.collect(), Err(QueryError::InvalidPlan(_))));
+    assert!(matches!(
+        outside.collect(),
+        Err(QueryError::Plan(PlanError::Invalid(_)))
+    ));
 }

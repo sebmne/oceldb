@@ -241,9 +241,6 @@ alone places no restriction on the other sorts.
 
 ### Restricting a log
 
-The [Filter API](../src/filter/README.md) applies these rules
-to event and object selections and illustrates how clauses compose.
-
 A sublog $Y\hookrightarrow X$ is an **ordered subobject** of the
 attributed C-set. It selects a subset $Y_B\subseteq X_B$ for each record
 sort and is closed under every generating record arrow
@@ -285,8 +282,8 @@ R' &= \{r\in R\mid \mathsf{source}(r)\in O',\ \mathsf{target}(r)\in O'\}.
 \end{aligned}
 $$
 
-This retains isolated events and objects, unused declarations, and all
-assignments of retained owners. Restricting events by time therefore
+This restriction retains isolated events and objects, unused declarations,
+and all assignments of retained owners. Restricting events by time therefore
 leaves object histories intact. A history cutoff needs its own restriction
 on $H$. Removing a history row can change an as-of answer. The derived
 qualifier set is recomputed from the retained occurrences.
@@ -303,6 +300,32 @@ tests. Thus fixed restrictions can be combined or reordered, with the
 second allowed set intersected with the surviving records. This law does not
 justify re-evaluating a predicate such as “has at least four links” after
 other records have been removed.
+
+### Filtering a log
+
+A [`Filter`](api.md#building-a-sublog-filter) is a sequence of rules. Rule
+$i$ consists of a sort $B_i$ and a predicate $p_i$. It is evaluated on the
+sublog $Y^{i-1}$ that the rules before it have left, starting with
+$Y^0=X$. A path in the predicate only follows links and relations of
+$Y^{i-1}$. With $M^i_{B_i}=\sigma_{p_i}(Y^{i-1}_{B_i})$ and the other sorts
+unrestricted,
+
+$$
+Y^i=\operatorname{restrict}_{Y^{i-1}}(M^i).
+$$
+
+A rule that removes records uses the complement of this selection, so
+records with an unknown answer stay. After the last rule $n$, all isolated
+records are removed.
+
+$$
+\begin{aligned}
+E' &= \mathsf{event}[Y^n_L],\\
+O' &= \mathsf{object}[Y^n_L]\cup\mathsf{source}[Y^n_R]\cup\mathsf{target}[Y^n_R].
+\end{aligned}
+$$
+
+The links and relations of $Y^n$ keep both ends, so the result is a sublog.
 
 ## Reading a log
 
@@ -372,7 +395,8 @@ object set further to the empty set leaves both events and no links.
 This also gives a counterexample to reordering a context-dependent filter.
 If we keep events with at least four links first, `e2` survives. Restricting
 to `i1` then leaves it with three links. In the opposite order, evaluating
-the same predicate on the restricted log removes `e2`.
+the same predicate on the restricted log removes `e2`. The rules of a filter
+therefore apply in the order in which they are written.
 
 ## Relation to OCEL 2.0
 
@@ -422,7 +446,7 @@ functions of this document. `log.events` is $E$ and `log.activity` is the
 function $E \to A$. Each set has its own key type, `Key<E>`, `Key<O>`,
 `Key<A>` and so on, so an event key cannot be used where an object key is
 expected. The public handles in [`src/api/`](../src/api/mod.rs) hold such a
-key and the log. They and the [query](../src/query/mod.rs) only use the
+key and the log. They and the [engine](../src/engine/mod.rs) only use the
 algebra. Nothing above it knows the files.
 
 $V$ is stored in one value column per data type, with a slot for every
@@ -446,8 +470,8 @@ type, enforcing both [path equations](#equations-and-validity), and values
 are checked against the declared type. Ties are always broken by input
 position, so the store does not depend on the memory limit.
 
-[`Filter::build()`](api.md#building-a-sublog-filter) uses the builder to
-materialize a restriction. The [exchange adapters](import.md) read and
+A [`Filter`](api.md#building-a-sublog-filter) uses the builder to write
+the remaining log. The [exchange adapters](import.md) read and
 write OCEL 2.0 JSON, XML and SQLite files. XES support is import-only.
 The [equality rule](#order-and-equality) describes the model. There is
 no public operation for comparing two logs up to isomorphism.

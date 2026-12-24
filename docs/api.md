@@ -6,6 +6,7 @@ Choose an entry point by the result you need.
 |---|---|---|
 | [Read records and follow their links](#one-order-two-items-one-shipment) | `ocel.events()` or `ocel.objects()` | An iterator over records borrowed from the original OCEL |
 | [Traverse the graph](#typed-graph-navigation) | `Query::new(&ocel)` | An Arrow batch from `collect()` |
+| [Reduce the log](#building-a-sublog-filter) | `Filter::new(&ocel)` | An independent OCEL from `collect()` or `write(dir)` |
 
 The [OCEL model](ocel.md) defines record identity and order. Run `cargo test --doc` to check the examples in this guide.
 
@@ -222,7 +223,8 @@ before that.
 
 ```rust
 use oceldb::{Direction, OCEL, Query};
-use oceldb::query::{Log, ObjectVar, Steps};
+use oceldb::path::{ObjectVar, Steps};
+use oceldb::query::Log;
 
 fn related_objects(ocel: &OCEL) -> Steps<Log<'_>, ObjectVar> {
     Query::new(ocel)
@@ -263,7 +265,8 @@ once, while the query is built, and receives the tested record.
 
 ```rust
 use oceldb::{OCEL, Query, Timestamp};
-use oceldb::query::{Log, ObjectVar, Steps};
+use oceldb::path::{ObjectVar, Steps};
+use oceldb::query::Log;
 
 fn created_orders(ocel: &OCEL, start: Timestamp, end: Timestamp) -> Steps<Log<'_>, ObjectVar> {
     Query::new(ocel)
@@ -384,7 +387,7 @@ also holds for an object without any.
 
 A name refers to the declarations of all activities for an event, or of
 all object types for an object. If they have several types, choose one
-with `oceldb::query::field`. Values keep their original types.
+with `oceldb::path::field`. Values keep their original types.
 
 | OCEL type | Rust type | Explicit selector | Comparisons |
 |---|---|---|---|
@@ -395,8 +398,8 @@ with `oceldb::query::field`. Values keep their original types.
 | Time | `Timestamp` | `field::time("deadline")` | `eq`, `is_in`, `lt`, `le`, `gt`, `ge` |
 
 ```rust
-use oceldb::{DataType, OCEL, Query, QueryError, Timestamp, Value};
-use oceldb::query::field;
+use oceldb::{DataType, OCEL, PlanError, Query, QueryError, Timestamp, Value};
+use oceldb::path::field;
 
 let ocel = OCEL::builder()
     .event_field("pay", "amount", DataType::Float)
@@ -406,7 +409,7 @@ let ocel = OCEL::builder()
     .build()?;
 let events = Query::new(&ocel).events();
 let mixed = events.filter(|e| e.value("amount").gt(100.0));
-assert!(matches!(mixed.collect(), Err(QueryError::AmbiguousField(_))));
+assert!(matches!(mixed.collect(), Err(QueryError::Plan(PlanError::AmbiguousField(_)))));
 
 let large = events.filter(|e| e.value(field::float("amount")).gt(100.0));
 assert_eq!(large.collect()?.num_rows(), 1);
@@ -435,7 +438,8 @@ this query returns orders with a payment but no shipment.
 
 ```rust
 use oceldb::{OCEL, Query};
-use oceldb::query::{Log, ObjectVar, Steps};
+use oceldb::path::{ObjectVar, Steps};
+use oceldb::query::Log;
 
 fn awaiting_shipment(ocel: &OCEL) -> Steps<Log<'_>, ObjectVar> {
     Query::new(ocel).objects().with_otype("order")
@@ -460,7 +464,8 @@ payment.
 
 ```rust
 use oceldb::{OCEL, Query};
-use oceldb::query::{EventVar, Log, Steps};
+use oceldb::path::{EventVar, Steps};
+use oceldb::query::Log;
 
 fn shipments_paid_earlier(ocel: &OCEL) -> Steps<Log<'_>, EventVar> {
     Query::new(ocel).events().with_activity("ship").with(|ship| {
@@ -591,7 +596,7 @@ and later shipment.
 
 ```rust
 use oceldb::{OCEL, Query, Timestamp};
-use oceldb::query::binding;
+use oceldb::path::binding;
 
 let ocel = OCEL::builder()
     .event("p", "pay", Timestamp::from_unix_micros(1))
@@ -655,7 +660,7 @@ at its own payment time, including a change at that exact instant.
 ```rust
 use arrow_array::cast::AsArray;
 use oceldb::{DataType, EffectiveTime, OCEL, Query, Timestamp, Value};
-use oceldb::query::binding;
+use oceldb::path::binding;
 use std::collections::BTreeSet;
 
 let t = Timestamp::from_unix_micros;
@@ -753,21 +758,92 @@ The rows have no particular order. Sort the Arrow batch if you need one.
 
 ### Query validation
 
-`collect()` checks the whole query before it reads any record. Errors
-therefore do not depend on the records in the log.
+`collect()` checks the whole query before it reads any record. If a part
+does not fit the log, it returns `QueryError::Plan` with a `PlanError`.
+These errors do not depend on the records in the log. If Arrow cannot build
+the result, the error is `QueryError::Arrow`.
 
-| Error | Cause |
+| `PlanError` | Cause |
 |---|---|
 | `UnknownActivity`, `UnknownOType` | The log does not declare the name. |
 | `UnknownField` | No activity, or no object type, declares the attribute. |
 | `AmbiguousField` | The attribute has several types and none was chosen. |
 | `FieldTypeMismatch` | The attribute is never declared with the requested type. |
-| `InvalidPlan` | Steps, filters or names do not fit together. The text says why. |
+| `Invalid` | Steps, conditions or names do not fit together. The text says why. |
 
 An unknown ID or qualifier is no error and matches no records. At most 64
 filters, repeated steps and bound records can surround a condition.
 
 ## Building a sublog filter
 
-The filter API is being rebuilt on the new query engine. See the
-[roadmap](roadmap.md).
+A `Filter` reduces a log to the part that matters for an analysis. The
+result is an independent OCEL, not a table.
+
+```rust
+use oceldb::{Filter, OCEL, Timestamp};
+
+let t = Timestamp::from_unix_micros;
+let ocel = OCEL::builder()
+    .object("o1", "order")
+    .object("o2", "order")
+    .object("i1", "item")
+    .event("e1", "pay", t(10))
+    .event("e2", "ship", t(20))
+    .event("e3", "print label", t(20))
+    .event("e4", "create", t(30))
+    .link("e1", "o1", None)
+    .link("e2", "o1", None)
+    .link("e2", "i1", None)
+    .link("e3", "i1", None)
+    .link("e4", "o2", None)
+    .build()?;
+
+let paid = Filter::new(&ocel)
+    .remove_activities(["print label"])
+    .remove_objects(|o| {
+        let payments = o.events().with_activity("pay");
+        o.otype().eq("order").and(!payments.exists())
+    })
+    .collect()?;
+
+let ids: Vec<_> = paid.events().map(|e| e.id()).collect();
+assert_eq!(ids, ["e1", "e2"]);
+assert!(paid.object("o2").is_none());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+| Rule | Effect |
+|---|---|
+| `keep_events(c)`, `remove_events(c)` | Keep or remove events. The links of removed events disappear. |
+| `keep_objects(c)`, `remove_objects(c)` | Keep or remove objects. The links and relations of removed objects disappear. |
+| `keep_links(c)`, `remove_links(c)` | Keep or remove links between events and objects. |
+| `keep_relations(c)`, `remove_relations(c)` | Keep or remove relations between objects. |
+
+`c` is a closure that returns a condition, as in the
+[`filter`](#scalar-filters) of a query. All properties, paths and counts
+work in the same way. A record whose condition is unknown is neither kept
+by `keep_…` nor removed by `remove_…`.
+
+| Shortcut | Expanded form |
+|---|---|
+| `keep_activities(names)`, `remove_activities(names)` | `keep_events(\|e\| e.activity().is_in(names))`, `remove_events(…)` |
+| `keep_otypes(names)`, `remove_otypes(names)` | `keep_objects(\|o\| o.otype().is_in(names))`, `remove_objects(…)` |
+| `during(range)` | `keep_events(\|e\| e.during(range).exists())` |
+
+The rules apply in the order in which they are written, and each one only
+sees what the rules before it have left. For example, a rule that counts
+the events of an order after `during` only counts those in that range.
+
+After the last rule, all loose records are removed. These are events
+without a link, and objects without a link or a relation. This includes
+records that were loose from the start.
+
+Use `collect()` for a temporary store or `write(dir)` for a new directory
+that `OCEL::open` can open again. The remaining records keep their IDs,
+values, order and full object histories. All activities, object types and
+fields stay declared. The result can outlive the input and can be queried
+or filtered again.
+
+A condition that does not fit the log returns `FilterError::Plan` with the
+same [`PlanError`](#query-validation) as in a query. If the store cannot be
+written, the result is `FilterError::Build`.

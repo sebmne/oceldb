@@ -4,8 +4,9 @@ use std::collections::HashSet;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use oceldb::query::field::integer;
-use oceldb::query::{Log, Steps, binding};
+use oceldb::path::field::integer;
+use oceldb::path::{Steps, binding};
+use oceldb::query::Log;
 use oceldb::{
     DataType, Direction, EffectiveTime, Event, OCEL, Object, Query, Relation, Timestamp, Value,
 };

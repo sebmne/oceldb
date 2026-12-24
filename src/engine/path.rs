@@ -1,16 +1,16 @@
-//! What a query looks for, as plain data.
+//! What to find in a log, as plain data.
 //!
-//! The methods in `api/` write it and `plan/` reads it.
+//! Names stay text until `plan/` looks them up in a log.
 
 use std::fmt;
 use std::sync::Arc;
 
 use crate::{DataType, Timestamp};
 
-/// The way to the records that [`Steps`](super::api::Steps) have reached.
+/// The way from all records of one kind to others.
 ///
 /// It says what to find and never how. The direction and the order of the
-/// work are decided when the query runs. Names stay text until then.
+/// work are decided by the plan.
 #[derive(Clone, Debug)]
 pub(crate) struct Path {
     pub(crate) start: Kind,
@@ -125,10 +125,10 @@ impl Step {
     }
 }
 
-/// The origin of a path inside a filter: the record that the filter tests.
+/// The origin of a path inside a condition: the record under test.
 ///
-/// Every filter has its own scope, so a path cannot use the record of a filter
-/// that does not surround it.
+/// Every condition has its own scope, so a path cannot use the record of a
+/// condition that does not surround it.
 #[derive(Clone, Debug)]
 pub struct Scope(Arc<()>);
 
@@ -154,7 +154,7 @@ pub(crate) enum Test {
     /// The first value comes before the second or equals it.
     LessOrEqual(Operand, Operand),
     IsNull(Operand),
-    /// The path from the record of this filter reaches a number of distinct
+    /// The path from the record of this scope reaches a number of distinct
     /// records in this range.
     Count(Scope, Path, usize, usize),
     /// The test is true for any value that the attribute ever had.
@@ -195,7 +195,7 @@ pub(crate) enum Literal {
 /// The record whose property is read.
 #[derive(Clone, Debug)]
 pub(crate) enum Owner {
-    /// The record that this filter tests.
+    /// The record under test in this scope.
     Tested(Scope),
     /// The records that a path has reached. They have no single value.
     Reached,
@@ -210,7 +210,7 @@ pub(crate) enum Property {
     OType,
     Time,
     Qualifier,
-    /// The value itself, if the filter tests the values of an attribute.
+    /// The value itself, if the values of an attribute are tested.
     Value,
 }
 
@@ -239,5 +239,5 @@ pub(crate) struct Included {
     pub(crate) time: Option<Operand>,
 }
 
-/// One row of a table whose kind of record is only known when a query runs.
+/// One row of a table whose kind of record is only known at run time.
 pub(crate) enum Row {}

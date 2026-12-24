@@ -1,24 +1,24 @@
 //! The records under test, with the way back to the records before them.
 
 use crate::algebra::{Fibre, Interval, Key};
-use crate::query::path::Row;
+use crate::engine::path::Row;
 
 /// Records that are tested together, one in each row.
 ///
-/// Nested filters and bound records build a chain. Each row knows the row
+/// Nested conditions and bound records build a chain. Each row knows the row
 /// before it that led to it, so a condition can read both records.
 pub(super) enum Rows<'a> {
     /// All records of a kind. The row of a record is its position.
     All(Interval<Row>),
     /// Pairs of the row that led to a record, and the record.
     Reached(&'a [(Key<Row>, Key<Row>)], &'a Rows<'a>),
-    /// The finished rows of a query, with one list for each record of a
+    /// The finished rows of an answer, with one list for each record of a
     /// row. The last one is the innermost.
     Joined(&'a [Vec<Key<Row>>]),
 }
 
 impl Rows<'_> {
-    /// There is no filter around a route that is followed for all starts.
+    /// There is no condition around a route that is followed for all starts.
     pub(super) fn none() -> Self {
         Self::All(Interval::first(0))
     }

@@ -3,12 +3,11 @@
 
 use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
-use oceldb::query::{
-    Condition, EventVar, LinkVar, Log, ObjectVar, RelationVar, Scope, Steps, field,
-};
+use oceldb::path::{Condition, EventVar, LinkVar, ObjectVar, RelationVar, Scope, Steps, field};
+use oceldb::query::Log;
 use oceldb::{
-    DataType, Direction, EffectiveTime, Event, Link, OCEL, Object, Query, QueryError, Relation,
-    Timestamp, Value,
+    DataType, Direction, EffectiveTime, Event, Link, OCEL, Object, PlanError, Query, QueryError,
+    Relation, Timestamp, Value,
 };
 
 fn at(micros: i64) -> Timestamp {
@@ -509,19 +508,19 @@ fn unknown_declarations_are_errors_even_without_any_match() {
 
     assert!(matches!(
         error(nothing.with_activity("typo")),
-        QueryError::UnknownActivity(name) if name == "typo"
+        QueryError::Plan(PlanError::UnknownActivity(name)) if name == "typo"
     ));
     assert!(matches!(
         error(nothing.filter(|e| !e.activity().is_in(["pay", "typo"]))),
-        QueryError::UnknownActivity(name) if name == "typo"
+        QueryError::Plan(PlanError::UnknownActivity(name)) if name == "typo"
     ));
     assert!(matches!(
         error(nothing.with(|e| e.objects().with_otype("typo"))),
-        QueryError::UnknownOType(name) if name == "typo"
+        QueryError::Plan(PlanError::UnknownOType(name)) if name == "typo"
     ));
     assert!(matches!(
         nothing.objects().with_otype("typo").collect(),
-        Err(QueryError::UnknownOType(name)) if name == "typo"
+        Err(QueryError::Plan(PlanError::UnknownOType(name))) if name == "typo"
     ));
 }
 
@@ -535,30 +534,30 @@ fn attribute_names_must_lead_to_one_type() {
 
     assert!(matches!(
         error(|e| e.value("typo").eq("")),
-        QueryError::UnknownField(name) if name == "typo"
+        QueryError::Plan(PlanError::UnknownField(name)) if name == "typo"
     ));
     // Attributes of objects are none of events.
     assert!(matches!(
         error(|e| e.value("status").eq("open")),
-        QueryError::UnknownField(name) if name == "status"
+        QueryError::Plan(PlanError::UnknownField(name)) if name == "status"
     ));
     let objects = Query::new(&ocel).objects().with_id("unknown");
     let values = objects.filter(|o| o.values("note").any(|v| v.eq("")));
     assert!(matches!(
         values.collect(),
-        Err(QueryError::UnknownField(name)) if name == "note"
+        Err(QueryError::Plan(PlanError::UnknownField(name))) if name == "note"
     ));
     assert!(matches!(
         error(|e| e.value("amount").eq(1.5)),
-        QueryError::AmbiguousField(name) if name == "amount"
+        QueryError::Plan(PlanError::AmbiguousField(name)) if name == "amount"
     ));
     assert!(matches!(
         error(|e| e.value("note").eq(true)),
-        QueryError::FieldTypeMismatch { name, expected: DataType::Boolean } if name == "note"
+        QueryError::Plan(PlanError::FieldTypeMismatch { name, expected: DataType::Boolean }) if name == "note"
     ));
     assert!(matches!(
         error(|e| e.value(field::time("amount")).is_null()),
-        QueryError::FieldTypeMismatch { name, expected: DataType::Time } if name == "amount"
+        QueryError::Plan(PlanError::FieldTypeMismatch { name, expected: DataType::Time }) if name == "amount"
     ));
 }
 
@@ -573,7 +572,10 @@ fn a_filter_only_reads_its_own_record() {
         e.id().eq("e1")
     });
     let other = query.objects().filter(|o| o.id().eq(escaped.unwrap()));
-    assert!(matches!(other.collect(), Err(QueryError::InvalidPlan(_))));
+    assert!(matches!(
+        other.collect(),
+        Err(QueryError::Plan(PlanError::Invalid(_)))
+    ));
 
     let mut escaped = None;
     let _ = query.events().filter(|e| {
@@ -583,7 +585,10 @@ fn a_filter_only_reads_its_own_record() {
     let other = query
         .objects()
         .filter(|_| escaped.unwrap().links().exists());
-    assert!(matches!(other.collect(), Err(QueryError::InvalidPlan(_))));
+    assert!(matches!(
+        other.collect(),
+        Err(QueryError::Plan(PlanError::Invalid(_)))
+    ));
 
     let mut escaped = None;
     let _ = query.objects().filter(|o| {
@@ -593,12 +598,15 @@ fn a_filter_only_reads_its_own_record() {
         })
     });
     let other = query.objects().filter(|_| escaped.unwrap().eq("open"));
-    assert!(matches!(other.collect(), Err(QueryError::InvalidPlan(_))));
+    assert!(matches!(
+        other.collect(),
+        Err(QueryError::Plan(PlanError::Invalid(_)))
+    ));
 
     let after_step = query.objects().filter(|o| o.events().activity().eq("pay"));
     assert!(matches!(
         after_step.collect(),
-        Err(QueryError::InvalidPlan(_))
+        Err(QueryError::Plan(PlanError::Invalid(_)))
     ));
 }
 
@@ -624,7 +632,10 @@ fn deeply_nested_filters_are_an_error() {
     let objects = Query::new(&ocel).objects();
     let depth = |depth: usize| objects.filter(|o| nested(o, depth - 1)).collect();
     assert_eq!(depth(64).unwrap().num_rows(), 4);
-    assert!(matches!(depth(65), Err(QueryError::InvalidPlan(_))));
+    assert!(matches!(
+        depth(65),
+        Err(QueryError::Plan(PlanError::Invalid(_)))
+    ));
 
     fn repeated(objects: &Steps<Scope, ObjectVar>, depth: usize) -> Steps<Scope, ObjectVar> {
         match depth {
@@ -634,7 +645,10 @@ fn deeply_nested_filters_are_an_error() {
     }
     let depth = |depth: usize| objects.reachable(1, |o| repeated(o, depth - 1)).collect();
     assert_eq!(depth(64).unwrap().num_rows(), 3);
-    assert!(matches!(depth(65), Err(QueryError::InvalidPlan(_))));
+    assert!(matches!(
+        depth(65),
+        Err(QueryError::Plan(PlanError::Invalid(_)))
+    ));
 
     // Filters one after the other are not nested.
     let many = (0..100).fold(objects, |objects, _| objects.filter(|o| o.exists()));

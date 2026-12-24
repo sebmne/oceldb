@@ -52,6 +52,7 @@
 //   fields.rs    declared fields, and where their values are
 //   set.rs, relation.rs, ranks.rs   the three kinds of selections
 //   select.rs    what they have in common
+//   sublog.rs    a part of a log
 //   truth.rs     conditions that can be unknown
 
 mod fields;
@@ -62,6 +63,7 @@ mod relation;
 mod select;
 mod set;
 mod sort;
+mod sublog;
 #[cfg(test)]
 mod tests;
 mod truth;
@@ -74,4 +76,5 @@ pub(crate) use relation::Relation;
 pub(crate) use select::{Form, Selection};
 pub(crate) use set::Set;
 pub(crate) use sort::{A, E, FE, FO, H, Interval, Key, L, O, Q, R, T};
+pub(crate) use sublog::Sublog;
 pub(crate) use truth::Truth;

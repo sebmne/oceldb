@@ -6,36 +6,29 @@ use arrow_array::{
     ArrayRef, BooleanArray, Float64Array, Int64Array, LargeStringArray, TimestampMicrosecondArray,
 };
 
-use super::records;
-use super::rows::Rows;
+use super::{QueryError, RecordBatch};
 use crate::algebra::{Key, Log};
-use crate::query::path::{Kind, Row};
-use crate::query::plan::Plan;
-use crate::query::{QueryError, RecordBatch};
+use crate::engine::Answer;
+use crate::engine::path::{Kind, Row};
 use crate::{DataType, Timestamp, Value};
 
-/// Runs a query.
-pub(crate) fn batch<'a>(plan: &Plan<'a>, log: &'a Log) -> Result<RecordBatch, QueryError> {
-    let records = records(plan, log);
+pub(super) fn batch(answer: &Answer<'_>, log: &Log) -> Result<RecordBatch, QueryError> {
     let mut columns: Vec<(String, ArrayRef, bool)> = Vec::new();
-    for (i, part) in plan.parts.iter().enumerate() {
+    for (i, part) in answer.parts.iter().enumerate() {
         let full = |name: &str| match part.name {
             Some(prefix) => format!("{prefix}.{name}"),
             None => name.to_owned(),
         };
-        let arrays = arrays(log, part.kind, &records[i]);
+        let arrays = arrays(log, part.kind, answer.records(i));
         for (&name, array) in part.kind.columns().iter().zip(arrays) {
             columns.push((full(name), array, name == "qualifier"));
         }
-        // An attribute can depend on the time of an earlier record.
-        let rows = Rows::Joined(&records[..=i]);
         for column in &part.included {
-            let read = |row| column.value.read(log, &rows, row).flatten();
-            let values = rows.iter().map(read);
-            columns.push((full(column.name), attribute(column.data_type, values), true));
+            let array = attribute(column.data_type, answer.values(i, column));
+            columns.push((full(column.name), array, true));
         }
     }
-    RecordBatch::try_from_iter_with_nullable(columns).map_err(QueryError::Arrow)
+    Ok(RecordBatch::try_from_iter_with_nullable(columns)?)
 }
 
 /// The arrays for [`Kind::columns`]. Reading each column on its own is faster

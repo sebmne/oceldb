@@ -5,7 +5,7 @@ use std::ops::{Add, Not, Sub};
 use std::time::Duration;
 
 use crate::Timestamp;
-use crate::query::path::{Connective, Field, Literal, Operand, Owner, Property, Scope, Test};
+use crate::engine::path::{Connective, Field, Literal, Operand, Owner, Property, Scope, Test};
 
 /// What a [`filter`](super::Steps::filter) requires of a record.
 ///

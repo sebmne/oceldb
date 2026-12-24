@@ -2,8 +2,8 @@
 
 use super::condition::{Check, TimeBound};
 use super::context::Context;
-use crate::query::QueryError;
-use crate::query::path::{Connective, End, Kind, Step, Test};
+use crate::engine::PlanError;
+use crate::engine::path::{Connective, End, Kind, Step, Test};
 
 /// A path whose conditions are resolved. It can be followed many times.
 pub(crate) struct Route<'a> {
@@ -29,7 +29,7 @@ impl<'a> Route<'a> {
         start: Kind,
         steps: &'a [Step],
         context: &Context<'a>,
-    ) -> Result<Self, QueryError> {
+    ) -> Result<Self, PlanError> {
         Ok(Self::resolve(start, steps, context)?.narrow())
     }
 
@@ -39,17 +39,23 @@ impl<'a> Route<'a> {
         start: Kind,
         steps: &'a [Step],
         context: &Context<'a>,
-    ) -> Result<Self, QueryError> {
+    ) -> Result<Self, PlanError> {
         let mut end = start;
         let mut moves = Vec::new();
         for step in steps {
             end = step.end().unwrap_or(end);
             moves.push(match step {
-                Step::Preimage(end) => Move::Preimage(*end),
+                Step::Preimage(end) => {
+                    moves.push(Move::Preimage(*end));
+                    // Both ends of a link that is left are left as well.
+                    let is_left = context.is_left(*end).map(Box::new);
+                    moves.extend(is_left.map(|check| Move::Keep(check, None)));
+                    continue;
+                }
                 Step::Image(end) => Move::Image(*end),
                 Step::Keep(scope, test) => {
                     let inner = context.within(scope, end)?;
-                    // Conditions that all have to be true are separate filters.
+                    // Conditions that all have to be true are separate steps.
                     let parts = match &**test {
                         Test::Combine(Connective::And, parts) => parts,
                         test => std::slice::from_ref(test),
@@ -69,13 +75,13 @@ impl<'a> Route<'a> {
                     let context = context.within(&repeat.start, Kind::Object)?;
                     if context.depth(&repeat.origin)? != 0 {
                         let reason = "a repeated step has to start at the record it receives";
-                        return Err(QueryError::InvalidPlan(reason.into()));
+                        return Err(PlanError::Invalid(reason.into()));
                     }
                     let path = &repeat.path;
                     let route = Self::new(path.start, &path.steps, &context)?;
                     Move::Repeat(route, repeat.max_depth)
                 }
-                Step::Bind(_) => unreachable!("a query is divided at each `bind`"),
+                Step::Bind(_) => unreachable!("a path is divided where it binds a record"),
             });
         }
         Ok(Self { start, end, moves })
@@ -122,7 +128,7 @@ impl<'a> Route<'a> {
     /// Compares the times of events before the links that lead to them are
     /// read, wherever that is possible.
     ///
-    /// Filters can change places. So the comparison can follow at once after
+    /// Conditions can change places. So the comparison can follow at once after
     /// the step to the links, where it leaves a range of them.
     pub(super) fn narrow(mut self) -> Self {
         let mut moves = Vec::new();

@@ -61,8 +61,8 @@
 //! To count distinct endpoints, collect the handles into a
 //! [`HashSet`](std::collections::HashSet).
 //!
-//! [`Query`] finds records by following links and relations. It is under
-//! construction.
+//! [`Query`] finds records by following links and relations. [`Filter`]
+//! reduces a log to the part that matters for an analysis.
 //!
 //! # Reading fields
 //!
@@ -105,16 +105,21 @@
 //               holds all sets and functions, and image, preimage and set
 //               algebra work with them
 //   api/        the handles, one file per kind of record
-//   query/      api/ is what users write, plan/ decides how to answer it
-//               and run/ computes the result. path.rs connects them
+//   engine/     finds records along a path. path.rs says what to find, plan/
+//               decides how, and run/ does it with the algebra
+//   path/       what users write to describe records: steps and conditions
+//   query/      returns the records at the end of a path as a table
+//   filter/     reduces a log by rules, which are conditions of path/
 //   display/    how logs print, as tables
 //   io/         OCEL 2.0 and XES files: import/ (one reader per format,
 //               one set of rules for all) and export/ (one writer per format)
 //
 // Each layer only uses those below it: store/, then algebra/, then the
-// rest. Only algebra/ reads the files of a log. Everything above it asks
-// the Log. Only builder.rs uses store/ as well, to write a log, and io/ to
-// map the files that it imports.
+// rest. engine/ is below path/, and path/ below query/ and filter/, which
+// do not know each other.
+// Only algebra/ reads the files of a log. Everything above it asks the Log.
+// Only builder.rs uses store/ as well, to write a log, and io/ to map the
+// files that it imports.
 
 #![deny(rustdoc::broken_intra_doc_links)]
 
@@ -122,8 +127,11 @@ mod algebra;
 mod api;
 mod builder;
 mod display;
+mod engine;
+mod filter;
 pub mod io;
 mod ocel;
+pub mod path;
 pub mod query;
 mod store;
 mod value;
@@ -133,6 +141,8 @@ pub use api::{
     Link, Links, OType, OTypes, Object, Objects, Relation, Relations, Values,
 };
 pub use builder::{BuildError, OCELBuilder};
+pub use engine::PlanError;
+pub use filter::{Filter, FilterError};
 pub use ocel::OCEL;
 pub use query::{Query, QueryError};
 pub use value::{DataType, EffectiveTime, Timestamp, Value};

@@ -4,7 +4,7 @@ use super::binding::Binding;
 use super::field::Selector;
 use super::{EventVar, LinkVar, ObjectVar, RelationVar, Scalar, Scope, Steps, Values};
 use crate::Timestamp;
-use crate::query::path::{Operand, Owner, Property};
+use crate::engine::path::{Operand, Owner, Property};
 
 /// A record with an external ID: an event or an object.
 pub trait Identified {}
@@ -74,7 +74,7 @@ macro_rules! properties {
             /// # Examples
             ///
             /// ```
-            /// use oceldb::query::field;
+            /// use oceldb::path::field;
             /// use oceldb::{DataType, OCEL, Query, Timestamp, Value};
             ///
             /// let ocel = OCEL::builder()

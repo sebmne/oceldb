@@ -3,8 +3,8 @@
 use super::check::events_in_time;
 use super::rows::Rows;
 use crate::algebra::{Func, Interval, Key, Log, Ranks, Relation, Selection, Set};
-use crate::query::path::{End, Row};
-use crate::query::plan::{Move, Route};
+use crate::engine::path::{End, Row};
+use crate::engine::plan::{Move, Route};
 
 /// The records that each row leads to.
 type Reached = Relation<Row, Row>;

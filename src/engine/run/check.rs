@@ -5,8 +5,8 @@ use std::ops::{BitAnd, BitOr};
 
 use super::rows::Rows;
 use crate::algebra::{E, Interval, Key, Log, Ranks, Relation, Set, Truth};
-use crate::query::path::{Connective, Row};
-use crate::query::plan::{Check, Nearest, Test, TimeBound, Values};
+use crate::engine::path::{Connective, Row};
+use crate::engine::plan::{Check, Nearest, Test, TimeBound, Values};
 use crate::{Timestamp, Value};
 
 impl<'a> Check<'a> {
@@ -138,7 +138,7 @@ impl<'a> Nearest<'a> {
 
 impl<'a> TimeBound<'a> {
     /// The time to compare with, unless it is missing. The rows are those
-    /// around the filter that tests the event.
+    /// around the condition that tests the event.
     fn time(&self, rows: &Rows<'_>, row: Key<Row>, log: &'a Log) -> Option<Timestamp> {
         match self.outer.read(log, rows, row)?? {
             Value::Time(time) => Some(time),

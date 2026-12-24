@@ -29,7 +29,7 @@ logic marked as `todo!()`, and each step fills in some of it.
 - [x] Query API: separate what users write, planning and execution
 - [x] Query API: review the error messages. Reading a property after a step
       should name the right form with `filter(..).exists()`
-- [ ] Filter API, in the same way
+- [x] Filter API: rules for events, objects, links and relations
 - [ ] Store: make it mathematically more correct and simpler, once query
       and filter show what they need. Points noticed so far:
   - The functions between the sets exist twice, as `Span` for the record
@@ -76,10 +76,9 @@ The same operation works in relative paths and cardinality filters.
 
 ## 5. Build a sublog
 
-[`Filter::keep`](api.md#building-a-sublog-filter) accepts a traversal ending
-at events or objects. Each clause reads the original OCEL. `Filter::build()`
-writes the retained records and their surviving connections to an
-independent temporary store.
+A [`Filter`](api.md#building-a-sublog-filter) applies rules for events,
+objects, links and relations one after the other and writes the connected
+rest to an independent store.
 
 ## After the query engine rebuild
 
