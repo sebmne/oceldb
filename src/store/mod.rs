@@ -1,63 +1,107 @@
-//! The files of a log and the only code that writes them.
+//! The tables of a log, which everything else reads.
 //!
-//! A log is a directory of flat columns, which are mapped into memory. This
-//! module knows how a file is laid out and nothing about what is in it. The
-//! [`Log`](crate::algebra::Log) opens the files as sets and functions, and
-//! everything else asks the log.
+//! The [`Store`] has one field for each table, and a table one for each
+//! column. The columns lie in mapped files, so `store.events.time.get(row)`
+//! is a read from memory.
 //!
-//! `docs/storage.md` specifies the files, their order and the reasons for
-//! both. A change of the format changes [`MANIFEST`] and that document.
+//! | File          | Role                                               |
+//! |---------------|----------------------------------------------------|
+//! | `mod.rs`      | the `Store` and the values of fields               |
+//! | `tables.rs`   | which columns and groups each table has            |
+//! | `row.rs`      | one number type for each table                     |
+//! | `column.rs`   | a column, and the rows that belong to another row  |
+//! | `names.rs`    | texts that find their row                          |
+//! | `values.rs`   | where the values of the fields are                 |
+//! | `mapped.rs`   | slices and texts in mapped files, all `unsafe` code|
+//! | [`files`]     | the files: format, opening, checking and writing   |
 //!
-//! | File        | Role                                              |
-//! |-------------|---------------------------------------------------|
-//! | `disk.rs`   | mapped files and all `unsafe` operations          |
-//! | `column.rs` | `Column<T>` and `Strings`                         |
-//! | `values.rs` | `Values`: one column per data type                |
-//! | `index.rs`  | `NameIndex`: finds a name                         |
-//! | `build/`    | `Input`: the only code that writes a log          |
+//! Only [`files`] knows which files there are and what is in them. It fills
+//! the tables, and the code here never sees a path.
 
-mod build;
 mod column;
-mod disk;
-mod index;
+mod files;
+mod mapped;
+mod names;
+mod row;
+mod tables;
 mod values;
 
-use std::fs;
-use std::io;
-use std::path::Path;
+use std::ops::Range;
 
-pub use build::BuildError;
-pub(crate) use build::{Findings, Input};
-pub(crate) use column::{Column, Strings, invalid};
+use tempfile::TempDir;
+
+use crate::{Timestamp, Value};
+pub use files::BuildError;
+pub(crate) use files::{Findings, Input};
 #[cfg(any(feature = "json", feature = "xml"))]
-pub(crate) use disk::Mapped;
-pub(crate) use index::NameIndex;
-pub(crate) use values::Values;
+pub(crate) use mapped::Mapped;
+use names::Names;
+pub(crate) use row::*;
+pub(crate) use tables::Fields;
+use tables::{Changes, Events, Links, Objects, Relations};
+use values::{EventValues, ObjectValues};
 
-/// Identifies the complete native format, including index probe rules.
-///
-/// Change the version when a reader would interpret any existing column
-/// differently, even if widths and filenames stay the same.
-const MANIFEST: &str = "oceldb 3\n";
+/// All tables of a log.
+pub(crate) struct Store {
+    pub(crate) activities: Names<ActivityRow>,
+    pub(crate) otypes: Names<OTypeRow>,
+    pub(crate) qualifiers: Names<QualifierRow>,
+    pub(crate) events: Events,
+    pub(crate) objects: Objects,
+    pub(crate) links: Links,
+    pub(crate) relations: Relations,
+    pub(crate) event_fields: Fields<ActivityRow, EventFieldRow>,
+    pub(crate) object_fields: Fields<OTypeRow, ObjectFieldRow>,
+    pub(crate) changes: Changes,
+    event_values: EventValues,
+    object_values: ObjectValues,
+    /// Deletes the files of a temporary log when it is dropped.
+    _temporary: Option<TempDir>,
+}
 
-/// Enables cross-column checks and UTF-8 validation with debug assertions.
-///
-/// All builds check the manifest and structural constraints such as file
-/// alignment, matching column lengths and field type tags. Other invariants
-/// depend on the writer and on file immutability. See [`disk`].
-pub(crate) const VERIFY: bool = cfg!(debug_assertions);
+impl Store {
+    /// The value of a field of the event's activity, if it has one.
+    #[inline(always)]
+    pub(crate) fn event_value(&self, event: EventRow, field: EventFieldRow) -> Option<Value<'_>> {
+        let data_type = self.event_fields.data_type.get(field);
+        self.event_values.get(event, field, data_type)
+    }
 
-/// Marks an absent optional position, such as a link without qualifier.
-pub(crate) const NONE: u32 = u32::MAX;
+    /// The changes of a field of the object's type, ordered by time.
+    #[inline(always)]
+    pub(crate) fn history(&self, object: ObjectRow, field: ObjectFieldRow) -> Range<ChangeRow> {
+        // Objects are sorted by type, so this is its place in the type.
+        let objects = &self.objects;
+        let first = objects.by_otype.get(objects.otype.get(object)).start;
+        self.object_values
+            .history(field, object.pos() - first.pos())
+    }
 
-/// Refuses a directory that is no log of this format.
-pub(crate) fn check_format(dir: &Path) -> io::Result<()> {
-    let manifest = dir.join("manifest");
-    match fs::read_to_string(&manifest)? == MANIFEST {
-        true => Ok(()),
-        false => Err(invalid(
-            &manifest,
-            "not an oceldb store of format version 3",
-        )),
+    /// The value that a field gets by a change.
+    #[inline(always)]
+    pub(crate) fn changed_value(&self, change: ChangeRow, field: ObjectFieldRow) -> Value<'_> {
+        let data_type = self.object_fields.data_type.get(field);
+        self.object_values.get(change, field, data_type)
+    }
+
+    /// The last value that a field got until `time`.
+    #[inline(always)]
+    pub(crate) fn value_at(
+        &self,
+        object: ObjectRow,
+        field: ObjectFieldRow,
+        time: Timestamp,
+    ) -> Option<Value<'_>> {
+        let history = self.history(object, field);
+        let first = history.start.pos();
+        let (times, time) = (self.changes.time.slice(history), time.as_unix_micros());
+        // Counting a short history is faster than a binary search, which
+        // has to wait for each step before it can read the next time.
+        let past: u32 = match times.len() {
+            ..=128 => times.iter().map(|&at| u32::from(at <= time)).sum(),
+            _ => times.partition_point(|&at| at <= time) as u32,
+        };
+        let last = ChangeRow::at(first + past.checked_sub(1)?);
+        Some(self.changed_value(last, field))
     }
 }

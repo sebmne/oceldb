@@ -43,8 +43,7 @@ const MAX_DEPTH: usize = 16;
 /// memory.
 pub(super) fn read_file(path: &Path, case_type: &str, rules: &mut Rules) -> Result {
     let bytes = Mapped::<u8>::open(path)?;
-    let bytes = bytes.as_slice();
-    let mut scan = Pass::new(bytes, Scan::new(rules));
+    let mut scan = Pass::new(&bytes, Scan::new(rules));
     scan.log()?;
     let (cases, objects) = scan.sink.declare(case_type)?;
     let load = Load {
@@ -54,7 +53,7 @@ pub(super) fn read_file(path: &Path, case_type: &str, rules: &mut Rules) -> Resu
         objects,
         events: HashMap::new(),
     };
-    Pass::new(bytes, load).log()
+    Pass::new(&bytes, load).log()
 }
 
 /// An attribute of a case or event.

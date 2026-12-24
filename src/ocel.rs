@@ -4,8 +4,8 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::algebra::Log;
 use crate::io::import::{ImportError, Importer};
+use crate::store::Store;
 use crate::{Activities, Activity, Event, Events, OCELBuilder, OType, OTypes, Object, Objects};
 
 /// An immutable log backed by memory-mapped columns.
@@ -40,7 +40,7 @@ use crate::{Activities, Activity, Event, Events, OCELBuilder, OType, OTypes, Obj
 /// ```
 #[derive(Clone)]
 pub struct OCEL {
-    pub(crate) log: Arc<Log>,
+    pub(crate) store: Arc<Store>,
 }
 
 impl OCEL {
@@ -188,7 +188,7 @@ impl OCEL {
     #[inline]
     pub fn open(dir: impl AsRef<Path>) -> io::Result<Self> {
         Ok(Self {
-            log: Arc::new(Log::open(dir.as_ref())?),
+            store: Arc::new(Store::open(dir.as_ref())?),
         })
     }
 
@@ -248,7 +248,7 @@ impl OCEL {
     pub fn events(&self) -> Events<'_> {
         Events {
             ocel: self,
-            keys: self.log.events.iter(),
+            rows: self.store.events.id.rows(),
         }
     }
 
@@ -272,8 +272,8 @@ impl OCEL {
     /// ```
     #[inline]
     pub fn event(&self, id: &str) -> Option<Event<'_>> {
-        let key = self.log.event_id.find(id)?;
-        Some(Event { ocel: self, key })
+        let row = self.store.events.id.find(id)?;
+        Some(Event { ocel: self, row })
     }
 
     /// Returns all objects grouped by type.
@@ -300,7 +300,7 @@ impl OCEL {
     pub fn objects(&self) -> Objects<'_> {
         Objects {
             ocel: self,
-            keys: self.log.objects.iter(),
+            rows: self.store.objects.id.rows(),
         }
     }
 
@@ -322,8 +322,8 @@ impl OCEL {
     /// ```
     #[inline]
     pub fn object(&self, id: &str) -> Option<Object<'_>> {
-        let key = self.log.object_id.find(id)?;
-        Some(Object { ocel: self, key })
+        let row = self.store.objects.id.find(id)?;
+        Some(Object { ocel: self, row })
     }
 
     /// Returns all activities, in the order they were first mentioned to
@@ -351,7 +351,7 @@ impl OCEL {
     pub fn activities(&self) -> Activities<'_> {
         Activities {
             ocel: self,
-            keys: self.log.activities.iter(),
+            rows: self.store.activities.rows(),
         }
     }
 
@@ -373,8 +373,8 @@ impl OCEL {
     /// ```
     #[inline]
     pub fn activity(&self, name: &str) -> Option<Activity<'_>> {
-        let key = self.log.activity_name.find(name)?;
-        Some(Activity { ocel: self, key })
+        let row = self.store.activities.find(name)?;
+        Some(Activity { ocel: self, row })
     }
 
     /// Returns all object types, in the order they were first mentioned to
@@ -402,7 +402,7 @@ impl OCEL {
     pub fn otypes(&self) -> OTypes<'_> {
         OTypes {
             ocel: self,
-            keys: self.log.otypes.iter(),
+            rows: self.store.otypes.rows(),
         }
     }
 
@@ -424,7 +424,7 @@ impl OCEL {
     /// ```
     #[inline]
     pub fn otype(&self, name: &str) -> Option<OType<'_>> {
-        let key = self.log.otype_name.find(name)?;
-        Some(OType { ocel: self, key })
+        let row = self.store.otypes.find(name)?;
+        Some(OType { ocel: self, row })
     }
 }

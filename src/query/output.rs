@@ -7,19 +7,19 @@ use arrow_array::{
 };
 
 use super::{QueryError, RecordBatch};
-use crate::algebra::{Key, Log};
 use crate::engine::Answer;
-use crate::engine::path::{Kind, Row};
+use crate::expr::language::Kind;
+use crate::store::{Row, Store};
 use crate::{DataType, Timestamp, Value};
 
-pub(super) fn batch(answer: &Answer<'_>, log: &Log) -> Result<RecordBatch, QueryError> {
+pub(super) fn batch(answer: &Answer<'_>, store: &Store) -> Result<RecordBatch, QueryError> {
     let mut columns: Vec<(String, ArrayRef, bool)> = Vec::new();
     for (i, part) in answer.parts.iter().enumerate() {
         let full = |name: &str| match part.name {
             Some(prefix) => format!("{prefix}.{name}"),
             None => name.to_owned(),
         };
-        let arrays = arrays(log, part.kind, answer.records(i));
+        let arrays = arrays(store, part.kind, answer.records(i));
         for (&name, array) in part.kind.columns().iter().zip(arrays) {
             columns.push((full(name), array, name == "qualifier"));
         }
@@ -33,43 +33,50 @@ pub(super) fn batch(answer: &Answer<'_>, log: &Log) -> Result<RecordBatch, Query
 
 /// The arrays for [`Kind::columns`]. Reading each column on its own is faster
 /// than asking for one property at a time.
-fn arrays(log: &Log, kind: Kind, records: &[Key<Row>]) -> Vec<ArrayRef> {
+fn arrays(store: &Store, kind: Kind, records: &[u32]) -> Vec<ArrayRef> {
+    let Store {
+        activities,
+        otypes,
+        qualifiers,
+        ..
+    } = store;
+    let Store {
+        events,
+        objects,
+        links,
+        relations,
+        ..
+    } = store;
     match kind {
         Kind::Event => vec![
-            text(records, |e| log.event_id(e)),
-            text(records, |e| log.activity_name(log.activity(e))),
-            times(keys(records).map(|e| Some(log.time(e)))),
+            text(records, |e| events.id.get(e)),
+            text(records, |e| activities.get(events.activity.get(e))),
+            times(rows(records).map(|e| Some(events.time.get(e)))),
         ],
         Kind::Object => vec![
-            text(records, |o| log.object_id(o)),
-            text(records, |o| log.otype_name(log.otype(o))),
+            text(records, |o| objects.id.get(o)),
+            text(records, |o| otypes.get(objects.otype.get(o))),
         ],
-        Kind::Link => {
-            let qualifiers = keys(records).map(|l| log.link_qualifier(l));
-            vec![
-                text(records, |l| log.event_id(log.event(l))),
-                text(records, |l| log.object_id(log.object(l))),
-                labels(qualifiers.map(|q| Some(log.qualifier_name(q?)))),
-            ]
-        }
-        Kind::Relation => {
-            let qualifiers = keys(records).map(|r| log.relation_qualifier(r));
-            vec![
-                text(records, |r| log.object_id(log.source(r))),
-                text(records, |r| log.object_id(log.target(r))),
-                labels(qualifiers.map(|q| Some(log.qualifier_name(q?)))),
-            ]
-        }
+        Kind::Link => vec![
+            text(records, |l| events.id.get(links.event.get(l))),
+            text(records, |l| objects.id.get(links.object.get(l))),
+            labels(rows(records).map(|l| Some(qualifiers.get(links.qualifier.get(l)?)))),
+        ],
+        Kind::Relation => vec![
+            text(records, |r| objects.id.get(relations.source.get(r))),
+            text(records, |r| objects.id.get(relations.target.get(r))),
+            labels(rows(records).map(|r| Some(qualifiers.get(relations.qualifier.get(r)?)))),
+        ],
     }
 }
 
-/// The records as those of their kind.
-fn keys<X>(records: &[Key<Row>]) -> impl Iterator<Item = Key<X>> {
-    records.iter().map(|x| Key::at(x.pos()))
+/// The records as rows of the table for their kind.
+fn rows<R: Row>(records: &[u32]) -> impl Iterator<Item = R> {
+    records.iter().map(|&x| R::at(x))
 }
 
-fn text<'a, X>(records: &[Key<Row>], read: impl Fn(Key<X>) -> &'a str) -> ArrayRef {
-    Arc::new(LargeStringArray::from_iter_values(keys(records).map(read)))
+fn text<'a, R: Row>(records: &[u32], read: impl Fn(R) -> &'a str) -> ArrayRef {
+    Arc::new(LargeStringArray::from_iter_values(rows(records).map(read)))
 }
 
 fn labels<'a>(values: impl Iterator<Item = Option<&'a str>>) -> ArrayRef {

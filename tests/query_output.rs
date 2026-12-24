@@ -5,7 +5,7 @@ use arrow_array::{
     TimestampMicrosecondArray,
 };
 use arrow_schema::{DataType as ArrowType, TimeUnit};
-use oceldb::path::{binding, field};
+use oceldb::expr::{binding, field};
 use oceldb::{DataType, EffectiveTime, OCEL, PlanError, Query, QueryError, Timestamp, Value};
 
 fn time(t: i64) -> Timestamp {

@@ -98,40 +98,36 @@
 //   builder.rs  OCELBuilder: collects records, has store/ write them and
 //               opens the result
 //   value.rs    Value, DataType, Timestamp and EffectiveTime
-//   store/      the files of a log: columns, texts, name indexes, and
-//               build/, the only code that writes them (sorting on disk
-//               past its limit)
-//   algebra/    the mathematics of docs/foundations.md on top of these files. Log
-//               holds all sets and functions, and image, preimage and set
-//               algebra work with them
+//   store/      the tables of a log. Everything else reads their columns
+//               directly. files/ opens, checks and writes the files, and
+//               sorts on disk past its limit
 //   api/        the handles, one file per kind of record
-//   engine/     finds records along a path. path.rs says what to find, plan/
-//               decides how, and run/ does it with the algebra
-//   path/       what users write to describe records: steps and conditions
+//   expr/       what users write to describe records: steps and conditions.
+//               language.rs is what they write it in, as plain data
+//   engine/     finds what this language describes: first a logical plan,
+//               then a physical one, and then the records
 //   query/      returns the records at the end of a path as a table
-//   filter/     reduces a log by rules, which are conditions of path/
+//   filter/     reduces a log by rules, which select records like a query
 //   display/    how logs print, as tables
 //   io/         OCEL 2.0 and XES files: import/ (one reader per format,
 //               one set of rules for all) and export/ (one writer per format)
 //
-// Each layer only uses those below it: store/, then algebra/, then the
-// rest. engine/ is below path/, and path/ below query/ and filter/, which
-// do not know each other.
-// Only algebra/ reads the files of a log. Everything above it asks the Log.
-// Only builder.rs uses store/ as well, to write a log, and io/ to map the
-// files that it imports.
+// Each layer only uses those below it. engine/ is on top of store/ and only
+// knows expr/language.rs of what is above it. query/ and filter/ do not know
+// each other.
+// Only store/files/ knows which files there are. The rest sees tables, so
+// another file format changes nothing else.
 
 #![deny(rustdoc::broken_intra_doc_links)]
 
-mod algebra;
 mod api;
 mod builder;
 mod display;
 mod engine;
-mod filter;
+pub mod expr;
+pub mod filter;
 pub mod io;
 mod ocel;
-pub mod path;
 pub mod query;
 mod store;
 mod value;

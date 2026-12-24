@@ -1,0 +1,177 @@
+//! What a path can see of a log.
+//!
+//! The store has one type for the rows of each table. A path only knows at
+//! run time which table it reads, so here all rows are plain numbers.
+
+use std::ops::Range;
+
+use bytemuck::cast_slice;
+
+use super::records::Records;
+use super::{Set, Sublog};
+use crate::expr::language::{End, Kind};
+use crate::store::{Row, Rows, Store};
+
+/// A row of a table that is only known at run time.
+impl Row for u32 {
+    #[inline(always)]
+    fn at(pos: u32) -> Self {
+        pos
+    }
+
+    #[inline(always)]
+    fn pos(self) -> u32 {
+        self
+    }
+}
+
+/// A log, or only a part of it.
+#[derive(Clone, Copy)]
+pub(super) struct View<'a> {
+    pub(super) store: &'a Store,
+    /// The part that a path can use, or `None` for all of it.
+    pub(super) left: Option<&'a Sublog>,
+}
+
+impl<'a> View<'a> {
+    /// The number of rows of the table for this kind of record.
+    pub(super) fn count(self, kind: Kind) -> usize {
+        match kind {
+            Kind::Event => self.store.events.id.len(),
+            Kind::Object => self.store.objects.id.len(),
+            Kind::Link => self.store.links.event.as_slice().len(),
+            Kind::Relation => self.store.relations.source.as_slice().len(),
+        }
+    }
+
+    /// All records of a kind.
+    pub(super) fn all(self, kind: Kind) -> Records {
+        match self.left {
+            None => Records::All(self.count(kind) as u32),
+            Some(left) => Records::Many(match kind {
+                Kind::Event => left.events.clone(),
+                Kind::Object => left.objects.clone(),
+                Kind::Link => left.links.clone(),
+                Kind::Relation => left.relations.clone(),
+            }),
+        }
+    }
+
+    /// The links or relations with such an end that a path can use, or
+    /// `None` for all of them.
+    #[inline]
+    pub(super) fn left(self, end: End) -> Option<&'a Set> {
+        self.left.map(|left| match end {
+            End::Event | End::Object => &left.links,
+            End::Source | End::Target => &left.relations,
+        })
+    }
+
+    /// The record at one end of every link or relation.
+    #[inline]
+    pub(super) fn ends(self, end: End) -> &'a [u32] {
+        let (links, relations) = (&self.store.links, &self.store.relations);
+        match end {
+            End::Event => cast_slice(links.event.as_slice()),
+            End::Object => cast_slice(links.object.as_slice()),
+            End::Source => cast_slice(relations.source.as_slice()),
+            End::Target => cast_slice(relations.target.as_slice()),
+        }
+    }
+
+    /// The links or relations of every record at one end.
+    #[inline]
+    pub(super) fn groups(self, end: End) -> Groups<'a> {
+        let (links, relations) = (&self.store.links, &self.store.relations);
+        let (offsets, rows, others) = match end {
+            End::Event => (
+                cast_slice(links.by_event.offsets()),
+                None,
+                self.ends(End::Object),
+            ),
+            End::Object => (
+                links.by_object.offsets(),
+                Some(cast_slice(links.by_object.rows())),
+                cast_slice(&links.event_by_object),
+            ),
+            End::Source => (
+                cast_slice(relations.by_source.offsets()),
+                None,
+                self.ends(End::Target),
+            ),
+            End::Target => (
+                relations.by_target.offsets(),
+                Some(cast_slice(relations.by_target.rows())),
+                cast_slice(&relations.source_by_target),
+            ),
+        };
+        Groups {
+            offsets,
+            rows,
+            others,
+        }
+    }
+
+    /// The events of an activity or the objects of a type.
+    pub(super) fn members(self, kind: Kind, code: u32) -> Rows<'a, u32> {
+        match kind {
+            Kind::Event => {
+                let events = self.store.events.by_activity.get(Row::at(code));
+                Rows::from(cast_slice::<_, u32>(events))
+            }
+            Kind::Object => {
+                let objects = self.store.objects.by_otype.get(Row::at(code));
+                Rows::from(objects.start.pos()..objects.end.pos())
+            }
+            _ => unreachable!("qualifiers have no list of their records"),
+        }
+    }
+}
+
+/// The links or relations of every record, one group after the other.
+#[derive(Clone, Copy)]
+pub(super) struct Groups<'a> {
+    /// The places of each group.
+    offsets: &'a [u32],
+    /// The link or relation at each place, or `None` if it is the place.
+    rows: Option<&'a [u32]>,
+    /// The record at its other end.
+    others: &'a [u32],
+}
+
+impl<'a> Groups<'a> {
+    #[inline]
+    pub(super) fn places(self, x: u32) -> Range<usize> {
+        self.offsets[x as usize] as usize..self.offsets[x as usize + 1] as usize
+    }
+
+    /// The links or relations of a record.
+    #[inline]
+    pub(super) fn rows(self, x: u32) -> Rows<'a, u32> {
+        let places = self.places(x);
+        match self.rows {
+            Some(rows) => Rows::from(&rows[places]),
+            None => Rows::from(places.start as u32..places.end as u32),
+        }
+    }
+
+    /// The records at the other ends of these places.
+    #[inline]
+    pub(super) fn others(self, places: Range<usize>) -> &'a [u32] {
+        &self.others[places]
+    }
+
+    /// The same for the links or relations that are left.
+    #[inline]
+    pub(super) fn others_left(self, places: Range<usize>, left: &Set) -> impl Iterator<Item = u32> {
+        let row = move |place| self.rows.map_or(place as u32, |rows| rows[place]);
+        let places = places.filter(move |&place| left.contains(row(place)));
+        places.map(move |place| self.others[place])
+    }
+
+    /// The average size of a group, rounded up.
+    pub(super) fn average(self) -> usize {
+        let groups = self.offsets.len() - 1;
+        self.others.len().div_ceil(groups.max(1))
+    }
+}

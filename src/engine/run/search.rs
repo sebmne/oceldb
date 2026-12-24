@@ -1,0 +1,232 @@
+//! Follows a route from one record until the answer is certain.
+
+use std::ops::Range;
+
+use rapidhash::RapidHashSet;
+
+use super::read::time;
+use crate::engine::physical::{Goal, Match, Move, Route, TimeBound};
+use crate::engine::view::{Groups, View};
+use crate::expr::language::Kind;
+use crate::store::Row;
+
+impl<'a> Match<'a> {
+    pub(super) fn is_in_range(&self, count: usize) -> bool {
+        let Goal::Count(min, max) = self.goal else {
+            unreachable!("nothing else is counted")
+        };
+        (min..=max).contains(&count) == self.wanted
+    }
+
+    /// Whether it is true for the record at its depth.
+    pub(super) fn holds(&self, env: &mut Vec<u32>, view: View<'a>) -> bool {
+        let route = &self.route;
+        let x = env[env.len() - 1 - self.depth];
+        let answer = match &self.goal {
+            Goal::Any => match route.memo.starts.get() {
+                Some(starts) => starts.contains(x),
+                None => Search::new(route, None, view).run(x, env) != 0,
+            },
+            Goal::Nearest(i, bound) => {
+                let search = Search::new(route, Some((*i, bound)), view);
+                let event = search.event(search.run(x, env));
+                event.is_some_and(|event| {
+                    let outer = time(&bound.outer, env, view.store);
+                    let event = view.store.events.time.get(Row::at(event));
+                    outer.is_some_and(|outer| bound.holds(event, outer))
+                })
+            }
+            Goal::Count(..) => {
+                let outer = env.clone();
+                let load = |env: &mut Vec<u32>, _| env.extend(&outer);
+                let mut count = 0;
+                route.follow(vec![(0, x)], &load, view, &mut |ends| count += ends.len());
+                return self.is_in_range(count);
+            }
+        };
+        answer == self.wanted
+    }
+}
+
+/// Follows a route from one record.
+struct Search<'s, 'a> {
+    route: &'s Route<'a>,
+    /// The place in the route at which the first or last event is wanted.
+    nearest: Option<(usize, &'s TimeBound<'a>)>,
+    view: View<'a>,
+}
+
+impl<'s, 'a> Search<'s, 'a> {
+    fn new(
+        route: &'s Route<'a>,
+        nearest: Option<(usize, &'s TimeBound<'a>)>,
+        view: View<'a>,
+    ) -> Self {
+        Self {
+            route,
+            nearest,
+            view,
+        }
+    }
+
+    /// Zero if the route from this record leads nowhere. Otherwise one, or
+    /// the rank of the nearest event.
+    fn run(&self, x: u32, env: &mut Vec<u32>) -> u32 {
+        self.from(0, x, env, &mut Seen::default())
+    }
+
+    /// Events that are nearer have a higher rank, from one on.
+    fn rank(&self, event: u32, bound: &TimeBound<'_>) -> u32 {
+        match bound.is_later {
+            true => event + 1,
+            false => self.view.count(Kind::Event) as u32 - event,
+        }
+    }
+
+    /// The event with this rank, if it is not zero.
+    fn event(&self, rank: u32) -> Option<u32> {
+        let (_, bound) = self.nearest?;
+        let before = rank.checked_sub(1)?;
+        Some(match bound.is_later {
+            true => before,
+            false => self.view.count(Kind::Event) as u32 - rank,
+        })
+    }
+
+    fn from(&self, i: usize, x: u32, env: &mut Vec<u32>, seen: &mut Seen) -> u32 {
+        let rest = self.rest(i, x, env, seen);
+        match self.nearest {
+            Some((place, bound)) if place == i && rest != 0 => self.rank(x, bound),
+            _ => rest,
+        }
+    }
+
+    fn rest(&self, i: usize, x: u32, env: &mut Vec<u32>, seen: &mut Seen) -> u32 {
+        let (Route { moves, memo, .. }, view) = (self.route, self.view);
+        let Some(step) = moves.get(i) else { return 1 };
+        if let Move::Keep(condition) = step {
+            return match condition.on(x, env, view) {
+                true => self.from(i + 1, x, env, seen),
+                false => 0,
+            };
+        }
+        // The last move is quick to repeat, and a record that is only tested
+        // once needs no memory.
+        let is_last = i + 1 == moves.len();
+        let is_shared = i >= memo.closed && !is_last && (i > 0 || env.len() > 1);
+        let memo = is_shared.then(|| &memo.found[i]);
+        match memo {
+            Some(memo) => {
+                if let Some(found) = memo.get(x) {
+                    return found;
+                }
+            }
+            None if i > 0 && !is_last && !seen.insert((i as u32, x)) => return 0,
+            None => {}
+        }
+        let needs_all = self.needs_all(i);
+        let mut best = 0;
+        step.next(x, env, view, |y, env| {
+            best = best.max(self.from(i + 1, y, env, seen));
+            best != 0 && !needs_all
+        });
+        if let Some(memo) = memo {
+            memo.set(x, best, view.count(self.route.kind_before(i)));
+        }
+        best
+    }
+
+    /// Whether the first way that works at this move may not be the best one.
+    fn needs_all(&self, i: usize) -> bool {
+        let Some((place, bound)) = self.nearest.filter(|&(place, _)| i < place) else {
+            return false;
+        };
+        // The events of a record are in the order of their time, so the first
+        // one that fits is the earliest.
+        let between = &self.route.moves[i + 1..place];
+        bound.is_later || between.iter().any(|step| !matches!(step, Move::Keep(_)))
+    }
+}
+
+/// Records that a search has seen at a move, few or many.
+#[derive(Default)]
+struct Seen {
+    few: Vec<(u32, u32)>,
+    many: RapidHashSet<(u32, u32)>,
+}
+
+impl Seen {
+    fn insert(&mut self, x: (u32, u32)) -> bool {
+        // Reading a short list is faster than hashing.
+        if self.few.len() < 24 {
+            let is_new = !self.few.contains(&x);
+            if is_new {
+                self.few.push(x);
+            }
+            return is_new;
+        }
+        if self.many.is_empty() {
+            self.many.extend(&self.few);
+        }
+        self.many.insert(x)
+    }
+}
+
+impl<'a> Move<'a> {
+    /// Visits the records after this move, some of them more than once,
+    /// until `visit` returns true.
+    #[inline]
+    pub(super) fn next(
+        &self,
+        x: u32,
+        env: &mut Vec<u32>,
+        view: View<'a>,
+        mut visit: impl FnMut(u32, &mut Vec<u32>) -> bool,
+    ) {
+        match self {
+            Self::Out(end) => {
+                let left = view.left(*end);
+                let mut links = view.groups(*end).rows(x);
+                links.any(|l| left.is_none_or(|left| left.contains(l)) && visit(l, env));
+            }
+            Self::To(end) => {
+                visit(view.ends(*end)[x as usize], env);
+            }
+            Self::Hop(from, bounds) => {
+                let links = view.groups(*from);
+                let mut places = links.places(x);
+                for bound in bounds {
+                    let Some(outer) = time(&bound.outer, env, view.store) else {
+                        return;
+                    };
+                    places = within(places, links, bound, |event| {
+                        bound.holds(view.store.events.time.get(Row::at(event)), outer)
+                    });
+                }
+                match view.left(*from) {
+                    None => links.others(places).iter().any(|&y| visit(y, env)),
+                    Some(left) => links.others_left(places, left).any(|y| visit(y, env)),
+                };
+            }
+            Self::Keep(_) => unreachable!("a condition leads nowhere"),
+            Self::Repeat(route, max) => {
+                let found = route.repeated(vec![x], *max, env, view);
+                found.into_iter().any(|y| visit(y, env));
+            }
+        }
+    }
+}
+
+/// The places of the events of an object that are within a bound.
+fn within(
+    places: Range<usize>,
+    links: Groups<'_>,
+    bound: &TimeBound<'_>,
+    holds: impl Fn(u32) -> bool,
+) -> Range<usize> {
+    let events = links.others(places.clone());
+    match bound.is_later {
+        true => places.start + events.partition_point(|&event| !holds(event))..places.end,
+        false => places.start..places.start + events.partition_point(|&event| holds(event)),
+    }
+}

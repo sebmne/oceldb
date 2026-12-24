@@ -3,8 +3,8 @@
 //! [`Values`] visits fields on a record. [`History`] visits assignments
 //! to one object field over time. Both iterators borrow the log.
 
-use crate::algebra::{E, FE, FO, Fibre, H, Key, Log, O};
 use crate::api::field::AnyField;
+use crate::store::{ChangeRow, EventFieldRow, EventRow, ObjectFieldRow, ObjectRow, Rows, Store};
 use crate::{EffectiveTime, Field, OCEL, Timestamp, Value};
 
 /// An iterator over assigned `(Field, Value)` pairs in declaration order.
@@ -41,12 +41,12 @@ pub struct Values<'a> {
 /// The remaining declarations and the record's rank within their owner.
 enum Record<'a> {
     Event {
-        fields: Fibre<'a, FE>,
-        event: Key<E>,
+        fields: Rows<'a, EventFieldRow>,
+        event: EventRow,
     },
     Object {
-        fields: Fibre<'a, FO>,
-        object: Key<O>,
+        fields: Rows<'a, ObjectFieldRow>,
+        object: ObjectRow,
         time: Timestamp,
     },
 }
@@ -54,16 +54,20 @@ enum Record<'a> {
 impl<'a> Values<'a> {
     /// The fields of the event's activity.
     #[inline]
-    pub(crate) fn of_event(ocel: &'a OCEL, event: Key<E>) -> Self {
-        let fields = ocel.log.event_fields.owner.fibre(ocel.log.activity(event));
+    pub(crate) fn of_event(ocel: &'a OCEL, event: EventRow) -> Self {
+        let store = &ocel.store;
+        let activity = store.events.activity.get(event);
+        let fields = store.event_fields.by_owner.get(activity).into();
         let record = Record::Event { fields, event };
         Self { ocel, record }
     }
 
     /// Fixes one query time for all fields of the object.
     #[inline]
-    pub(crate) fn of_object(ocel: &'a OCEL, object: Key<O>, time: Timestamp) -> Self {
-        let fields = ocel.log.object_fields.owner.fibre(ocel.log.otype(object));
+    pub(crate) fn of_object(ocel: &'a OCEL, object: ObjectRow, time: Timestamp) -> Self {
+        let store = &ocel.store;
+        let otype = store.objects.otype.get(object);
+        let fields = store.object_fields.by_owner.get(otype).into();
         let record = Record::Object {
             fields,
             object,
@@ -78,11 +82,11 @@ impl<'a> Iterator for Values<'a> {
 
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
-        let log = &self.ocel.log;
-        let (key, value) = match &mut self.record {
+        let store = &self.ocel.store;
+        let (row, value) = match &mut self.record {
             Record::Event { fields, event } => loop {
                 let f = fields.next()?;
-                if let Some(v) = log.event_value(*event, f) {
+                if let Some(v) = store.event_value(*event, f) {
                     break (AnyField::Event(f), v);
                 }
             },
@@ -92,14 +96,14 @@ impl<'a> Iterator for Values<'a> {
                 time,
             } => loop {
                 let f = fields.next()?;
-                if let Some(v) = log.value_at(*object, f, *time) {
+                if let Some(v) = store.value_at(*object, f, *time) {
                     break (AnyField::Object(f), v);
                 }
             },
         };
         let field = Field {
             ocel: self.ocel,
-            key,
+            row,
         };
         Some((field, value))
     }
@@ -130,8 +134,9 @@ impl<'a> Iterator for Values<'a> {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct History<'a> {
-    pub(crate) log: &'a Log,
-    pub(crate) assignments: Fibre<'a, H>,
+    pub(crate) store: &'a Store,
+    pub(crate) field: ObjectFieldRow,
+    pub(crate) changes: Rows<'a, ChangeRow>,
 }
 
 impl<'a> Iterator for History<'a> {
@@ -139,13 +144,14 @@ impl<'a> Iterator for History<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let h = self.assignments.next()?;
-        Some((self.log.at(h), self.log.object_value(h)))
+        let change = self.changes.next()?;
+        let value = self.store.changed_value(change, self.field);
+        Some((self.store.changes.time.get(change), value))
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.assignments.size_hint()
+        self.changes.size_hint()
     }
 }
 

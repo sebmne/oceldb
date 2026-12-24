@@ -1,7 +1,7 @@
 //! [`Relation`], an object–object relation (O2O), the iterator
 //! [`Relations`] and [`Direction`].
 
-use crate::algebra::{Key, O, R, With};
+use crate::store::{ObjectRow, Pairs, RelationRow};
 use crate::{OCEL, Object};
 
 /// Selects which endpoint of a relation must match the queried object.
@@ -46,8 +46,8 @@ pub enum Direction {
 #[derive(Clone, Copy)]
 pub struct Relation<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) key: Key<R>,
-    pub(crate) source: Key<O>,
+    pub(crate) row: RelationRow,
+    pub(crate) source: ObjectRow,
 }
 
 impl<'a> Relation<'a> {
@@ -56,7 +56,7 @@ impl<'a> Relation<'a> {
     pub fn source(self) -> Object<'a> {
         Object {
             ocel: self.ocel,
-            key: self.source,
+            row: self.source,
         }
     }
 
@@ -65,7 +65,7 @@ impl<'a> Relation<'a> {
     pub fn target(self) -> Object<'a> {
         Object {
             ocel: self.ocel,
-            key: self.ocel.log.target(self.key),
+            row: self.ocel.store.relations.target.get(self.row),
         }
     }
 
@@ -74,9 +74,9 @@ impl<'a> Relation<'a> {
     /// An empty qualifier, `Some("")`, is different from none.
     #[inline]
     pub fn qualifier(self) -> Option<&'a str> {
-        let log = &self.ocel.log;
-        let qualifier = log.relation_qualifier(self.key);
-        qualifier.map(|q| log.qualifier_name(q))
+        let store = &self.ocel.store;
+        let qualifier = store.relations.qualifier.get(self.row);
+        qualifier.map(|q| store.qualifiers.get(q))
     }
 }
 
@@ -86,7 +86,7 @@ impl<'a> Relation<'a> {
 /// relations follow source order, then insertion order at that source.
 pub struct Relations<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) relations: With<'a, R, O>,
+    pub(crate) relations: Pairs<'a, RelationRow, ObjectRow>,
 }
 
 impl<'a> Iterator for Relations<'a> {
@@ -94,9 +94,9 @@ impl<'a> Iterator for Relations<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Relation<'a>> {
-        let (key, source) = self.relations.next()?;
+        let (row, source) = self.relations.next()?;
         let ocel = self.ocel;
-        Some(Relation { ocel, key, source })
+        Some(Relation { ocel, row, source })
     }
 
     #[inline]

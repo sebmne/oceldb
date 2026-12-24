@@ -1,6 +1,6 @@
 //! [`Activity`], the type of an event, and the iterator [`Activities`].
 
-use crate::algebra::{A, Fibre, Key};
+use crate::store::{ActivityRow, Rows};
 use crate::{Events, Field, Fields, OCEL};
 
 /// A declaration shared by all events of one activity.
@@ -31,14 +31,14 @@ use crate::{Events, Field, Fields, OCEL};
 #[derive(Clone, Copy)]
 pub struct Activity<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) key: Key<A>,
+    pub(crate) row: ActivityRow,
 }
 
 impl<'a> Activity<'a> {
     /// Returns the activity's name.
     #[inline]
     pub fn name(self) -> &'a str {
-        self.ocel.log.activity_name(self.key)
+        self.ocel.store.activities.get(self.row)
     }
 
     /// Returns the events of this activity, in time order.
@@ -50,7 +50,7 @@ impl<'a> Activity<'a> {
     pub fn events(self) -> Events<'a> {
         Events {
             ocel: self.ocel,
-            keys: self.ocel.log.activity.fibre(self.key),
+            rows: self.ocel.store.events.by_activity.get(self.row).into(),
         }
     }
 
@@ -60,7 +60,7 @@ impl<'a> Activity<'a> {
     /// a value for them.
     #[inline]
     pub fn fields(self) -> Fields<'a> {
-        Fields::of_activity(self.ocel, self.key)
+        Fields::of_activity(self.ocel, self.row)
     }
 
     /// Looks up a field by name within this activity.
@@ -101,7 +101,7 @@ impl<'a> Activity<'a> {
 #[derive(Clone)]
 pub struct Activities<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) keys: Fibre<'a, A>,
+    pub(crate) rows: Rows<'a, ActivityRow>,
 }
 
 impl<'a> Iterator for Activities<'a> {
@@ -109,16 +109,16 @@ impl<'a> Iterator for Activities<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Activity<'a>> {
-        let key = self.keys.next()?;
+        let row = self.rows.next()?;
         Some(Activity {
             ocel: self.ocel,
-            key,
+            row,
         })
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.keys.size_hint()
+        self.rows.size_hint()
     }
 }
 

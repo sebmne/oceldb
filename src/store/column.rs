@@ -1,110 +1,172 @@
-//! Address stored values by their source position.
-//!
-//! A fixed-width column occupies one file. A string column uses one file
-//! for byte offsets and another for concatenated UTF-8. Both provide
-//! borrowed reads backed by [`super::disk`].
+//! The columns of a table.
 
-use std::fs;
-use std::io;
-use std::path::Path;
+use std::marker::PhantomData;
+use std::ops::Range;
 
 use bytemuck::Pod;
 
-use super::disk::{Mapped, StrColumn};
+use super::mapped::Mapped;
+use super::row::Row;
+use crate::{DataType, EffectiveTime, Timestamp};
 
-/// A column of fixed-width values, read in place from a mapped file.
-pub(crate) struct Column<T> {
-    values: Mapped<T>,
+/// One value for each row of a table.
+pub(crate) struct Column<R, V: Stored> {
+    values: Mapped<V::File>,
+    row: PhantomData<fn(R)>,
 }
 
-impl<T: Pod> Column<T> {
-    /// Writes a contiguous slice as fixed-width elements in native byte order.
-    pub(crate) fn write(path: &Path, values: &[T]) -> io::Result<()> {
-        fs::write(path, bytemuck::cast_slice::<T, u8>(values))
+impl<R: Row, V: Stored> Column<R, V> {
+    pub(super) fn new(values: Mapped<V::File>) -> Self {
+        let row = PhantomData;
+        Self { values, row }
     }
 
-    /// Maps a fixed-width column, rejecting invalid alignment or a partial element.
-    pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            values: Mapped::open(path)?,
-        })
+    #[inline(always)]
+    pub(crate) fn get(&self, row: R) -> V {
+        V::read(self.values[row.index()])
     }
 
-    /// Exposes the column in storage order for scans and range queries.
+    /// All values as they are in the file.
     #[inline]
-    pub(crate) fn as_slice(&self) -> &[T] {
-        self.values.as_slice()
+    pub(crate) fn as_slice(&self) -> &[V::File] {
+        &self.values
     }
 
-    /// Reads a value by its zero-based position.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the position is outside this column.
+    /// The values of consecutive rows as they are in the file.
     #[inline]
-    pub(crate) fn get(&self, i: u32) -> T {
-        self.as_slice()[i as usize]
-    }
-
-    /// Returns the element count derived from the mapped byte length.
-    #[inline]
-    pub(crate) fn len(&self) -> usize {
-        self.as_slice().len()
+    pub(crate) fn slice(&self, rows: Range<R>) -> &[V::File] {
+        &self.values[rows.start.index()..rows.end.index()]
     }
 }
 
-/// A column of strings: byte offsets into one shared text file.
-pub(crate) struct Strings {
-    column: StrColumn,
+/// How a value is stored in a column.
+pub(crate) trait Stored {
+    type File: Pod;
+
+    fn read(value: Self::File) -> Self;
+
+    #[inline(always)]
+    fn is_valid(_: Self::File) -> bool {
+        true
+    }
 }
 
-impl Strings {
-    /// Writes a small catalogue, including the final offset for empty inputs.
-    pub(crate) fn write<'s>(
-        dir: &Path,
-        name: &str,
-        values: impl IntoIterator<Item = &'s str>,
-    ) -> io::Result<()> {
-        let mut offsets = vec![0u64];
-        let mut bytes = Vec::new();
-        for value in values {
-            bytes.extend_from_slice(value.as_bytes());
-            offsets.push(bytes.len() as u64);
+impl<R: Row> Stored for R {
+    type File = R;
+
+    #[inline(always)]
+    fn read(row: R) -> R {
+        row
+    }
+}
+
+/// Stands for no row, such as the qualifier of a link without one.
+pub(super) const NONE: u32 = u32::MAX;
+
+impl<R: Row> Stored for Option<R> {
+    type File = u32;
+
+    #[inline(always)]
+    fn read(row: u32) -> Self {
+        (row != NONE).then(|| R::at(row))
+    }
+}
+
+impl Stored for Timestamp {
+    type File = i64;
+
+    #[inline(always)]
+    fn read(micros: i64) -> Self {
+        Self::from_unix_micros(micros)
+    }
+}
+
+/// The initial value has the smallest time.
+impl Stored for EffectiveTime {
+    type File = i64;
+
+    #[inline(always)]
+    fn read(micros: i64) -> Self {
+        match micros {
+            i64::MIN => Self::Initial,
+            _ => Self::At(Timestamp::from_unix_micros(micros)),
         }
-        Column::write(&dir.join(format!("{name}.offsets")), &offsets)?;
-        fs::write(dir.join(format!("{name}.bytes")), bytes)
-    }
-
-    /// Maps both files of a named string column relative to the same directory.
-    pub(crate) fn open(dir: &Path, name: &str) -> io::Result<Self> {
-        let offsets = dir.join(format!("{name}.offsets"));
-        let text = dir.join(format!("{name}.bytes"));
-        Ok(Self {
-            column: StrColumn::open(&offsets, &text)?,
-        })
-    }
-
-    /// Borrows the string at a zero-based position without allocating.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the position is outside this column.
-    #[inline]
-    pub(crate) fn get(&self, i: u32) -> &str {
-        self.column.get(i)
-    }
-
-    /// Returns the string count, excluding the terminal offset.
-    #[inline]
-    pub(crate) fn len(&self) -> usize {
-        self.column.len()
     }
 }
 
-/// Creates an invalid-data error that identifies the offending file or directory.
-pub(crate) fn invalid(path: &Path, why: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("{}: {why}", path.display()),
-    )
+impl Stored for DataType {
+    type File = u8;
+
+    #[inline(always)]
+    fn read(tag: u8) -> Self {
+        Self::ALL[tag as usize]
+    }
+
+    fn is_valid(tag: u8) -> bool {
+        (tag as usize) < Self::ALL.len()
+    }
+}
+
+/// The rows of a table that belong to each row `K` of another table. The
+/// table is sorted by it, so they lie next to each other.
+pub(crate) struct Ranges<K, R> {
+    /// Where the rows of each `K` start, and where the last ones end.
+    offsets: Mapped<R>,
+    key: PhantomData<fn(K)>,
+}
+
+impl<K: Row, R: Row> Ranges<K, R> {
+    pub(super) fn new(offsets: Mapped<R>) -> Self {
+        let key = PhantomData;
+        Self { offsets, key }
+    }
+
+    #[inline(always)]
+    pub(crate) fn get(&self, key: K) -> Range<R> {
+        self.offsets[key.index()]..self.offsets[key.index() + 1]
+    }
+
+    /// Where the rows of each `K` start, and where the last ones end.
+    #[inline]
+    pub(crate) fn offsets(&self) -> &[R] {
+        &self.offsets
+    }
+}
+
+/// The same for a table that is not sorted by it.
+pub(crate) struct Lists<K, R> {
+    /// Where the rows of each `K` are in `rows`.
+    offsets: Mapped<u32>,
+    rows: Mapped<R>,
+    key: PhantomData<fn(K)>,
+}
+
+impl<K: Row, R: Row> Lists<K, R> {
+    pub(super) fn new(offsets: Mapped<u32>, rows: Mapped<R>) -> Self {
+        let key = PhantomData;
+        Self { offsets, rows, key }
+    }
+
+    /// Where the rows of `key` are in [`Self::rows`].
+    #[inline(always)]
+    pub(crate) fn places(&self, key: K) -> Range<u32> {
+        self.offsets[key.index()]..self.offsets[key.index() + 1]
+    }
+
+    #[inline(always)]
+    pub(crate) fn get(&self, key: K) -> &[R] {
+        let Range { start, end } = self.places(key);
+        &self.rows[start as usize..end as usize]
+    }
+
+    /// All rows of the table, one group after the other.
+    #[inline]
+    pub(crate) fn rows(&self) -> &[R] {
+        &self.rows
+    }
+
+    #[inline]
+    pub(crate) fn offsets(&self) -> &[u32] {
+        &self.offsets
+    }
 }

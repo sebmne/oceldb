@@ -1,14 +1,13 @@
 //! [`OCELBuilder`]: builds a log from records, in any order.
 //!
 //! The builder collects its input for [`crate::store`], which sorts it and
-//! writes the files. The [`Log`] then opens them.
+//! writes the files. The [`Store`] then opens them.
 
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::algebra::Log;
-use crate::store::Input;
+use crate::store::{Input, Store};
 use crate::{DataType, EffectiveTime, OCEL, Timestamp, Value};
 
 pub use crate::store::BuildError;
@@ -288,8 +287,8 @@ impl OCELBuilder {
     /// Builds a temporary log and returns diagnostics for the import report.
     pub(crate) fn build_reporting(self) -> Result<(OCEL, Findings), BuildError> {
         let (dir, findings) = self.finish()?.write_temporary()?;
-        let log = Arc::new(Log::open_temporary(dir)?);
-        Ok((OCEL { log }, findings))
+        let store = Arc::new(Store::open_temporary(dir)?);
+        Ok((OCEL { store }, findings))
     }
 
     /// Validates the input and opens a persistent store in a new directory.

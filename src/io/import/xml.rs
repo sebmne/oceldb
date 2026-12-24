@@ -40,7 +40,7 @@ use crate::store::Mapped;
 /// loaded, so it may be larger than memory.
 pub(super) fn read_file(path: &Path, rules: &mut Rules) -> Result {
     let bytes = Mapped::<u8>::open(path)?;
-    read(bytes.as_slice(), rules)
+    read(&bytes, rules)
 }
 
 /// Reads a log from XML text into `rules`.

@@ -1,6 +1,6 @@
 //! [`OType`], the type of an object, and the iterator [`OTypes`].
 
-use crate::algebra::{Fibre, Key, T};
+use crate::store::{OTypeRow, Rows};
 use crate::{Field, Fields, OCEL, Objects};
 
 /// A declaration shared by all objects of one object type.
@@ -31,14 +31,14 @@ use crate::{Field, Fields, OCEL, Objects};
 #[derive(Clone, Copy)]
 pub struct OType<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) key: Key<T>,
+    pub(crate) row: OTypeRow,
 }
 
 impl<'a> OType<'a> {
     /// Returns the type's name.
     #[inline]
     pub fn name(self) -> &'a str {
-        self.ocel.log.otype_name(self.key)
+        self.ocel.store.otypes.get(self.row)
     }
 
     /// Returns the objects of this type, in the order they were added to
@@ -49,7 +49,7 @@ impl<'a> OType<'a> {
     pub fn objects(self) -> Objects<'a> {
         Objects {
             ocel: self.ocel,
-            keys: self.ocel.log.otype.fibre(self.key),
+            rows: self.ocel.store.objects.by_otype.get(self.row).into(),
         }
     }
 
@@ -59,7 +59,7 @@ impl<'a> OType<'a> {
     /// value for them.
     #[inline]
     pub fn fields(self) -> Fields<'a> {
-        Fields::of_otype(self.ocel, self.key)
+        Fields::of_otype(self.ocel, self.row)
     }
 
     /// Looks up a field by name within this object type.
@@ -100,7 +100,7 @@ impl<'a> OType<'a> {
 #[derive(Clone)]
 pub struct OTypes<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) keys: Fibre<'a, T>,
+    pub(crate) rows: Rows<'a, OTypeRow>,
 }
 
 impl<'a> Iterator for OTypes<'a> {
@@ -108,16 +108,16 @@ impl<'a> Iterator for OTypes<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<OType<'a>> {
-        let key = self.keys.next()?;
+        let row = self.rows.next()?;
         Some(OType {
             ocel: self.ocel,
-            key,
+            row,
         })
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.keys.size_hint()
+        self.rows.size_hint()
     }
 }
 

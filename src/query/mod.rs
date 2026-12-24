@@ -29,19 +29,19 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! The module [`path`](crate::path) lists all steps and conditions.
+//! The module [`path`](crate::expr) lists all steps and conditions.
 //!
 //! # Keep earlier records
 //!
 //! A query returns the records of its last step. [`bind`](Steps::bind) keeps
 //! those of an earlier one as well, as further columns and for later
-//! filters. See [`binding`](crate::path::binding) for an example.
+//! filters. See [`binding`](crate::expr::binding) for an example.
 
 //   mod.rs      where a query starts, and how it ends
 //   output.rs   the result as an Arrow batch
 //   error.rs    why a query has no result
 //
-// path/ has the steps in between. engine/ finds the records.
+// expr/ has the steps in between. engine/ finds the records.
 
 mod error;
 mod output;
@@ -49,9 +49,9 @@ mod output;
 pub use arrow_array::RecordBatch;
 pub use error::QueryError;
 
-use crate::engine::path::{Kind, Path, Step};
-use crate::path::binding::BindingSpec;
-use crate::path::{EventVar, ObjectVar, Steps};
+use crate::expr::binding::BindingSpec;
+use crate::expr::language::{Kind, Path, Step};
+use crate::expr::{EventVar, ObjectVar, Steps};
 use crate::{OCEL, engine};
 
 /// The starting point for queries on one [`OCEL`].
@@ -97,7 +97,7 @@ impl<'a> Query<'a> {
 
 /// The origin of a query that starts at all events or all objects of a log.
 ///
-/// A path inside a condition starts at a [`Scope`](crate::path::Scope) instead.
+/// A path inside a condition starts at a [`Scope`](crate::expr::Scope) instead.
 #[derive(Clone, Copy, Debug)]
 pub struct Log<'a> {
     ocel: &'a OCEL,
@@ -106,7 +106,7 @@ pub struct Log<'a> {
 impl<S> Steps<Log<'_>, S> {
     /// Keeps the current record in the result and for later filters.
     ///
-    /// Pass a name such as `"order"`, or a [`binding`](crate::path::binding) to read
+    /// Pass a name such as `"order"`, or a [`binding`](crate::expr::binding) to read
     /// its properties later. The following steps start at each kept record on its
     /// own, so the result has one row for every combination of kept records and
     /// the last record.
@@ -117,7 +117,7 @@ impl<S> Steps<Log<'_>, S> {
     /// # Examples
     ///
     /// ```
-    /// use oceldb::path::binding;
+    /// use oceldb::expr::binding;
     /// use oceldb::{OCEL, Query, Timestamp};
     ///
     /// let t = Timestamp::from_unix_micros;
@@ -194,7 +194,7 @@ impl<S> Steps<Log<'_>, S> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn collect(&self) -> Result<RecordBatch, QueryError> {
-        let log = &self.origin.ocel.log;
-        output::batch(&engine::answer(&self.path, log)?, log)
+        let store = &self.origin.ocel.store;
+        output::batch(&engine::answer(&self.path, store)?, store)
     }
 }

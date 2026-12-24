@@ -17,7 +17,7 @@ macro_rules! identity {
         impl PartialEq for $handle<'_> {
             #[inline]
             fn eq(&self, other: &Self) -> bool {
-                self.key == other.key && Arc::ptr_eq(&self.ocel.log, &other.ocel.log)
+                self.row == other.row && Arc::ptr_eq(&self.ocel.store, &other.ocel.store)
             }
         }
 
@@ -25,8 +25,8 @@ macro_rules! identity {
 
         impl Hash for $handle<'_> {
             fn hash<H: Hasher>(&self, state: &mut H) {
-                Arc::as_ptr(&self.ocel.log).hash(state);
-                self.key.hash(state);
+                Arc::as_ptr(&self.ocel.store).hash(state);
+                self.row.hash(state);
             }
         }
     )*};

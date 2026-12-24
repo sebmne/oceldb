@@ -1,38 +1,110 @@
 //! Finds records of a log by following its links and relations.
 //!
-//! A [`Path`] says what to find. [`answer`] returns the rows that it leads
-//! to in the whole log, together with the records it binds. [`find`] returns
-//! the records at its end in a part of the log.
+//! A path in the language of [`expr`](crate::expr) goes through three stages:
+//!
+//! ```text
+//! language  ->  logical plan  ->  physical plan  ->  records
+//!            bind             lower             run
+//! ```
+//!
+//! [`answer`] returns the rows that a path leads to in the whole log,
+//! together with the records it binds. [`find`] returns the records at its
+//! end in a part of the log.
 
-//   path.rs    what to find, as plain data
-//   plan/      finds the names in a log and decides how to follow the path
-//   run/       follows the plan with the algebra
-//   error.rs   why a path does not fit a log
+//   logical/     what to find, with every name resolved in a log
+//   physical/    how to find it
+//   run/         follows the physical plan
+//   view.rs      what a path can see of the store
+//   records.rs   the records that a path has reached
+//   set.rs       subsets of a table
+//   sublog.rs    a part of a log
+//   error.rs     why a path does not fit a log
 //
-// plan/ reads path.rs, and run/ uses both. The engine only knows algebra/,
-// not who asks.
+// The engine only knows the language in expr/language.rs and the store. It
+// does not know who asks.
 
 mod error;
-pub(crate) mod path;
-mod plan;
+mod logical;
+mod physical;
+mod records;
 mod run;
+mod set;
+mod sublog;
+mod view;
 
 pub use error::PlanError;
-pub(crate) use run::Answer;
+pub(crate) use logical::{Column, Part};
+pub(crate) use set::Set;
+pub(crate) use sublog::Sublog;
 
-use crate::algebra::{Log, Set, Sublog};
-use path::{Path, Row};
-use plan::Plan;
+use crate::Value;
+use crate::expr::language::Path;
+use crate::store::Store;
+use logical::Plan;
+use physical::Route;
+use view::View;
+
+/// The rows that a path leads to. Each one has a record for every part.
+pub(crate) struct Answer<'a> {
+    pub(crate) parts: Vec<Part<'a>>,
+    /// One list for each part.
+    records: Vec<Vec<u32>>,
+    store: &'a Store,
+}
 
 /// The rows at the end of a path, together with its bound records.
-pub(crate) fn answer<'a>(path: &'a Path, log: &'a Log) -> Result<Answer<'a>, PlanError> {
-    Ok(Answer::new(Plan::new(path, log)?, log))
+pub(crate) fn answer<'a>(path: &'a Path, store: &'a Store) -> Result<Answer<'a>, PlanError> {
+    let Plan { chains, parts } = Plan::new(path, store)?;
+    let routes: Vec<Route<'_>> = chains.into_iter().map(Route::from).collect();
+    let view = View { store, left: None };
+
+    let (first, rest) = routes.split_first().expect("a path has a first part");
+    let ends = first.ends(view.all(first.start), view).to_vec();
+    rest.iter()
+        .for_each(|route| route.prepare(ends.len(), view));
+    let mut records = vec![Vec::new(); parts.len()];
+    run::join(rest, vec![ends], view, &mut records);
+    Ok(Answer {
+        parts,
+        records,
+        store,
+    })
 }
 
 /// The records at the end of a path that only uses this part of the log.
-///
-/// A path without any step starts at all records of its kind, also at those
-/// outside of this part.
-pub(crate) fn find(path: &Path, log: &Log, part: &Sublog) -> Result<Set<Row>, PlanError> {
-    Ok(run::ends(&Plan::within(path, log, part)?, log))
+pub(crate) fn find(path: &Path, store: &Store, left: &Sublog) -> Result<Set, PlanError> {
+    let mut chains = Plan::new(path, store)?.chains;
+    let (Some(chain), true) = (chains.pop(), chains.is_empty()) else {
+        unreachable!("a path in a part of the log binds no records")
+    };
+    let route = Route::from(chain);
+    let view = View {
+        store,
+        left: Some(left),
+    };
+    let ends = route.ends(view.all(route.start), view);
+    Ok(ends.into_set(view.count(route.end)))
+}
+
+impl<'a> Answer<'a> {
+    /// The record of every row for this part.
+    pub(crate) fn records(&self, part: usize) -> &[u32] {
+        &self.records[part]
+    }
+
+    /// The value of every row for an attribute that was added to this part.
+    pub(crate) fn values(
+        &self,
+        part: usize,
+        column: &Column<'a>,
+    ) -> impl Iterator<Item = Option<Value<'a>>> {
+        // It can depend on the time of an earlier record.
+        let records = &self.records[..=part];
+        let mut env = Vec::new();
+        (0..self.records[part].len()).map(move |row| {
+            env.clear();
+            env.extend(records.iter().map(|records| records[row]));
+            run::read(&column.value, &env, self.store)
+        })
+    }
 }

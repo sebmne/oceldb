@@ -3,7 +3,7 @@
 
 use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
-use oceldb::path::{Condition, EventVar, LinkVar, ObjectVar, RelationVar, Scope, Steps, field};
+use oceldb::expr::{Condition, EventVar, LinkVar, ObjectVar, RelationVar, Scope, Steps, field};
 use oceldb::query::Log;
 use oceldb::{
     DataType, Direction, EffectiveTime, Event, Link, OCEL, Object, PlanError, Query, QueryError,

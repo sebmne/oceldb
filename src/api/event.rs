@@ -1,7 +1,7 @@
 //! [`Event`] and the iterator [`Events`].
 
-use crate::algebra::{E, Fibre, Key};
 use crate::api::field::resolve;
+use crate::store::{EventRow, Row, Rows};
 use crate::{Activity, FieldError, FieldKey, Links, OCEL, Timestamp, Value, Values};
 
 /// A recorded occurrence of an [`Activity`] at a single [`Timestamp`].
@@ -36,7 +36,7 @@ use crate::{Activity, FieldError, FieldKey, Links, OCEL, Timestamp, Value, Value
 #[derive(Clone, Copy)]
 pub struct Event<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) key: Key<E>,
+    pub(crate) row: EventRow,
 }
 
 impl<'a> Event<'a> {
@@ -47,7 +47,7 @@ impl<'a> Event<'a> {
     /// [`Activity::events`]. Use [`Self::id`] for references across imports.
     #[inline]
     pub fn index(self) -> usize {
-        self.key.pos() as usize
+        self.row.index()
     }
 
     /// Returns the external ID, unique among events in this log.
@@ -55,7 +55,7 @@ impl<'a> Event<'a> {
     /// The string borrows the log. [`OCEL::event`] resolves it back to this event.
     #[inline]
     pub fn id(self) -> &'a str {
-        self.ocel.log.event_id(self.key)
+        self.ocel.store.events.id.get(self.row)
     }
 
     /// Returns the instant at which this event occurred.
@@ -64,7 +64,7 @@ impl<'a> Event<'a> {
     /// to include changes effective at the event itself.
     #[inline]
     pub fn time(self) -> Timestamp {
-        self.ocel.log.time(self.key)
+        self.ocel.store.events.time.get(self.row)
     }
 
     /// Returns the [`Activity`] that declares this event's fields.
@@ -74,7 +74,7 @@ impl<'a> Event<'a> {
     pub fn activity(self) -> Activity<'a> {
         Activity {
             ocel: self.ocel,
-            key: self.ocel.log.activity(self.key),
+            row: self.ocel.store.events.activity.get(self.row),
         }
     }
 
@@ -105,10 +105,9 @@ impl<'a> Event<'a> {
     /// ```
     #[inline]
     pub fn links(self) -> Links<'a> {
-        let event = &self.ocel.log.event;
         Links {
             ocel: self.ocel,
-            links: event.fibre_with_end(self.key),
+            links: self.ocel.store.links.of_event(self.row),
         }
     }
 
@@ -154,9 +153,10 @@ impl<'a> Event<'a> {
     /// ```
     #[inline]
     pub fn value(self, field: impl FieldKey) -> Result<Option<Value<'a>>, FieldError> {
-        let log = &self.ocel.log;
-        let field = resolve(field, self.ocel, log.activity(self.key))?;
-        Ok(log.event_value(self.key, field))
+        let store = &self.ocel.store;
+        let activity = store.events.activity.get(self.row);
+        let field = resolve(field, self.ocel, &store.event_fields, activity)?;
+        Ok(store.event_value(self.row, field))
     }
 
     /// Iterates over assigned fields and their values in declaration order.
@@ -165,7 +165,7 @@ impl<'a> Event<'a> {
     /// See [`Values`] for an example of collecting the assigned values.
     #[inline]
     pub fn values(self) -> Values<'a> {
-        Values::of_event(self.ocel, self.key)
+        Values::of_event(self.ocel, self.row)
     }
 }
 
@@ -199,7 +199,7 @@ impl<'a> Event<'a> {
 #[derive(Clone)]
 pub struct Events<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) keys: Fibre<'a, E>,
+    pub(crate) rows: Rows<'a, EventRow>,
 }
 
 impl<'a> Iterator for Events<'a> {
@@ -207,26 +207,26 @@ impl<'a> Iterator for Events<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Event<'a>> {
-        let key = self.keys.next()?;
+        let row = self.rows.next()?;
         Some(Event {
             ocel: self.ocel,
-            key,
+            row,
         })
     }
 
     /// Skips `n` events without reading them, in constant time.
     #[inline]
     fn nth(&mut self, n: usize) -> Option<Event<'a>> {
-        let key = self.keys.nth(n)?;
+        let row = self.rows.nth(n)?;
         Some(Event {
             ocel: self.ocel,
-            key,
+            row,
         })
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.keys.size_hint()
+        self.rows.size_hint()
     }
 }
 

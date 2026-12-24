@@ -1,19 +1,18 @@
 //! Domain handles and iterators over a log.
 //!
-//! A handle combines a borrowed log with a key of the appropriate sort.
-//! Every method asks the [`Log`](crate::algebra::Log) of the algebra. The
-//! API adds nothing but names that need no mathematics.
+//! A handle is a borrowed log and the number of a row. Every method reads
+//! the columns of the [`Store`](crate::store::Store).
 //!
-//! | File          | Set in the model | Handle and sequence     |
-//! |---------------|------------------|-------------------------|
-//! | `activity.rs` | A                | `Activity`, `Activities`|
-//! | `otype.rs`    | T                | `OType`, `OTypes`       |
-//! | `field.rs`    | F_E, F_O         | `Field`, `Fields`       |
-//! | `event.rs`    | E                | `Event`, `Events`       |
-//! | `object.rs`   | O                | `Object`, `Objects`     |
-//! | `link.rs`     | L                | `Link`, `Links`         |
-//! | `relation.rs` | R                | `Relation`, `Relations` |
-//! | `values.rs`   | V, H             | `Values`, `History`     |
+//! | File          | Table of the store              | Handle and sequence     |
+//! |---------------|---------------------------------|-------------------------|
+//! | `activity.rs` | `activities`                    | `Activity`, `Activities`|
+//! | `otype.rs`    | `otypes`                        | `OType`, `OTypes`       |
+//! | `field.rs`    | `event_fields`, `object_fields` | `Field`, `Fields`       |
+//! | `event.rs`    | `events`                        | `Event`, `Events`       |
+//! | `object.rs`   | `objects`                       | `Object`, `Objects`     |
+//! | `link.rs`     | `links`                         | `Link`, `Links`         |
+//! | `relation.rs` | `relations`                     | `Relation`, `Relations` |
+//! | `values.rs`   | `changes`                       | `Values`, `History`     |
 //!
 //! `traits.rs` gives the handles `Debug`, and equality
 //! and hashing by identity. `crate::display` prints the sequences

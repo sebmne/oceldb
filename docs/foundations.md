@@ -760,19 +760,19 @@ both leave data values unchanged. Sublogs are the subfunctors of the record part
 
 ## 10. Representation in oceldb
 
-The module [`src/algebra`](../src/algebra/mod.rs) implements these definitions, and
-all other parts of the crate use the log through it.
+The tables in [`src/store`](../src/store/mod.rs) hold the sets and functions of a log,
+and [`src/engine`](../src/engine/mod.rs) evaluates paths, conditions and filters on them.
 
 | Mathematics | Rust |
 |---|---|
-| $E$ and the other sets | `log.events`, … of type `Interval<E>`, … |
-| $e \in E$ | `Key<E>` |
-| $\mathsf{activity}(e)$ | `log.activity(e)` |
-| $\mathsf{object}^{-1}(o)$ | `log.object.fibre(o)` |
-| $f[S]$ and $f^{-1}[U]$ | `f.image(&s)` and `f.preimage(&u)` |
-| $S \cap U$, $S \cup U$ and $X \setminus S$ | `s & &u`, `s \| &u` and `!s` |
-| $H(o, f)$ and $\mathsf{valueAt}(o, f, t)$ | `log.history(o, f)` and `log.value_at(o, f, t)` |
-| A condition with three truth values | `Truth`, the sets where it is true and where it is false |
+| $E$ and the other sets | `store.events.id.rows()`, … |
+| $e \in E$ | `EventRow` |
+| $\mathsf{activity}(e)$ | `store.events.activity.get(e)` |
+| $\mathsf{object}^{-1}(o)$ | `store.links.by_object.get(o)` |
+| $H(o, f)$ and $\mathsf{valueAt}(o, f, t)$ | `store.history(o, f)` and `store.value_at(o, f, t)` |
+| $f[S]$ and $f^{-1}[U]$ | `Step::To(f)` and `Step::Out(f)` in a logical plan |
+| $S \cap U$, $S \cup U$ and $X \setminus S$ | `s & &u`, `s \| &u` and `!s` for a `Set` |
+| A condition with three truth values | `Option<bool>`, where `None` is unknown |
 | A sublog | `Sublog`, given by subsets of $E$, $O$, $L$ and $R$ |
 
 The elements of each set are numbered in the order of section 3.1. The implementation

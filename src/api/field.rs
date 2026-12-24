@@ -3,7 +3,11 @@
 //! [`Fields`] iterates over one owner's declarations. [`FieldKey`] accepts
 //! a name or a resolved [`Field`] and [`FieldError`] describes failed lookups.
 
-use crate::algebra::{A, FE, FO, Fibre, Key, Owner, T};
+use std::sync::Arc;
+
+use crate::store::{
+    ActivityRow, EventFieldRow, Fields as Declared, OTypeRow, ObjectFieldRow, Row, Rows,
+};
 use crate::{DataType, OCEL};
 
 /// A typed attribute declaration on one activity or object type.
@@ -33,34 +37,34 @@ use crate::{DataType, OCEL};
 #[derive(Clone, Copy)]
 pub struct Field<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) key: AnyField,
+    pub(crate) row: AnyField,
 }
 
-/// An element of F_E or of F_O.
+/// A field of an activity or of an object type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum AnyField {
-    Event(Key<FE>),
-    Object(Key<FO>),
+    Event(EventFieldRow),
+    Object(ObjectFieldRow),
 }
 
 impl<'a> Field<'a> {
     /// Returns the field's name.
     #[inline]
     pub fn name(self) -> &'a str {
-        let log = &self.ocel.log;
-        match self.key {
-            AnyField::Event(f) => log.event_fields.name(f),
-            AnyField::Object(f) => log.object_fields.name(f),
+        let store = &self.ocel.store;
+        match self.row {
+            AnyField::Event(f) => store.event_fields.name(f),
+            AnyField::Object(f) => store.object_fields.name(f),
         }
     }
 
     /// Returns the type every value of this field has.
     #[inline]
     pub fn data_type(self) -> DataType {
-        let log = &self.ocel.log;
-        match self.key {
-            AnyField::Event(f) => log.event_fields.data_type.of(f),
-            AnyField::Object(f) => log.object_fields.data_type.of(f),
+        let store = &self.ocel.store;
+        match self.row {
+            AnyField::Event(f) => store.event_fields.data_type.get(f),
+            AnyField::Object(f) => store.object_fields.data_type.get(f),
         }
     }
 }
@@ -72,28 +76,28 @@ impl<'a> Field<'a> {
 /// [`OType::fields`](crate::OType::fields).
 pub struct Fields<'a> {
     ocel: &'a OCEL,
-    keys: FieldKeys<'a>,
+    rows: FieldRows<'a>,
 }
 
 /// Keeps the two field ranges typed until an iterator yields a public handle.
-enum FieldKeys<'a> {
-    Event(Fibre<'a, FE>),
-    Object(Fibre<'a, FO>),
+enum FieldRows<'a> {
+    Event(Rows<'a, EventFieldRow>),
+    Object(Rows<'a, ObjectFieldRow>),
 }
 
 impl<'a> Fields<'a> {
     /// Borrows the activity's contiguous range of event fields.
     #[inline]
-    pub(crate) fn of_activity(ocel: &'a OCEL, a: Key<A>) -> Self {
-        let keys = FieldKeys::Event(ocel.log.event_fields.owner.fibre(a));
-        Self { ocel, keys }
+    pub(crate) fn of_activity(ocel: &'a OCEL, a: ActivityRow) -> Self {
+        let rows = FieldRows::Event(ocel.store.event_fields.by_owner.get(a).into());
+        Self { ocel, rows }
     }
 
     /// Borrows the object type's contiguous range of object fields.
     #[inline]
-    pub(crate) fn of_otype(ocel: &'a OCEL, t: Key<T>) -> Self {
-        let keys = FieldKeys::Object(ocel.log.object_fields.owner.fibre(t));
-        Self { ocel, keys }
+    pub(crate) fn of_otype(ocel: &'a OCEL, t: OTypeRow) -> Self {
+        let rows = FieldRows::Object(ocel.store.object_fields.by_owner.get(t).into());
+        Self { ocel, rows }
     }
 }
 
@@ -102,21 +106,21 @@ impl<'a> Iterator for Fields<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Field<'a>> {
-        let key = match &mut self.keys {
-            FieldKeys::Event(keys) => AnyField::Event(keys.next()?),
-            FieldKeys::Object(keys) => AnyField::Object(keys.next()?),
+        let row = match &mut self.rows {
+            FieldRows::Event(rows) => AnyField::Event(rows.next()?),
+            FieldRows::Object(rows) => AnyField::Object(rows.next()?),
         };
         Some(Field {
             ocel: self.ocel,
-            key,
+            row,
         })
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        match &self.keys {
-            FieldKeys::Event(keys) => keys.size_hint(),
-            FieldKeys::Object(keys) => keys.size_hint(),
+        match &self.rows {
+            FieldRows::Event(rows) => rows.size_hint(),
+            FieldRows::Object(rows) => rows.size_hint(),
         }
     }
 }
@@ -186,56 +190,50 @@ pub(crate) mod sealed {
     }
 }
 
-/// A sort that owns fields, with its side of [`AnyField`].
-pub(crate) trait FieldOwner: Owner {
-    /// Extracts the key for this kind of owner before checking the particular owner.
-    fn pick(field: AnyField) -> Option<Key<Self::Field>>;
-}
+impl TryFrom<AnyField> for EventFieldRow {
+    type Error = ();
 
-impl FieldOwner for A {
-    #[inline]
-    fn pick(field: AnyField) -> Option<Key<FE>> {
+    #[inline(always)]
+    fn try_from(field: AnyField) -> Result<Self, ()> {
         match field {
-            AnyField::Event(f) => Some(f),
-            AnyField::Object(_) => None,
+            AnyField::Event(row) => Ok(row),
+            AnyField::Object(_) => Err(()),
         }
     }
 }
 
-impl FieldOwner for T {
-    #[inline]
-    fn pick(field: AnyField) -> Option<Key<FO>> {
+impl TryFrom<AnyField> for ObjectFieldRow {
+    type Error = ();
+
+    #[inline(always)]
+    fn try_from(field: AnyField) -> Result<Self, ()> {
         match field {
-            AnyField::Object(f) => Some(f),
-            AnyField::Event(_) => None,
+            AnyField::Object(row) => Ok(row),
+            AnyField::Event(_) => Err(()),
         }
     }
 }
 
-/// Resolves a name locally or validates a handle against its log and owner.
+/// Finds a field by name, or checks that a field belongs to this owner.
 ///
-/// Check identity before indexing. A numerically valid key in one store
-/// can point to an unrelated declaration in another store.
+/// The log is checked first, because the same number means another field in
+/// another log.
 #[inline(always)]
-pub(crate) fn resolve<X: FieldOwner>(
+pub(crate) fn resolve<K: Row, F: Row + TryFrom<AnyField>>(
     key: impl FieldKey,
     ocel: &OCEL,
-    owner: Key<X>,
-) -> Result<Key<X::Field>, FieldError> {
-    let fields = X::fields(&ocel.log);
+    fields: &Declared<K, F>,
+    owner: K,
+) -> Result<F, FieldError> {
     match key.name_or_field() {
-        Ok(name) => fields
-            .named(owner, name)
-            .ok_or_else(|| FieldError::Undeclared(name.to_owned())),
-        Err(field) => {
-            // Keys tell sorts apart, not logs.
-            if !std::sync::Arc::ptr_eq(&field.ocel.log, &ocel.log) {
-                return Err(FieldError::OtherLog);
-            }
-            X::pick(field.key)
-                .filter(|&f| fields.owner.of(f) == owner)
-                .ok_or_else(|| FieldError::WrongOwner(field.name().to_owned()))
+        Ok(name) => {
+            (fields.find(owner, name)).ok_or_else(|| FieldError::Undeclared(name.to_owned()))
         }
+        Err(field) if !Arc::ptr_eq(&field.ocel.store, &ocel.store) => Err(FieldError::OtherLog),
+        Err(field) => match F::try_from(field.row) {
+            Ok(row) if fields.owner.get(row) == owner => Ok(row),
+            _ => Err(FieldError::WrongOwner(field.name().to_owned())),
+        },
     }
 }
 

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use arrow_array::cast::AsArray;
 use arrow_array::{Array, RecordBatch};
-use oceldb::path::{EventVar, LinkVar, ObjectVar, RelationVar, Steps};
+use oceldb::expr::{EventVar, LinkVar, ObjectVar, RelationVar, Steps};
 use oceldb::query::Log;
 use oceldb::{Direction, Event, Link, OCEL, Object, Query, Relation, Timestamp};
 

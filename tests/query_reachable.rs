@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use oceldb::path::{ObjectVar, Steps};
+use oceldb::expr::{ObjectVar, Steps};
 use oceldb::query::Log;
 use oceldb::{OCEL, PlanError, Query, QueryError};
 

@@ -1,31 +1,36 @@
 //! Reduce a log to the part that matters.
+//!
+//! A [`Filter`] is a list of rules. Each rule selects records in the same way
+//! as a [`Query`](crate::Query) and keeps or removes them. The module
+//! [`expr`](crate::expr) lists all steps and conditions.
 
 //   mod.rs         the rules, and how they are applied
 //   shortcuts.rs   short forms of common rules
 //   output.rs      hands the rest of the log to the builder
 //   error.rs       why a filter has no result
 //
-// Conditions come from path/. algebra/sublog.rs says what is left.
+// expr/ has the steps that select the records of a rule. engine/sublog.rs
+// says what is left.
 
 mod error;
 mod output;
 mod shortcuts;
 
-use std::path;
+use std::path::Path;
 
 pub use error::FilterError;
 
-use crate::algebra::Sublog;
-use crate::engine;
-use crate::engine::path::{Kind, Path};
-use crate::path::{Condition, EventVar, LinkVar, ObjectVar, RelationVar, Scope, Steps};
+use crate::engine::{self, Sublog};
+use crate::expr::language::{self, Kind};
+use crate::expr::{EventVar, ObjectVar, Steps};
 use crate::{OCEL, OCELBuilder, PlanError};
 
 /// A list of rules that reduce a log to the part that matters.
 ///
-/// Each rule names the events, objects, links or relations to keep or to
-/// remove. Its condition is written as in a [`Query`](crate::Query), see
-/// [`Steps::filter`].
+/// A rule selects events, objects, links or relations, and says whether to
+/// [keep](Self::keep) or to [remove](Self::remove) them. It has all steps and
+/// conditions of a [`Query`](crate::Query), and starts at [`Left::events`] or
+/// [`Left::objects`].
 ///
 /// The rules apply one after the other, and each one only sees what the
 /// rules before it have left. Their order can therefore matter. Links and
@@ -60,8 +65,10 @@ use crate::{OCEL, OCELBuilder, PlanError};
 ///     .build()?;
 ///
 /// let paid = Filter::new(&ocel)
-///     .keep_otypes(["order"])
-///     .keep_objects(|order| order.events().with_activity("pay").exists())
+///     .keep(|log| {
+///         let orders = log.objects().with_otype("order");
+///         orders.with(|order| order.events().with_activity("pay"))
+///     })
 ///     .collect()?;
 /// assert_eq!(paid.objects().len(), 1);
 /// // e3 has lost its only order.
@@ -76,18 +83,30 @@ pub struct Filter<'a> {
     rules: Vec<Rule>,
 }
 
-/// What to do with the records for which a condition is true.
+/// What to do with the records that a path leads to.
 #[derive(Clone, Debug)]
 struct Rule {
-    action: Action,
-    /// Starts at all records of a kind and has a single filter.
-    path: Path,
+    is_kept: bool,
+    path: language::Path,
 }
 
+/// What the rules before have left of a log, where a rule starts.
+///
+/// It has the same methods as a [`Query`](crate::Query). Links and relations
+/// are reached from there, as in `log.events().links()`.
 #[derive(Clone, Copy, Debug)]
-enum Action {
-    Keep,
-    Remove,
+pub struct Left(());
+
+impl Left {
+    /// Returns steps that start at all events that are left.
+    pub fn events(&self) -> Steps<Self, EventVar> {
+        Steps::new(*self, language::Path::new(Kind::Event))
+    }
+
+    /// Returns steps that start at all objects that are left.
+    pub fn objects(&self) -> Steps<Self, ObjectVar> {
+        Steps::new(*self, language::Path::new(Kind::Object))
+    }
 }
 
 impl<'a> Filter<'a> {
@@ -97,15 +116,80 @@ impl<'a> Filter<'a> {
         Self { ocel, rules }
     }
 
-    fn then<S>(
-        &self,
-        action: Action,
-        kind: Kind,
-        condition: impl FnOnce(&Steps<Scope, S>) -> Condition,
-    ) -> Self {
-        let path = Steps::new((), Path::new(kind)).filter(condition).path;
+    /// Keeps only the selected records among those of their kind.
+    ///
+    /// A rule that selects events removes all other events, together with
+    /// their links. It removes no object, but those that end up loose
+    /// disappear after the last rule. The same holds for the other kinds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::{Filter, OCEL, Timestamp};
+    ///
+    /// let t = Timestamp::from_unix_micros;
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .object("i1", "item")
+    ///     .event("e1", "pay", t(10))
+    ///     .event("e2", "ship", t(20))
+    ///     .event("e3", "count", t(30))
+    ///     .link("e1", "o1", None)
+    ///     .link("e2", "i1", None)
+    ///     .link("e2", "o1", None)
+    ///     .link("e3", "i1", None)
+    ///     .build()?;
+    ///
+    /// // Everything that happened to orders.
+    /// let orders = Filter::new(&ocel)
+    ///     .keep(|log| log.objects().with_otype("order").events())
+    ///     .collect()?;
+    /// assert!(orders.event("e3").is_none());
+    /// // The item stays, because it took part in e2.
+    /// assert!(orders.object("i1").is_some());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn keep<S>(&self, records: impl FnOnce(&Left) -> Steps<Left, S>) -> Self {
+        self.then(true, records)
+    }
+
+    /// Removes the selected records.
+    ///
+    /// A comparison with a missing value is not true, so a record stays if a
+    /// condition cannot be decided for it. See [`Self::keep`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::{Filter, OCEL, Timestamp};
+    ///
+    /// let t = Timestamp::from_unix_micros;
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .object("i1", "item")
+    ///     .event("e1", "pay", t(10))
+    ///     .event("e2", "print label", t(20))
+    ///     .link("e1", "o1", Some("invoice"))
+    ///     .link("e1", "i1", Some("scanned"))
+    ///     .link("e2", "o1", None)
+    ///     .build()?;
+    ///
+    /// let clean = Filter::new(&ocel)
+    ///     .remove(|log| log.events().with_activity("print label"))
+    ///     .remove(|log| log.events().links().with_qualifier("scanned"))
+    ///     .collect()?;
+    /// assert_eq!(clean.events().len(), 1);
+    /// assert!(clean.object("i1").is_none());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn remove<S>(&self, records: impl FnOnce(&Left) -> Steps<Left, S>) -> Self {
+        self.then(false, records)
+    }
+
+    fn then<S>(&self, is_kept: bool, records: impl FnOnce(&Left) -> Steps<Left, S>) -> Self {
+        let path = records(&Left(())).path;
         let mut filter = self.clone();
-        filter.rules.push(Rule { action, path });
+        filter.rules.push(Rule { is_kept, path });
         filter
     }
 
@@ -117,7 +201,7 @@ impl<'a> Filter<'a> {
     /// # Errors
     ///
     /// Returns [`FilterError::Plan`] if a condition does not fit the log,
-    /// whether or not any record is left. [`PlanError`] lists the reasons.
+    /// whether or not any record is left. [`PlanError`](crate::PlanError) lists the reasons.
     /// Returns [`FilterError::Build`] if the store cannot be written.
     ///
     /// # Examples
@@ -136,7 +220,7 @@ impl<'a> Filter<'a> {
     /// let connected = Filter::new(&ocel).collect()?;
     /// assert_eq!(connected.objects().len(), 1);
     ///
-    /// let typo = Filter::new(&ocel).keep_activities(["pya"]).collect();
+    /// let typo = Filter::new(&ocel).keep(|log| log.events().with_activity("pya")).collect();
     /// let unknown = PlanError::UnknownActivity("pya".into());
     /// assert!(matches!(typo, Err(FilterError::Plan(e)) if e == unknown));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -148,72 +232,27 @@ impl<'a> Filter<'a> {
     /// Applies the rules and writes the remaining log to a new directory.
     ///
     /// The returned log reads from this directory, and [`OCEL::open`] opens
-    /// it again. See [`OCELBuilder::write`] for what the directory has to
+    /// it again. See [`OCELBuilder::write`](crate::OCELBuilder::write) for what the directory has to
     /// be.
     ///
     /// # Errors
     ///
     /// The same as for [`Self::collect`]. An existing `dir` is a
     /// [`FilterError::Build`].
-    pub fn write(&self, dir: impl AsRef<path::Path>) -> Result<OCEL, FilterError> {
+    pub fn write(&self, dir: impl AsRef<Path>) -> Result<OCEL, FilterError> {
         Ok(self.builder()?.write(dir)?)
     }
 
     fn builder(&self) -> Result<OCELBuilder, PlanError> {
-        let log = &*self.ocel.log;
-        let mut left = Sublog::whole(log);
-        for Rule { action, path } in &self.rules {
-            let found = engine::find(path, log, &left)?;
-            let kept = match action {
-                Action::Keep => found,
-                Action::Remove => !found,
-            };
-            left = match path.start {
-                Kind::Event => left.within_events(&kept.cast(), log),
-                Kind::Object => left.within_objects(&kept.cast(), log),
-                Kind::Link => left.within_links(&kept.cast()),
-                Kind::Relation => left.within_relations(&kept.cast()),
-            };
+        let store = &*self.ocel.store;
+        let mut left = Sublog::whole(store);
+        for Rule { is_kept, path } in &self.rules {
+            let mut kept = engine::find(path, store, &left)?;
+            if !is_kept {
+                kept = !kept;
+            }
+            left = left.within(path.end(), &kept, store);
         }
-        Ok(output::builder(log, &left.connected(log)))
+        Ok(output::builder(store, &left.connected(store)))
     }
-}
-
-macro_rules! rules {
-    ($($keep:ident, $remove:ident: $var:ident, $kind:ident, $records:literal, $effect:literal;)+) => {
-        impl Filter<'_> {$(
-            #[doc = concat!("Keeps only the ", $records, " for which the condition is true.")]
-            ///
-            #[doc = $effect]
-            pub fn $keep(
-                &self,
-                condition: impl FnOnce(&Steps<Scope, $var>) -> Condition,
-            ) -> Self {
-                self.then(Action::Keep, Kind::$kind, condition)
-            }
-
-            #[doc = concat!("Removes the ", $records, " for which the condition is true.")]
-            ///
-            /// A comparison with a missing value is not true, so a record stays
-            /// if the condition cannot be decided for it.
-            #[doc = concat!("See [`Self::", stringify!($keep), "`].")]
-            pub fn $remove(
-                &self,
-                condition: impl FnOnce(&Steps<Scope, $var>) -> Condition,
-            ) -> Self {
-                self.then(Action::Remove, Kind::$kind, condition)
-            }
-        )+}
-    };
-}
-
-rules! {
-    keep_events, remove_events: EventVar, Event, "events",
-        "The links of the other events are removed with them.";
-    keep_objects, remove_objects: ObjectVar, Object, "objects",
-        "The links and relations of the other objects are removed with them.";
-    keep_links, remove_links: LinkVar, Link, "links",
-        "A record that loses its last link stays until all rules are applied.";
-    keep_relations, remove_relations: RelationVar, Relation, "relations",
-        "An object that loses its last relation stays until all rules are applied.";
 }

@@ -1,6 +1,6 @@
 //! [`Link`], an event–object link (E2O), and the iterator [`Links`].
 
-use crate::algebra::{E, Key, L, With};
+use crate::store::{EventRow, LinkRow, Pairs};
 use crate::{Event, OCEL, Object};
 
 /// One recorded association between an event and an object (E2O).
@@ -30,8 +30,8 @@ use crate::{Event, OCEL, Object};
 #[derive(Clone, Copy)]
 pub struct Link<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) key: Key<L>,
-    pub(crate) event: Key<E>,
+    pub(crate) row: LinkRow,
+    pub(crate) event: EventRow,
 }
 
 impl<'a> Link<'a> {
@@ -40,7 +40,7 @@ impl<'a> Link<'a> {
     pub fn event(self) -> Event<'a> {
         Event {
             ocel: self.ocel,
-            key: self.event,
+            row: self.event,
         }
     }
 
@@ -49,7 +49,7 @@ impl<'a> Link<'a> {
     pub fn object(self) -> Object<'a> {
         Object {
             ocel: self.ocel,
-            key: self.ocel.log.object(self.key),
+            row: self.ocel.store.links.object.get(self.row),
         }
     }
 
@@ -58,8 +58,9 @@ impl<'a> Link<'a> {
     /// An empty qualifier, `Some("")`, is different from none.
     #[inline]
     pub fn qualifier(self) -> Option<&'a str> {
-        let log = &self.ocel.log;
-        log.link_qualifier(self.key).map(|q| log.qualifier_name(q))
+        let store = &self.ocel.store;
+        let qualifier = store.links.qualifier.get(self.row);
+        qualifier.map(|q| store.qualifiers.get(q))
     }
 }
 
@@ -69,7 +70,7 @@ impl<'a> Link<'a> {
 /// order and preserves insertion order within each event.
 pub struct Links<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) links: With<'a, L, E>,
+    pub(crate) links: Pairs<'a, LinkRow, EventRow>,
 }
 
 impl<'a> Iterator for Links<'a> {
@@ -77,9 +78,9 @@ impl<'a> Iterator for Links<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Link<'a>> {
-        let (key, event) = self.links.next()?;
+        let (row, event) = self.links.next()?;
         let ocel = self.ocel;
-        Some(Link { ocel, key, event })
+        Some(Link { ocel, row, event })
     }
 
     #[inline]

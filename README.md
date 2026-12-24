@@ -168,7 +168,7 @@ warnings, and how initial values are encoded.
 | [Keep an earlier record](docs/api.md#keep-earlier-records) | `orders.bind("order").events()` | Return each order with each of its events. Use `binding::object("order")` to read the order in later filters. |
 | [Include attributes in Arrow](docs/api.md#keep-earlier-records) | `.bind(payment.include("amount"))`, `.bind(order.include_at("status", payment.time()))` | Append `payment.amount` and the order's status at payment time as `order.status`. |
 | Read [query results](docs/api.md#results) | `orders.collect()?` | Return one Arrow batch. The rows have no particular order. |
-| [Reduce a log](docs/api.md#reduce-a-log) | `Filter::new(&ocel).keep_activities(["ship"]).collect()?` | Create an independent OCEL with the shipments and the objects connected to them or to each other. |
+| [Reduce a log](docs/api.md#reduce-a-log) | `Filter::new(&ocel).keep(\|log\| log.events().with_activity("ship")).collect()?` | Create an independent OCEL with the shipments and the objects connected to them or to each other. |
 | [Filter by attributes](docs/api.md#fields-in-conditions) | `e.value("amount").gt(100.0)`, `o.value_at("status", e.time()).eq("open")` | Use a typed selector such as `field::float("amount")` for names with multiple types. |
 | Read an attribute | `event.value(name)`, `object.value_at(name, time)` | An unset field returns `Ok(None)`. An undeclared field returns `Err(FieldError::Undeclared(_))`. |
 

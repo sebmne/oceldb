@@ -1,7 +1,7 @@
 //! Retained roles, their visibility in predicates and their Arrow columns.
 
 use arrow_array::{LargeStringArray, RecordBatch};
-use oceldb::path::{Steps, binding, field};
+use oceldb::expr::{Steps, binding, field};
 use oceldb::query::Log;
 use oceldb::{
     DataType, Direction::Outgoing, EffectiveTime, OCEL, PlanError, Query, QueryError, Timestamp,

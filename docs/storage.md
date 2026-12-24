@@ -507,6 +507,6 @@ source you trust.
 - **Changes.** Do not edit, add or replace files. To change a log, write a new
   store with a `Filter` or an `OCELBuilder`.
 
-The reader and the writer are in [`src/store`](../src/store/mod.rs). The
-functions between the sets are opened in
-[`src/algebra/log.rs`](../src/algebra/log.rs).
+The reader and the writer are in
+[`src/store/files`](../src/store/files/mod.rs). The tables that they fill are
+in [`src/store/tables.rs`](../src/store/tables.rs).

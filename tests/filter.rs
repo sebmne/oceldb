@@ -186,13 +186,13 @@ const CASES: &[Case] = &[
         |left| left.keep_objects(|_, o| !is_otype(o, "item")),
     ),
     (
-        |f| f.during(at(3)..at(9)),
+        |f| f.keep(|log| log.events().during(at(3)..at(9))),
         |left| left.keep_events(|_, e| (at(3)..at(9)).contains(&e.time())),
     ),
     // The payments that are known to be small are removed, but not those
     // without an amount.
     (
-        |f| f.remove_events(|e| e.value("amount").lt(50)),
+        |f| f.remove(|log| log.events().filter(|e| e.value("amount").lt(50))),
         |left| {
             left.keep_events(
                 |_, e| !matches!(e.value("amount"), Ok(Some(Value::Integer(v))) if v < 50),
@@ -201,11 +201,11 @@ const CASES: &[Case] = &[
     ),
     // Only events and links that are left count.
     (
-        |f| f.keep_objects(|o| o.events().at_least(2)),
+        |f| f.keep(|log| log.objects().filter(|o| o.events().at_least(2))),
         |left| left.keep_objects(|left, o| left.events_of(o).len() >= 2),
     ),
     (
-        |f| f.keep_events(|e| e.links().at_most(1)),
+        |f| f.keep(|log| log.events().filter(|e| e.links().at_most(1))),
         |left| {
             left.keep_events(|left, e| left.links.iter().filter(|l| l.event() == e).count() <= 1)
         },
@@ -213,9 +213,11 @@ const CASES: &[Case] = &[
     // Orders without a payment are removed, objects of other types stay.
     (
         |f| {
-            f.remove_objects(|o| {
-                let payments = o.events().with_activity("pay");
-                o.otype().eq("order").and(!payments.exists())
+            f.remove(|log| {
+                log.objects().filter(|o| {
+                    let payments = o.events().with_activity("pay");
+                    o.otype().eq("order").and(!payments.exists())
+                })
             })
         },
         |left| {
@@ -227,9 +229,11 @@ const CASES: &[Case] = &[
     // The first events of each order.
     (
         |f| {
-            f.keep_events(|e| {
-                let orders = e.objects().with_otype("order");
-                orders.without(|o| o.events().before(e.time())).exists()
+            f.keep(|log| {
+                log.events().filter(|e| {
+                    let orders = e.objects().with_otype("order");
+                    orders.without(|o| o.events().before(e.time())).exists()
+                })
             })
         },
         |left| {
@@ -247,9 +251,11 @@ const CASES: &[Case] = &[
     // Everything that is connected to a payment.
     (
         |f| {
-            f.keep_objects(|o| {
-                let connected = o.reachable(usize::MAX, |o| o.events().objects());
-                connected.events().with_activity("pay").exists()
+            f.keep(|log| {
+                log.objects().filter(|o| {
+                    let connected = o.reachable(usize::MAX, |o| o.events().objects());
+                    connected.events().with_activity("pay").exists()
+                })
             })
         },
         |left| {
@@ -265,9 +271,11 @@ const CASES: &[Case] = &[
     // Objects of these types do not belong to these events.
     (
         |f| {
-            f.remove_links(|l| {
-                let is_shipment = l.events().with_activity("ship").exists();
-                is_shipment.and(l.objects().with_otype("item").exists())
+            f.remove(|log| {
+                log.events().links().filter(|l| {
+                    let is_shipment = l.events().with_activity("ship").exists();
+                    is_shipment.and(l.objects().with_otype("item").exists())
+                })
             })
         },
         |left| {
@@ -276,11 +284,17 @@ const CASES: &[Case] = &[
         },
     ),
     (
-        |f| f.remove_links(|l| l.qualifier().eq("a")),
+        |f| f.remove(|log| log.events().links().filter(|l| l.qualifier().eq("a"))),
         |left| left.links.retain(|l| l.qualifier() != Some("a")),
     ),
     (
-        |f| f.keep_links(|l| l.objects().events().at_least(3)),
+        |f| {
+            f.keep(|log| {
+                log.events()
+                    .links()
+                    .filter(|l| l.objects().events().at_least(3))
+            })
+        },
         |left| {
             let before = left.clone();
             left.links
@@ -288,11 +302,23 @@ const CASES: &[Case] = &[
         },
     ),
     (
-        |f| f.keep_relations(|r| r.qualifier().eq("a")),
+        |f| {
+            f.keep(|log| {
+                log.objects()
+                    .relations(Direction::Outgoing)
+                    .filter(|r| r.qualifier().eq("a"))
+            })
+        },
         |left| left.relations.retain(|r| r.qualifier() == Some("a")),
     ),
     (
-        |f| f.remove_relations(|r| r.sources().with(|o| o.sources()).exists()),
+        |f| {
+            f.remove(|log| {
+                log.objects()
+                    .relations(Direction::Outgoing)
+                    .filter(|r| r.sources().with(|o| o.sources()).exists())
+            })
+        },
         |left| {
             let targets: HashSet<_> = left.relations.iter().map(|r| r.target()).collect();
             left.relations.retain(|r| !targets.contains(&r.source()));
@@ -372,7 +398,10 @@ fn an_object_with_only_a_relation_is_not_loose() {
     };
     assert_eq!(ids(Filter::new(&ocel)), ["o1", "i1", "i2"]);
     // i1 loses its only relation together with the order.
-    assert_eq!(ids(Filter::new(&ocel).remove_otypes(["order"])), ["i2"]);
+    assert_eq!(
+        ids(Filter::new(&ocel).remove(|log| log.objects().with_otypes(["order"]))),
+        ["i2"]
+    );
 }
 
 #[test]
@@ -381,15 +410,22 @@ fn a_filter_stays_as_it_is_and_its_result_is_a_log_of_its_own() {
     let count = |ocel: &OCEL| (ocel.events().len(), ocel.objects().len());
     let all = Filter::new(&ocel);
     let before = count(&all.collect().unwrap());
-    let paid = all.keep_activities(["pay"]).collect().unwrap();
+    let paid = all
+        .keep(|log| log.events().with_activities(["pay"]))
+        .collect()
+        .unwrap();
     assert_eq!(count(&all.collect().unwrap()), before);
     drop(ocel);
     assert!(paid.events().len() > 0 && paid.events().all(|e| is_activity(e, "pay")));
     // The result can be queried and filtered again.
     let events = Query::new(&paid).events().collect().unwrap();
     assert_eq!(events.num_rows(), paid.events().len());
-    let nothing = Filter::new(&paid).remove_activities(["pay"]);
-    let nothing = nothing.remove_relations(|r| r.sources().exists());
+    let nothing = Filter::new(&paid).remove(|log| log.events().with_activities(["pay"]));
+    let nothing = nothing.remove(|log| {
+        log.objects()
+            .relations(Direction::Outgoing)
+            .filter(|r| r.sources().exists())
+    });
     assert_eq!(count(&nothing.collect().unwrap()), (0, 0));
 }
 
@@ -397,13 +433,17 @@ fn a_filter_stays_as_it_is_and_its_result_is_a_log_of_its_own() {
 fn a_constant_beside_an_outer_record() {
     let ocel = log(1);
     let none: [&str; 0] = [];
-    let constant = Filter::new(&ocel).keep_objects(|o| {
-        let events = o.events();
-        let events = events.filter(|e| o.otype().eq("order").or(e.id().is_in(none)));
-        events.exists()
+    let constant = Filter::new(&ocel).keep(|log| {
+        log.objects().filter(|o| {
+            let events = o.events();
+            let events = events.filter(|e| o.otype().eq("order").or(e.id().is_in(none)));
+            events.exists()
+        })
     });
-    let orders =
-        Filter::new(&ocel).keep_objects(|o| o.otype().eq("order").and(o.events().exists()));
+    let orders = Filter::new(&ocel).keep(|log| {
+        log.objects()
+            .filter(|o| o.otype().eq("order").and(o.events().exists()))
+    });
     let text = |filter: Filter| {
         let left = filter.collect().unwrap();
         Left::whole(&left).text(&left)
@@ -416,7 +456,7 @@ fn a_filtered_log_can_be_kept() {
     let ocel = log(1);
     let parent = tempfile::tempdir().unwrap();
     let dir = parent.path().join("paid");
-    let filter = Filter::new(&ocel).keep_activities(["pay"]);
+    let filter = Filter::new(&ocel).keep(|log| log.events().with_activities(["pay"]));
     let written = filter.write(&dir).unwrap();
     let expected = Left::whole(&written).text(&written);
     drop(written);
@@ -428,25 +468,25 @@ fn a_filtered_log_can_be_kept() {
 #[test]
 fn invalid_conditions_are_errors_even_if_nothing_is_left() {
     let ocel = log(1);
-    let nothing = Filter::new(&ocel).keep_activities([""; 0]);
+    let nothing = Filter::new(&ocel).keep(|log| log.events().with_activities([""; 0]));
     let error = |filter: Filter| match filter.collect() {
         Err(FilterError::Plan(error)) => error,
         other => panic!("{other:?}"),
     };
     assert!(matches!(
-        error(nothing.remove_activities(["typo"])),
+        error(nothing.remove(|log| log.events().with_activities(["typo"]))),
         PlanError::UnknownActivity(name) if name == "typo"
     ));
     assert!(matches!(
-        error(nothing.keep_otypes(["typo"])),
+        error(nothing.keep(|log| log.objects().with_otypes(["typo"]))),
         PlanError::UnknownOType(name) if name == "typo"
     ));
     assert!(matches!(
-        error(nothing.keep_events(|e| e.value("typo").eq(1))),
+        error(nothing.keep(|log| log.events().filter(|e| e.value("typo").eq(1)))),
         PlanError::UnknownField(name) if name == "typo"
     ));
     assert!(matches!(
-        error(nothing.keep_objects(|o| o.events().activity().eq("pay"))),
+        error(nothing.keep(|log| log.objects().filter(|o| o.events().activity().eq("pay")))),
         PlanError::Invalid(_)
     ));
 }

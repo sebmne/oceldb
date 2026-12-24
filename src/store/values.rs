@@ -1,45 +1,29 @@
-//! The columns that hold attribute values, one for each data type.
+//! Where the values of the fields are.
+//!
+//! All values of one data type share a column, and the values of one field
+//! lie next to each other in it. A place in these columns is called a slot.
 
-use std::io;
-use std::path::Path;
+use std::ops::Range;
 
-use super::column::{Column, Strings, invalid};
+use super::column::NONE;
+use super::mapped::{Mapped, Strings};
+use super::row::{ChangeRow, EventFieldRow, EventRow, ObjectFieldRow, Row};
 use crate::{DataType, Timestamp, Value};
 
-/// Values of all types. A place in one of the columns is called a slot.
-pub(crate) struct Values {
-    integer: Column<i64>,
-    float: Column<f64>,
-    boolean: Column<u8>,
-    string: Strings,
-    time: Column<i64>,
+/// Slots for values of all types.
+pub(super) struct Slots {
+    pub(super) integer: Mapped<i64>,
+    pub(super) float: Mapped<f64>,
+    pub(super) boolean: Mapped<u8>,
+    pub(super) string: Strings,
+    pub(super) time: Mapped<i64>,
     /// One bit for each slot that has a value, by data type.
-    present: Vec<Column<u64>>,
+    pub(super) present: Vec<Mapped<u64>>,
 }
 
-impl Values {
-    pub(crate) fn open(dir: &Path) -> io::Result<Self> {
-        let present = |t: DataType| Column::open(&dir.join(format!("{t}.present")));
-        let values = Self {
-            integer: Column::open(&dir.join("integer"))?,
-            float: Column::open(&dir.join("float"))?,
-            boolean: Column::open(&dir.join("boolean"))?,
-            string: Strings::open(dir, "string")?,
-            time: Column::open(&dir.join("time"))?,
-            present: DataType::ALL
-                .into_iter()
-                .map(present)
-                .collect::<Result<_, _>>()?,
-        };
-        let fits = |t: DataType| values.present[t as usize].len() == values.len(t).div_ceil(64);
-        match DataType::ALL.into_iter().all(fits) {
-            true => Ok(values),
-            false => Err(invalid(dir, "presence bitmap of wrong length")),
-        }
-    }
-
+impl Slots {
     /// The number of slots for this type.
-    pub(crate) fn len(&self, t: DataType) -> usize {
+    pub(super) fn len(&self, t: DataType) -> usize {
         match t {
             DataType::Integer => self.integer.len(),
             DataType::Float => self.float.len(),
@@ -51,21 +35,92 @@ impl Values {
 
     /// The value in a slot, if there is one.
     #[inline]
-    pub(crate) fn get(&self, t: DataType, slot: u32) -> Option<Value<'_>> {
-        let words = self.present[t as usize].as_slice();
-        let is_set = words[slot as usize / 64] >> (slot % 64) & 1 == 1;
-        is_set.then(|| self.read(t, slot))
+    fn get(&self, t: DataType, slot: u32) -> Option<Value<'_>> {
+        has_bit(&self.present[t as usize], slot).then(|| self.read(t, slot))
     }
 
     /// The value in a slot that is known to have one.
     #[inline]
-    pub(crate) fn read(&self, t: DataType, slot: u32) -> Value<'_> {
+    fn read(&self, t: DataType, slot: u32) -> Value<'_> {
+        let i = slot as usize;
         match t {
-            DataType::Integer => Value::Integer(self.integer.get(slot)),
-            DataType::Float => Value::Float(self.float.get(slot)),
-            DataType::Boolean => Value::Boolean(self.boolean.get(slot) != 0),
+            DataType::Integer => Value::Integer(self.integer[i]),
+            DataType::Float => Value::Float(self.float[i]),
+            DataType::Boolean => Value::Boolean(self.boolean[i] != 0),
             DataType::String => Value::String(self.string.get(slot)),
-            DataType::Time => Value::Time(Timestamp::from_unix_micros(self.time.get(slot))),
+            DataType::Time => Value::Time(Timestamp::from_unix_micros(self.time[i])),
         }
+    }
+}
+
+#[inline(always)]
+fn has_bit(words: &[u64], i: u32) -> bool {
+    words[i as usize / 64] >> (i % 64) & 1 == 1
+}
+
+/// The values of events. Each field has a slot for every event of its
+/// activity.
+pub(super) struct EventValues {
+    /// The first slot of each field.
+    pub(super) start: Mapped<u32>,
+    /// The place of each event among those of its activity.
+    pub(super) rank: Mapped<u32>,
+    pub(super) slots: Slots,
+}
+
+impl EventValues {
+    #[inline(always)]
+    pub(super) fn get(&self, e: EventRow, f: EventFieldRow, t: DataType) -> Option<Value<'_>> {
+        let slot = self.start[f.index()] + self.rank[e.index()];
+        self.slots.get(t, slot)
+    }
+}
+
+/// The values of objects and where the history of each one starts.
+///
+/// The changes are sorted by field, object and time. So the history of one
+/// field of one object is a range of them. Fields that few objects have only
+/// list those that do.
+pub(super) struct ObjectValues {
+    /// The first history of each field in `starts`.
+    pub(super) base: Mapped<u64>,
+    /// The first word of each field in `occupied`, or [`NONE`] if `starts`
+    /// has an entry for every object of the type.
+    pub(super) words: Mapped<u32>,
+    /// One bit for each object of the type: has it a history?
+    pub(super) occupied: Mapped<u64>,
+    /// How many bits of the field are set before each word.
+    pub(super) before: Mapped<u32>,
+    /// Each history ends where the next one starts.
+    pub(super) starts: Mapped<ChangeRow>,
+    /// Leads from a change to its slot, `row + shift`, for each field.
+    pub(super) shift: Mapped<u32>,
+    pub(super) slots: Slots,
+}
+
+impl ObjectValues {
+    /// The history of an object, which is given by its place in its type.
+    #[inline(always)]
+    pub(super) fn history(&self, f: ObjectFieldRow, rank: u32) -> Range<ChangeRow> {
+        let place = match self.words[f.index()] {
+            NONE => rank,
+            first => {
+                let (word, bit) = ((first + rank / 64) as usize, rank % 64);
+                let bits = self.occupied[word];
+                if bits >> bit & 1 == 0 {
+                    return ChangeRow::at(0)..ChangeRow::at(0);
+                }
+                self.before[word] + (bits & ((1 << bit) - 1)).count_ones()
+            }
+        };
+        let place = self.base[f.index()] as usize + place as usize;
+        let ends = &self.starts[place..][..2];
+        ends[0]..ends[1]
+    }
+
+    #[inline(always)]
+    pub(super) fn get(&self, row: ChangeRow, f: ObjectFieldRow, t: DataType) -> Value<'_> {
+        self.slots
+            .read(t, row.pos().wrapping_add(self.shift[f.index()]))
     }
 }

@@ -82,7 +82,9 @@ let shipped = Query::new(&ocel)
 assert_eq!(shipped.num_rows(), 1);
 
 // Reduce the log: only what is left without cancellations.
-let kept = Filter::new(&ocel).remove_activities(["cancel"]).collect()?;
+let kept = Filter::new(&ocel)
+    .remove(|log| log.events().with_activity("cancel"))
+    .collect()?;
 assert_eq!(kept.events().len(), 2);
 assert!(kept.object("o2").is_none());
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -366,8 +368,8 @@ assert_eq!(items.num_rows(), 2);
 ```
 
 The steps are values of the type `Steps<O, S>` from the module
-`oceldb::path`. `O` is where the steps start: `query::Log` for a query and
-`path::Scope` for a path inside a condition. `S` is the kind of record they
+`oceldb::expr`. `O` is where the steps start: `query::Log` for a query,
+`filter::Left` for a rule of a filter and `expr::Scope` for a path inside a condition. `S` is the kind of record they
 lead to: `EventVar`, `ObjectVar`, `LinkVar` or `RelationVar`. The compiler
 rejects a step that the kind does not have. Each method returns new steps and
 leaves the old ones unchanged, so several queries can share a beginning.
@@ -413,7 +415,7 @@ Combine conditions with `and`, `or` and `!`.
 
 ```rust
 use oceldb::{OCEL, Query, Timestamp};
-use oceldb::path::{EventVar, Steps};
+use oceldb::expr::{EventVar, Steps};
 use oceldb::query::Log;
 
 fn changes_between(ocel: &OCEL, start: Timestamp, end: Timestamp) -> Steps<Log<'_>, EventVar> {
@@ -451,7 +453,7 @@ qualifier. Add `.or(link.qualifier().is_null())` to keep them.
 | `object.values(field).any(condition)` | True if the condition is true for one value the object ever had |
 | `object.values(field).all(condition)` | True if the condition is true for each value the object ever had, or if it has none |
 
-`field` is a name or a selector from the module `oceldb::path::field`. A name
+`field` is a name or a selector from the module `oceldb::expr::field`. A name
 refers to the declarations of all activities or of all object types. If they
 do not have the same data type, the query fails with
 `PlanError::AmbiguousField`, and a selector has to choose one. Declarations of
@@ -472,7 +474,7 @@ the type, as in `event.value::<String>("note").is_null()`.
 
 ```rust
 use oceldb::{DataType, EffectiveTime, OCEL, PlanError, Query, QueryError, Timestamp, Value};
-use oceldb::path::field;
+use oceldb::expr::field;
 
 let t = Timestamp::from_unix_micros;
 let ocel = OCEL::builder()
@@ -609,14 +611,14 @@ the kept records and the last record.
 
 To read a kept record in a later filter, create its name with
 `binding::event`, `binding::object`, `binding::link` or `binding::relation`
-from the module `oceldb::path::binding`. It has the same properties as the
+from the module `oceldb::expr::binding`. It has the same properties as the
 tested record of a filter. A plain text such as `"order"` is enough if you only
 need the columns.
 
 ```rust
 use arrow_array::cast::AsArray;
 use oceldb::{DataType, EffectiveTime, OCEL, Query, Timestamp, Value};
-use oceldb::path::binding;
+use oceldb::expr::binding;
 
 let t = Timestamp::from_unix_micros;
 let ocel = OCEL::builder()
@@ -772,10 +774,10 @@ let ocel = OCEL::builder()
 
 // Orders that were paid, without technical events.
 let paid = Filter::new(&ocel)
-    .remove_activities(["print label"])
-    .remove_objects(|o| {
-        let payments = o.events().with_activity("pay");
-        o.otype().eq("order").and(!payments.exists())
+    .remove(|log| log.events().with_activity("print label"))
+    .remove(|log| {
+        let orders = log.objects().with_otype("order");
+        orders.without(|order| order.events().with_activity("pay"))
     })
     .collect()?;
 
@@ -787,23 +789,29 @@ assert!(paid.object("o2").is_none());
 
 | Rule | Effect |
 |---|---|
-| `keep_events(condition)`, `remove_events(condition)` | Selects events. The links of the others disappear |
-| `keep_objects(condition)`, `remove_objects(condition)` | Selects objects. The links and relations of the others disappear |
-| `keep_links(condition)`, `remove_links(condition)` | Selects links |
-| `keep_relations(condition)`, `remove_relations(condition)` | Selects relations |
-| `keep_activities(names)`, `remove_activities(names)` | Selects events by activity |
-| `keep_otypes(names)`, `remove_otypes(names)` | Selects objects by type |
-| `during(range)` | Keeps the events in a range of time, such as `start..end` |
+| `keep(\|log\| …)` | Keeps only the selected records among those of their kind |
+| `remove(\|log\| …)` | Removes the selected records |
+| `keep_activities(names)`, `remove_activities(names)` | Short for a rule with `log.events().with_activities(names)` |
+| `keep_otypes(names)`, `remove_otypes(names)` | Short for a rule with `log.objects().with_otypes(names)` |
 
-A condition is written as in the `filter` of a query, with the same
-properties, paths and counts.
+A rule selects records like a query, with the same steps, conditions and short
+forms. `log.events()` and `log.objects()` start at what is left of the log.
+
+| To select | Write |
+|---|---|
+| Events in a range of time | `log.events().during(start..end)` |
+| Objects by their events | `log.objects().with(\|o\| o.events().with_activity("pay"))` |
+| Events of selected objects | `log.objects().with_otype("order").events()` |
+| Links | `log.events().links().with_qualifier("payer")` |
+| Relations | `log.objects().relations(Direction::Outgoing)` |
 
 - Rules apply in the order in which they are written. Each one sees only what
   the rules before it have left. A rule that counts the events of an order
-  after `during(range)` counts only those in the range.
-- A keep rule keeps the records for which the condition is true. A remove rule
-  removes those for which it is true. If the condition is unknown, a keep rule
-  drops the record and a remove rule leaves it.
+  after one that keeps a range of time counts only those in the range.
+- The links of removed events disappear with them, and so do the links and
+  relations of removed objects.
+- If a condition is unknown for a record, it is not selected. A keep rule drops
+  the record and a remove rule leaves it.
 - After the last rule, events without a link and objects without a link or
   relation are removed. This includes records that had none from the start.
 

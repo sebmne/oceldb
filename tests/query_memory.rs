@@ -5,7 +5,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use oceldb::path::{Condition, EventVar, Scope, Steps};
+use oceldb::expr::{Condition, EventVar, Scope, Steps};
 use oceldb::{OCEL, Query, Timestamp};
 
 /// Counts the bytes in use and the most there have been.
