@@ -241,7 +241,7 @@ impl Input {
         self.rows.event_values.push(row, &mut self.spill)
     }
 
-    /// Records the initial flag separately so every signed timestamp remains usable.
+    /// An initial value holds from the smallest number on, which stands for −∞.
     pub(crate) fn object_value(
         &mut self,
         object: &str,
@@ -249,9 +249,9 @@ impl Input {
         time: EffectiveTime,
         value: Value<'_>,
     ) -> io::Result<()> {
-        let (at, dated) = match time {
-            EffectiveTime::Initial => (0, 0),
-            EffectiveTime::At(t) => (t.as_unix_micros(), 1),
+        let at = match time {
+            EffectiveTime::Initial => i64::MIN,
+            EffectiveTime::At(t) => t.as_unix_micros(),
         };
         let row = ObjectValueIn {
             seq: self.rows.object_values.next_seq(),
@@ -259,7 +259,7 @@ impl Input {
             object: self.heap.push(object),
             value: self.value(value),
             name: self.field_names.intern(name),
-            dated,
+            _pad: 0,
         };
         self.rows.object_values.push(row, &mut self.spill)
     }

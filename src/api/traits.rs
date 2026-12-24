@@ -1,6 +1,6 @@
 //! Debug formatting and identity for record handles.
 //!
-//! Equality and hashing use the snapshot address and the key within it.
+//! Equality and hashing use the address of the log and the key within it.
 //! Both operations leave the mapped columns untouched. Cloning an [`OCEL`]
 //! preserves the address. Reopening its directory gives the new log a
 //! distinct identity, as in [`FieldError::OtherLog`](crate::FieldError::OtherLog).
@@ -17,7 +17,7 @@ macro_rules! identity {
         impl PartialEq for $handle<'_> {
             #[inline]
             fn eq(&self, other: &Self) -> bool {
-                self.key == other.key && Arc::ptr_eq(&self.ocel.store, &other.ocel.store)
+                self.key == other.key && Arc::ptr_eq(&self.ocel.log, &other.ocel.log)
             }
         }
 
@@ -25,7 +25,7 @@ macro_rules! identity {
 
         impl Hash for $handle<'_> {
             fn hash<H: Hasher>(&self, state: &mut H) {
-                Arc::as_ptr(&self.ocel.store).hash(state);
+                Arc::as_ptr(&self.ocel.log).hash(state);
                 self.key.hash(state);
             }
         }

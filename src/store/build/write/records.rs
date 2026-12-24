@@ -9,8 +9,8 @@ use super::super::external::{Run, Sorter, Str};
 use super::super::rows::{EventIn, IdRow, ObjectIn, Pair};
 use super::Pass;
 use super::catalogs::{mkdir, names};
-use super::out::{ColumnOut, FibresOut, StrOut};
-use crate::store::index::NameIndex;
+use super::out::{ColumnOut, FibresOut, MonotoneOut, StrOut};
+use crate::store::NameIndex;
 
 /// A written record set (E or O), as later passes need it.
 pub(super) struct Records {
@@ -61,8 +61,8 @@ pub(super) fn events(
     activity.finish()?;
     rank.finish()?;
 
-    let a = names(pass.dir, "activities", &activities.strs())?;
-    let mut fibres = FibresOut::create(&a, "events", activities.names.len() as u32)?;
+    names(pass.dir, "activities", &activities.strs())?;
+    let mut fibres = FibresOut::create(&e.join("activity"), activities.names.len() as u32)?;
     let mut pairs = by_activity.finish(pass.spill)?;
     while let Some(p) = pairs.next_row()? {
         fibres.push(p.y, p.x)?;
@@ -78,18 +78,16 @@ pub(super) fn events(
 }
 
 /// Writes `objects/` (without its link and relation columns) and
-/// `otypes/`. Objects are stored by (type, input), so their fibres over
-/// the types are written in the same pass.
+/// `otypes/`. Objects are stored by (type, input).
 pub(super) fn objects(
     pass: &mut Pass<'_>,
     rows: Sorter<ObjectIn>,
     otypes: &Catalog,
 ) -> Result<Records, BuildError> {
     let o = mkdir(pass.dir, "objects")?;
-    let t = names(pass.dir, "otypes", &otypes.strs())?;
+    names(pass.dir, "otypes", &otypes.strs())?;
     let mut id = StrOut::create(&o, "id")?;
-    let mut otype = ColumnOut::<u32>::create(&o.join("otype"))?;
-    let mut fibres = FibresOut::create(&t, "objects", otypes.names.len() as u32)?;
+    let mut otype = MonotoneOut::create(&o.join("otype"), otypes.names.len() as u32)?;
     let mut ranks = Ranks::new(otypes);
     let mut ids = pass.sorter::<IdRow>("ids");
 
@@ -99,14 +97,12 @@ pub(super) fn objects(
         let r = ranks.next(row.otype);
         id.push(pass.text.bytes(row.id))?;
         otype.push(row.otype)?;
-        fibres.push(row.otype, pos)?;
         ids.push(IdRow::new(row.id, pos, row.otype, r), pass.spill)?;
         pos += 1;
     }
     drop(rows);
     id.finish()?;
     otype.finish()?;
-    fibres.finish()?;
 
     let table = id_table(pass, ids, &o.join("id.index"), pos)?;
     Ok(Records {

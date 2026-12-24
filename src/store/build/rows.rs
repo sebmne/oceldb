@@ -13,7 +13,6 @@ use bytemuck::{Pod, Zeroable};
 use super::external::{Row, Str};
 use crate::DataType;
 use crate::Value;
-use crate::store::attrs::encode;
 
 /// A value: its data type, and its bits or its text.
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -38,14 +37,14 @@ impl Val {
         Self {
             bits,
             text,
-            data_type: u32::from(encode(data_type)),
+            data_type: data_type as u32,
             _pad: 0,
         }
     }
 
     /// Recovers the type tag written by [`Self::new`].
     pub(crate) fn data_type(&self) -> DataType {
-        crate::store::attrs::ALL[self.data_type as usize]
+        DataType::ALL[self.data_type as usize]
     }
 }
 
@@ -260,8 +259,7 @@ pub(crate) struct ObjectValueIn {
     pub(crate) object: Str,
     pub(crate) value: Val,
     pub(crate) name: u32,
-    /// 0 for an initial value, 1 for a dated one.
-    pub(crate) dated: u32,
+    pub(crate) _pad: u32,
 }
 
 impl Row for ObjectValueIn {
@@ -272,36 +270,32 @@ impl Row for ObjectValueIn {
     }
 }
 
-/// An entry of H, in its sort order (field, rank, dated, at, seq).
+/// An entry of H, in its sort order (field, rank, at, seq).
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub(crate) struct Entry {
     pub(crate) field: u32,
     pub(crate) rank: u32,
-    pub(crate) dated: u32,
-    pub(crate) _pad: u32,
     pub(crate) at: i64,
     pub(crate) seq: u64,
     pub(crate) value: Val,
 }
 
 impl Row for Entry {
-    type Key = (u32, u32, u32, i64, u64);
+    type Key = (u32, u32, i64, u64);
     #[inline(always)]
-    fn key(&self) -> (u32, u32, u32, i64, u64) {
-        (self.field, self.rank, self.dated, self.at, self.seq)
+    fn key(&self) -> (u32, u32, i64, u64) {
+        (self.field, self.rank, self.at, self.seq)
     }
 }
 
-/// The bounds of one (field, object) history in H.
+/// Where the history of a field of an object starts in H.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub(crate) struct Span {
     pub(crate) field: u32,
     pub(crate) rank: u32,
     pub(crate) start: u32,
-    pub(crate) dated: u32,
-    pub(crate) end: u32,
 }
 
 // Not sorted, only written and read back.

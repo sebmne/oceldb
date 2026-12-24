@@ -4,9 +4,12 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::algebra::Log;
 use crate::io::import::{ImportError, Importer};
-use crate::store::Snapshot;
-use crate::{Activities, Activity, Event, Events, OCELBuilder, OType, OTypes, Object, Objects};
+use crate::store::Findings;
+use crate::{
+    Activities, Activity, BuildError, Event, Events, OCELBuilder, OType, OTypes, Object, Objects,
+};
 
 /// An immutable log backed by memory-mapped columns.
 ///
@@ -40,7 +43,7 @@ use crate::{Activities, Activity, Event, Events, OCELBuilder, OType, OTypes, Obj
 /// ```
 #[derive(Clone)]
 pub struct OCEL {
-    pub(crate) store: Arc<Snapshot>,
+    pub(crate) log: Arc<Log>,
 }
 
 impl OCEL {
@@ -188,7 +191,7 @@ impl OCEL {
     #[inline]
     pub fn open(dir: impl AsRef<Path>) -> io::Result<Self> {
         Ok(Self {
-            store: Arc::new(Snapshot::open(dir.as_ref())?),
+            log: Arc::new(Log::open(dir.as_ref())?),
         })
     }
 
@@ -248,7 +251,7 @@ impl OCEL {
     pub fn events(&self) -> Events<'_> {
         Events {
             ocel: self,
-            keys: self.store.events(),
+            keys: self.log.events.iter(),
         }
     }
 
@@ -272,7 +275,7 @@ impl OCEL {
     /// ```
     #[inline]
     pub fn event(&self, id: &str) -> Option<Event<'_>> {
-        let key = self.store.event(id)?;
+        let key = self.log.event_id.find(id)?;
         Some(Event { ocel: self, key })
     }
 
@@ -300,7 +303,7 @@ impl OCEL {
     pub fn objects(&self) -> Objects<'_> {
         Objects {
             ocel: self,
-            keys: self.store.objects(),
+            keys: self.log.objects.iter(),
         }
     }
 
@@ -322,7 +325,7 @@ impl OCEL {
     /// ```
     #[inline]
     pub fn object(&self, id: &str) -> Option<Object<'_>> {
-        let key = self.store.object(id)?;
+        let key = self.log.object_id.find(id)?;
         Some(Object { ocel: self, key })
     }
 
@@ -351,7 +354,7 @@ impl OCEL {
     pub fn activities(&self) -> Activities<'_> {
         Activities {
             ocel: self,
-            keys: self.store.activities(),
+            keys: self.log.activities.iter(),
         }
     }
 
@@ -373,7 +376,7 @@ impl OCEL {
     /// ```
     #[inline]
     pub fn activity(&self, name: &str) -> Option<Activity<'_>> {
-        let key = self.store.activity(name)?;
+        let key = self.log.activity_name.find(name)?;
         Some(Activity { ocel: self, key })
     }
 
@@ -402,7 +405,7 @@ impl OCEL {
     pub fn otypes(&self) -> OTypes<'_> {
         OTypes {
             ocel: self,
-            keys: self.store.otypes(),
+            keys: self.log.otypes.iter(),
         }
     }
 
@@ -424,7 +427,80 @@ impl OCEL {
     /// ```
     #[inline]
     pub fn otype(&self, name: &str) -> Option<OType<'_>> {
-        let key = self.store.otype(name)?;
+        let key = self.log.otype_name.find(name)?;
         Some(OType { ocel: self, key })
+    }
+}
+
+/// The last step of a builder, which opens what it has written.
+impl OCELBuilder {
+    /// Validates the input and opens a temporary store.
+    ///
+    /// The store stays alive until the last clone of the returned [`OCEL`]
+    /// is dropped. Use [`Self::write`] to keep it across sessions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError`] for invalid input or exhausted position space.
+    /// Temporary file, write and mapping failures produce [`BuildError::Io`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::{BuildError, OCEL};
+    ///
+    /// let result = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .object("o1", "item")
+    ///     .build();
+    /// assert!(matches!(result, Err(BuildError::DuplicateId(id)) if id == "o1"));
+    /// ```
+    pub fn build(self) -> Result<OCEL, BuildError> {
+        self.build_reporting().map(|(ocel, _)| ocel)
+    }
+
+    /// Builds a temporary log and returns diagnostics for the import report.
+    pub(crate) fn build_reporting(self) -> Result<(OCEL, Findings), BuildError> {
+        let (dir, findings) = self.write_temporary()?;
+        let log = Arc::new(Log::open_temporary(dir)?);
+        Ok((OCEL { log }, findings))
+    }
+
+    /// Validates the input and opens a persistent store in a new directory.
+    ///
+    /// The parent of `dir` must exist. The builder writes to a staging
+    /// directory beside the destination, then renames it into place and opens
+    /// the completed store. Keep the files unchanged after publication. See
+    /// [`OCEL::open`] for the requirements when reopening a store.
+    ///
+    /// # Errors
+    ///
+    /// Returns the validation errors described by [`Self::build`]. An existing
+    /// target produces [`BuildError::Io`] with [`io::ErrorKind::AlreadyExists`].
+    /// Creating, writing, renaming or mapping files can also fail. If opening
+    /// fails after the rename, the completed store remains at `dir`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::OCEL;
+    ///
+    /// let tmp = tempfile::tempdir()?;
+    /// let dir = tmp.path().join("log");
+    /// let ocel = OCEL::builder().object("o1", "order").write(&dir)?;
+    /// drop(ocel);
+    ///
+    /// let ocel = OCEL::open(&dir)?;
+    /// assert!(ocel.object("o1").is_some());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn write(self, dir: impl AsRef<Path>) -> Result<OCEL, BuildError> {
+        self.write_reporting(dir.as_ref()).map(|(ocel, _)| ocel)
+    }
+
+    /// Writes a persistent log and returns diagnostics for the import report.
+    pub(crate) fn write_reporting(self, dir: &Path) -> Result<(OCEL, Findings), BuildError> {
+        let findings = self.write_new(dir)?;
+        Ok((OCEL::open(dir)?, findings))
     }
 }

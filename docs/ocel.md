@@ -241,7 +241,7 @@ alone places no restriction on the other sorts.
 
 ### Restricting a log
 
-The [Filter API](../src/engine/filter/README.md) applies these rules
+The [Filter API](../src/filter/README.md) applies these rules
 to event and object selections and illustrates how clauses compose.
 
 A sublog $Y\hookrightarrow X$ is an **ordered subobject** of the
@@ -410,29 +410,31 @@ $$
 ## Implementation status
 
 A log is a directory of column files, mapped into memory when the log is
-opened (see [`src/store/mod.rs`](../src/store/mod.rs)). Every sort is a
-range of positions. Every arrow is a column indexed by position, and every
-fibre the API exposes is stored as offsets into a members column, or as
-offsets alone where the sort is already sorted by the arrow (events by
-activity is not, links by event is). Text columns are offsets into one
+opened. [`src/store/mod.rs`](../src/store/mod.rs) lists all of them. The
+elements of each set are numbered, and a function is a column with one entry
+per element. Its fibres lie beside it, as offsets into a members column, or
+as offsets alone where the set is already sorted by the function (events by
+activity are not, links by event are). Text columns are offsets into one
 byte file. IDs and names are found through a hash index.
 
-The [typed reads](../src/store/read.rs) give each sort its own key type,
-`Key<E>`, `Key<O>`, `Key<A>` and so on, so an event key cannot be used
-where an object key is expected. The public handles in
-[`src/api/`](../src/api/mod.rs) hold such a key and the log; nothing outside
-`src/store/` knows the layout.
+The [algebra](../src/algebra/mod.rs) opens these files as the sets and
+functions of this document. `log.events` is $E$ and `log.activity` is the
+function $E \to A$. Each set has its own key type, `Key<E>`, `Key<O>`,
+`Key<A>` and so on, so an event key cannot be used where an object key is
+expected. The public handles in [`src/api/`](../src/api/mod.rs) hold such a
+key and the log. They and the [query](../src/query/mod.rs) only use the
+algebra. Nothing above it knows the files.
 
 $V$ is stored in one value column per data type, with a slot for every
 event and field declared on its activity, and a bitmap of the slots that
-hold a value. $H$ is stored per object field as the
-object's initial assignments followed by its dated ones in effective time
-order, ties in input order. Per field the store picks a dense layout (one
+hold a value. $H$ is sorted by field, object and effective time, ties in
+input order. An initial value has the smallest time, so the values of one
+field of one object are a range, and reading at an instant finds the last
+value in it that is not later. Per field the store picks a dense layout (one
 range per object of the type) or a sparse one (a bitmap of the objects with
-any assignment and ranges for those only), whichever is smaller. Reading
-one field at a time uses one binary search within the object's dated
-assignments. The [history tests](../tests/history.rs) and
-[value tests](../tests/values.rs) check both layouts.
+any assignment and ranges for those only), whichever is smaller. The
+[history tests](../tests/history.rs) and [value tests](../tests/values.rs)
+check both layouts.
 
 The [builder](../src/store/build/mod.rs) is the only code that writes a
 store. It first collects records into sorters that move sorted runs to

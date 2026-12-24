@@ -11,12 +11,10 @@ use super::super::external::Sorter;
 use super::super::rows::{EventSlot, EventValueIn};
 use super::Pass;
 use super::catalogs::mkdir;
-use super::columns::Columns;
+use super::columns::{Columns, TYPES};
 use super::join::join;
 use super::records::Records;
-use crate::store::NONE;
-use crate::store::attrs::{TYPES, encode};
-use crate::store::column::Column;
+use crate::store::{Column, NONE};
 
 /// Resolves assignments and emits field starts and typed slot columns.
 ///
@@ -43,17 +41,17 @@ struct Layout {
     /// First slot of each field, in stored order.
     start: Vec<u32>,
     /// Slots per data type.
-    slots: [u32; TYPES as usize],
+    slots: [u32; TYPES],
 }
 
 impl Layout {
     /// Reserves each field's entire owner range and checks per-type slot capacity.
     fn new(fields: &FieldDecls, events_per_activity: &[u32]) -> Result<Self, BuildError> {
         let (order, stored) = fields.order();
-        let mut slots = [0u32; TYPES as usize];
+        let mut slots = [0u32; TYPES];
         let mut start = Vec::with_capacity(order.len());
         for &i in &order {
-            let t = encode(fields.data_type[i]) as usize;
+            let t = fields.data_type[i] as usize;
             start.push(slots[t]);
             slots[t] = slots[t]
                 .checked_add(events_per_activity[fields.owner[i] as usize])
@@ -114,7 +112,7 @@ fn write_columns(
     pass: &mut Pass<'_>,
     slots: Sorter<EventSlot>,
     names: &Catalog,
-    total: [u32; TYPES as usize],
+    total: [u32; TYPES],
 ) -> Result<(), BuildError> {
     let mut columns = Columns::create(&mkdir(pass.dir, "event_values")?)?;
     let mut rows = slots.finish(pass.spill)?;

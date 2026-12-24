@@ -1,6 +1,6 @@
 //! [`Link`], an event–object link (E2O), and the iterator [`Links`].
 
-use crate::store::{E, Key, L, O, Walk};
+use crate::algebra::{E, Key, L, With};
 use crate::{Event, OCEL, Object};
 
 /// One recorded association between an event and an object (E2O).
@@ -32,7 +32,6 @@ pub struct Link<'a> {
     pub(crate) ocel: &'a OCEL,
     pub(crate) key: Key<L>,
     pub(crate) event: Key<E>,
-    pub(crate) object: Key<O>,
 }
 
 impl<'a> Link<'a> {
@@ -50,7 +49,7 @@ impl<'a> Link<'a> {
     pub fn object(self) -> Object<'a> {
         Object {
             ocel: self.ocel,
-            key: self.object,
+            key: self.ocel.log.object(self.key),
         }
     }
 
@@ -59,7 +58,8 @@ impl<'a> Link<'a> {
     /// An empty qualifier, `Some("")`, is different from none.
     #[inline]
     pub fn qualifier(self) -> Option<&'a str> {
-        self.ocel.store.link_qualifier(self.key)
+        let log = &self.ocel.log;
+        log.link_qualifier(self.key).map(|q| log.qualifier_name(q))
     }
 }
 
@@ -69,7 +69,7 @@ impl<'a> Link<'a> {
 /// order and preserves insertion order within each event.
 pub struct Links<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) walk: Walk<'a, L, E, O>,
+    pub(crate) links: With<'a, L, E>,
 }
 
 impl<'a> Iterator for Links<'a> {
@@ -77,18 +77,14 @@ impl<'a> Iterator for Links<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Link<'a>> {
-        let (key, event, object) = self.walk.next()?;
-        Some(Link {
-            ocel: self.ocel,
-            key,
-            event,
-            object,
-        })
+        let (key, event) = self.links.next()?;
+        let ocel = self.ocel;
+        Some(Link { ocel, key, event })
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.walk.size_hint()
+        self.links.size_hint()
     }
 }
 

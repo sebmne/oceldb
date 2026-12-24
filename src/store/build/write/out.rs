@@ -3,10 +3,10 @@
 //! Call each writer's `finish` method to emit trailing boundaries or partial
 //! words and surface buffered I/O failures before publishing the store.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use bytemuck::Pod;
 
@@ -80,61 +80,100 @@ impl StrOut {
     }
 }
 
-/// The fibres of f: X → Y, from the pairs (f(x), x) in order of (f(x), x).
-/// Writes `name.offsets`, and `name.members` unless X is sorted by f
-/// (then the members are 0, 1, 2, ... and not stored).
-pub(crate) struct FibresOut {
-    offsets: ColumnOut<u32>,
-    members: ColumnOut<u32>,
-    members_path: PathBuf,
+/// Where each fibre starts, `f.offsets`, for a function into a set with a
+/// known number of elements.
+struct Offsets {
+    file: ColumnOut<u32>,
     codomain: u32,
-    /// Offsets written so far, minus the leading 0.
-    next: u32,
     count: u32,
-    identity: bool,
 }
 
-impl FibresOut {
-    /// Starts a fibre index with one range for each of the `codomain` keys.
-    pub(crate) fn create(dir: &Path, name: &str, codomain: u32) -> io::Result<Self> {
-        let mut offsets = ColumnOut::create(&dir.join(format!("{name}.offsets")))?;
-        offsets.push(0)?;
-        let members_path = dir.join(format!("{name}.members"));
+impl Offsets {
+    fn create(f: &Path, codomain: u32) -> io::Result<Self> {
+        let mut file = ColumnOut::create(&f.with_extension("offsets"))?;
+        file.push(0)?;
         Ok(Self {
-            offsets,
-            members: ColumnOut::create(&members_path)?,
-            members_path,
+            file,
             codomain,
-            next: 0,
             count: 0,
-            identity: true,
         })
     }
 
-    /// The next pair. `y` never decreases.
+    /// One more element in the fibre of `y`. `y` never decreases.
+    #[inline]
+    fn push(&mut self, y: u32) -> io::Result<()> {
+        self.fill(y)?;
+        self.count += 1;
+        Ok(())
+    }
+
+    /// Ends all fibres before that of `y`.
+    #[inline]
+    fn fill(&mut self, y: u32) -> io::Result<()> {
+        while self.file.len() <= u64::from(y) {
+            self.file.push(self.count)?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<()> {
+        self.fill(self.codomain)?;
+        self.file.finish()
+    }
+}
+
+/// A function on a set that is sorted by it, with its fibres.
+pub(crate) struct MonotoneOut {
+    values: ColumnOut<u32>,
+    offsets: Offsets,
+}
+
+impl MonotoneOut {
+    pub(crate) fn create(f: &Path, codomain: u32) -> io::Result<Self> {
+        Ok(Self {
+            values: ColumnOut::create(f)?,
+            offsets: Offsets::create(f, codomain)?,
+        })
+    }
+
+    /// `f(x)` for the next `x`.
+    #[inline]
+    pub(crate) fn push(&mut self, y: u32) -> io::Result<()> {
+        self.offsets.push(y)?;
+        self.values.push(y)
+    }
+
+    pub(crate) fn finish(self) -> io::Result<()> {
+        self.values.finish()?;
+        self.offsets.finish()
+    }
+}
+
+/// The fibres of any other function, `f.offsets` and `f.members`. Its
+/// values are written in the order of `X`, but this needs the pairs
+/// `(f(x), x)` in ascending order.
+pub(crate) struct FibresOut {
+    offsets: Offsets,
+    members: ColumnOut<u32>,
+}
+
+impl FibresOut {
+    pub(crate) fn create(f: &Path, codomain: u32) -> io::Result<Self> {
+        Ok(Self {
+            offsets: Offsets::create(f, codomain)?,
+            members: ColumnOut::create(&f.with_extension("members"))?,
+        })
+    }
+
     #[inline]
     pub(crate) fn push(&mut self, y: u32, x: u32) -> io::Result<()> {
-        while self.next < y {
-            self.offsets.push(self.count)?;
-            self.next += 1;
-        }
-        self.identity &= x == self.count;
-        self.count += 1;
+        self.offsets.push(y)?;
         self.members.push(x)
     }
 
-    /// Completes trailing empty ranges and omits the identity member permutation.
-    pub(crate) fn finish(mut self) -> io::Result<()> {
-        while self.next < self.codomain {
-            self.offsets.push(self.count)?;
-            self.next += 1;
-        }
+    pub(crate) fn finish(self) -> io::Result<()> {
         self.offsets.finish()?;
-        self.members.finish()?;
-        if self.identity {
-            fs::remove_file(&self.members_path)?;
-        }
-        Ok(())
+        self.members.finish()
     }
 }
 

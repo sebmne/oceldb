@@ -14,7 +14,6 @@
 //! | An OCEL 2.0 JSON, XML or SQLite file, or an XES file | Load it with [`OCEL::read`]. |
 //! | Import options or a warning report | Start with [`OCEL::importer`]. |
 //! | Records from your application | Add them with [`OCEL::builder`] and call [`build`](OCELBuilder::build). |
-//! | A subset of an existing OCEL | Specify traversals with [`Filter::keep`] and call [`Filter::build`]. |
 //! | A store directory written by oceldb | Reopen it with [`OCEL::open`]. |
 //! | A log to share with another tool | Write it with [`OCEL::export`]. |
 //!
@@ -62,10 +61,8 @@
 //! To count distinct endpoints, collect the handles into a
 //! [`HashSet`](std::collections::HashSet).
 //!
-//! [`Query`] builds a typed graph traversal without reading any records.
-//! Use [`collect`](query::Traversal::collect) for a single Arrow
-//! [`RecordBatch`](query::RecordBatch) or [`batches`](query::Traversal::batches)
-//! to process up to 4,096 rows at a time.
+//! [`Query`] finds records by following links and relations. It is under
+//! construction.
 //!
 //! # Reading fields
 //!
@@ -98,42 +95,44 @@
 //
 //   lib.rs      this overview and the re-exports
 //   ocel.rs     OCEL: the log and its entry points
-//   api/        the handles, one file per kind of record, and value.rs
-//               (Value, DataType, Timestamp, EffectiveTime)
-//   models/     process models as plain data, such as the DFG
-//   discovery/  miners, which make a model from a log
-//   display/    how logs and models print, as tables
-//   engine/     query/ for graph traversal and Arrow output, filter/ for
-//               sublog membership, and key_set.rs for shared storage
-//   store/      how a log is stored: the attributed C-set, read.rs (the
-//               typed reads api/ uses), and build/, the only code that
-//               writes one (OCELBuilder, sorting on disk past its limit)
+//   value.rs    Value, DataType, Timestamp and EffectiveTime
+//   store/      the files of a log: columns, texts, name indexes, and
+//               build/, the only code that writes them (OCELBuilder, sorting
+//               on disk past its limit)
+//   algebra/    the mathematics of docs/ocel.md on top of these files. Log
+//               holds all sets and functions, and image, preimage and set
+//               algebra work with them
+//   api/        the handles, one file per kind of record
+//   query/      api/ is what users write, plan/ decides how to answer it
+//               and run/ computes the result. path.rs connects them
+//   display/    how logs print, as tables
 //   io/         OCEL 2.0 and XES files: import/ (one reader per format,
 //               one set of rules for all) and export/ (one writer per format)
 //
-// api/ only reads through store/; nothing outside store/ knows how data
-// is laid out.
+// Each layer only uses those below it: store/, then algebra/, then the
+// rest. Only algebra/ reads the files of a log. Everything above it asks
+// the Log. OCEL::build passes the files of the builder on to it, and io/
+// maps the files that it imports.
 
 #![deny(rustdoc::broken_intra_doc_links)]
 
+mod algebra;
 mod api;
-pub mod discovery;
 mod display;
-mod engine;
 pub mod io;
-pub mod models;
 mod ocel;
+pub mod query;
 mod store;
+mod value;
 
 pub use api::{
-    Activities, Activity, DataType, Direction, EffectiveTime, Event, Events, Field, FieldError,
-    FieldKey, Fields, History, Link, Links, OType, OTypes, Object, Objects, Relation, Relations,
-    Timestamp, Value, Values,
+    Activities, Activity, Direction, Event, Events, Field, FieldError, FieldKey, Fields, History,
+    Link, Links, OType, OTypes, Object, Objects, Relation, Relations, Values,
 };
-pub use engine::{Filter, FilterError, FilterTarget, query};
 pub use ocel::OCEL;
 pub use query::{Query, QueryError};
 pub use store::{BuildError, OCELBuilder};
+pub use value::{DataType, EffectiveTime, Timestamp, Value};
 
 // Existing bindings and benchmark crates still import the original name.
 #[doc(hidden)]

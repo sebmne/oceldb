@@ -7,8 +7,8 @@
 //! collects diagnostics for importers without changing which rows are kept.
 //!
 //! A failure while collecting is retained until finalization. On success
-//! the temporary store belongs to the snapshot, or the staging directory
-//! is renamed to the requested persistent path.
+//! the caller receives a temporary directory, or the staging directory is
+//! renamed to the requested persistent path.
 
 mod catalog;
 mod external;
@@ -20,15 +20,14 @@ mod write;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 
 pub(crate) use findings::Findings;
 use input::Input;
+use tempfile::TempDir;
 
-use super::Snapshot;
-use crate::{DataType, EffectiveTime, OCEL, Timestamp, Value};
+use crate::{DataType, EffectiveTime, Timestamp, Value};
 
-/// Constructs an immutable [`OCEL`] from declarations, records and edges.
+/// Constructs an immutable [`OCEL`](crate::OCEL) from declarations, records and edges.
 ///
 /// Chain calls or reassign the builder in a loop. Records may arrive in
 /// any order. For example, a link can precede either endpoint. Activity
@@ -187,7 +186,7 @@ impl OCELBuilder {
 
     /// Adds an event and registers its activity on first use.
     ///
-    /// [`OCEL::events`] sorts by `time` and preserves insertion order for ties.
+    /// [`OCEL::events`](crate::OCEL::events) sorts by `time` and preserves insertion order for ties.
     /// A repeated event ID produces [`BuildError::DuplicateId`] at finalization.
     pub fn event(self, id: &str, activity: &str, time: Timestamp) -> Self {
         self.add(|input| input.event(id, activity, time))
@@ -195,7 +194,7 @@ impl OCELBuilder {
 
     /// Adds an object and registers its type on first use.
     ///
-    /// [`OCEL::objects`] groups objects by type and preserves insertion order
+    /// [`OCEL::objects`](crate::OCEL::objects) groups objects by type and preserves insertion order
     /// within each group. A repeated object ID produces
     /// [`BuildError::DuplicateId`] at finalization.
     pub fn object(self, id: &str, otype: &str) -> Self {
@@ -261,7 +260,8 @@ impl OCELBuilder {
     /// a [`Timestamp`] for a change that takes effect at that instant.
     /// [`Object::history`](crate::Object::history) retains every assignment.
     /// For ties, [`Object::value_at`](crate::Object::value_at) uses the last
-    /// assignment added at the requested effective time.
+    /// assignment added at the requested effective time. A change at the
+    /// earliest possible timestamp is stored as an initial value.
     ///
     /// # Errors
     ///
@@ -279,7 +279,7 @@ impl OCELBuilder {
         self.add(|input| input.object_value(object, name, time, value))
     }
 
-    /// Writes the store to the empty directory `dir`.
+    /// Writes a store to an empty directory.
     fn write_to(self, dir: &Path) -> Result<Findings, BuildError> {
         match self.error {
             Some(error) => Err(error),
@@ -287,77 +287,15 @@ impl OCELBuilder {
         }
     }
 
-    /// Validates the input and opens a temporary store.
-    ///
-    /// The store stays alive until the last clone of the returned [`OCEL`]
-    /// is dropped. Use [`Self::write`] to keep it across sessions.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BuildError`] for invalid input or exhausted position space.
-    /// Temporary file, write and mapping failures produce [`BuildError::Io`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use oceldb::{BuildError, OCEL};
-    ///
-    /// let result = OCEL::builder()
-    ///     .object("o1", "order")
-    ///     .object("o1", "item")
-    ///     .build();
-    /// assert!(matches!(result, Err(BuildError::DuplicateId(id)) if id == "o1"));
-    /// ```
-    pub fn build(self) -> Result<OCEL, BuildError> {
-        self.build_reporting().map(|(ocel, _)| ocel)
+    /// Writes a store to a directory that is deleted when it is dropped.
+    pub(crate) fn write_temporary(self) -> Result<(TempDir, Findings), BuildError> {
+        let dir = tempfile::Builder::new().prefix("oceldb-").tempdir()?;
+        let findings = self.write_to(dir.path())?;
+        Ok((dir, findings))
     }
 
-    /// Builds a temporary log and returns diagnostics for the import report.
-    pub(crate) fn build_reporting(self) -> Result<(OCEL, Findings), BuildError> {
-        let temp = tempfile::Builder::new().prefix("oceldb-").tempdir()?;
-        let findings = self.write_to(temp.path())?;
-        let dir = temp.path().to_owned();
-        let snapshot = Snapshot::open_with(&dir, Some(temp))?;
-        let ocel = OCEL {
-            store: Arc::new(snapshot),
-        };
-        Ok((ocel, findings))
-    }
-
-    /// Validates the input and opens a persistent store in a new directory.
-    ///
-    /// The parent of `dir` must exist. The builder writes to a staging
-    /// directory beside the destination, then renames it into place and opens
-    /// the completed store. Keep the files unchanged after publication. See
-    /// [`OCEL::open`] for the requirements when reopening a store.
-    ///
-    /// # Errors
-    ///
-    /// Returns the validation errors described by [`Self::build`]. An existing
-    /// target produces [`BuildError::Io`] with [`io::ErrorKind::AlreadyExists`].
-    /// Creating, writing, renaming or mapping files can also fail. If opening
-    /// fails after the rename, the completed store remains at `dir`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use oceldb::OCEL;
-    ///
-    /// let tmp = tempfile::tempdir()?;
-    /// let dir = tmp.path().join("log");
-    /// let ocel = OCEL::builder().object("o1", "order").write(&dir)?;
-    /// drop(ocel);
-    ///
-    /// let ocel = OCEL::open(&dir)?;
-    /// assert!(ocel.object("o1").is_some());
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn write(self, dir: impl AsRef<Path>) -> Result<OCEL, BuildError> {
-        self.write_reporting(dir.as_ref()).map(|(ocel, _)| ocel)
-    }
-
-    /// Publishes the store and returns diagnostics for the import report.
-    pub(crate) fn write_reporting(self, dir: &Path) -> Result<(OCEL, Findings), BuildError> {
+    /// Writes a store to a new directory, or leaves nothing there.
+    pub(crate) fn write_new(self, dir: &Path) -> Result<Findings, BuildError> {
         if fs::symlink_metadata(dir).is_ok() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "target exists").into());
         }
@@ -375,10 +313,7 @@ impl OCELBuilder {
         fs::rename(temp.path(), dir)?;
         // Renamed away: nothing left for `temp` to remove.
         let _ = temp.keep();
-        let ocel = OCEL {
-            store: Arc::new(Snapshot::open(dir)?),
-        };
-        Ok((ocel, findings))
+        Ok(findings)
     }
 }
 

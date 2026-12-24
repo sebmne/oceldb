@@ -1,7 +1,7 @@
 //! Retained roles, their visibility in predicates and their Arrow columns.
 
 use arrow_array::{LargeStringArray, RecordBatch};
-use oceldb::query::{Traversal, binding, field};
+use oceldb::query::{Log, Steps, binding, field};
 use oceldb::{
     DataType, Direction::Outgoing, EffectiveTime, OCEL, Query, QueryError, Timestamp, Value,
 };
@@ -178,12 +178,11 @@ fn a_binding_after_an_id_lookup_keeps_the_schema_even_when_empty() {
     assert_eq!(text(&one, "item.id"), [Some("i")]);
     let empty = path("missing");
     assert_eq!(empty.collect().unwrap().schema(), one.schema());
-    assert!(empty.batches().unwrap().next().is_none());
+    assert_eq!(empty.collect().unwrap().num_rows(), 0);
 }
 
-fn invalid<S>(path: Traversal<'_, S>) {
+fn invalid<S>(path: Steps<Log<'_>, S>) {
     assert!(matches!(path.collect(), Err(QueryError::InvalidPlan(_))));
-    assert!(matches!(path.batches(), Err(QueryError::InvalidPlan(_))));
 }
 
 #[test]
@@ -223,40 +222,6 @@ fn names_are_owned_unique_typed_and_visible_only_after_binding() {
 }
 
 #[test]
-fn streaming_resets_membership_at_the_next_binding_even_mid_batch() {
-    let mut builder = OCEL::builder().object("a", "order").object("b", "order");
-    for i in 0..4097 {
-        let id = i.to_string();
-        builder = builder
-            .object(&id, "item")
-            .relation("a", &id, None)
-            .relation("b", &id, None);
-    }
-    let ocel = builder.relation("a", "0", None).build().unwrap();
-    let path = Query::new(&ocel)
-        .objects()
-        .filter(|o| o.otype().eq("order"))
-        .bind("order")
-        .relations(Outgoing)
-        .targets()
-        .bind("item");
-    let expected = path.collect().unwrap();
-    assert_eq!(expected.num_rows(), 8194);
-    let mut batches = path.batches().unwrap();
-    for (offset, len) in [(0, 4096), (4096, 4096), (8192, 2)] {
-        assert_eq!(
-            batches.next().unwrap().unwrap(),
-            expected.slice(offset, len)
-        );
-    }
-    assert!(batches.next().is_none());
-    assert_eq!(
-        text(&expected.slice(4096, 2), "order.id"),
-        [Some("a"), Some("b")]
-    );
-}
-
-#[test]
 fn an_id_filter_on_a_retained_role_after_another_step_keeps_its_witness() {
     // Both orders share a payment. Testing "a" must not consume the
     // payment before the filter selects "b" on a subsequent link step.
@@ -291,112 +256,4 @@ fn dynamic_names_and_typed_handles_give_the_same_output() {
     let expected = base.bind(binding::event("step")).collect().unwrap();
     assert_eq!(borrowed.collect().unwrap(), expected);
     assert_eq!(owned.collect().unwrap(), expected);
-}
-
-#[test]
-fn a_batch_stream_can_move_to_a_scoped_worker() {
-    let ocel = orders();
-    let path = Query::new(&ocel).events().bind("event").links();
-    let mut stream = path.batches().unwrap();
-    let batch = std::thread::scope(|scope| {
-        scope
-            .spawn(move || stream.next().unwrap().unwrap())
-            .join()
-            .unwrap()
-    });
-    assert_eq!(batch, path.collect().unwrap());
-}
-
-fn ids(batch: &RecordBatch, column: &str) -> Vec<u32> {
-    assert!(
-        !batch
-            .schema()
-            .field_with_name(column)
-            .unwrap()
-            .is_nullable()
-    );
-    batch
-        .column_by_name(column)
-        .unwrap()
-        .as_any()
-        .downcast_ref::<arrow_array::UInt32Array>()
-        .unwrap()
-        .values()
-        .to_vec()
-}
-
-#[test]
-fn optional_ids_preserve_parallel_edges_through_navigation_and_streaming() {
-    let ocel = orders();
-    let path = Query::new(&ocel)
-        .objects()
-        .filter(|o| o.id().eq("a"))
-        .relations(Outgoing)
-        .filter(|r| r.qualifier().eq("contains"))
-        .bind("r")
-        .targets()
-        .links()
-        .filter(|l| l.qualifier().eq("contains"));
-    let plain = path.clone().collect().unwrap();
-    assert_eq!(plain.num_columns(), 6);
-    let with_ids = path.with_occurrence_ids();
-    let batch = with_ids.collect().unwrap();
-    assert_eq!(batch.num_columns(), 8);
-    assert_eq!(batch.num_rows(), 4);
-    let relations = ids(&batch, "r.occurrence_id");
-    let links = ids(&batch, "occurrence_id");
-    assert_ne!(relations[0], relations[2]);
-    assert_ne!(links[0], links[1]);
-    assert_eq!(
-        relations,
-        [relations[0], relations[0], relations[2], relations[2]]
-    );
-    assert_eq!(links, [links[0], links[1], links[0], links[1]]);
-    assert_eq!(with_ids.batches().unwrap().next().unwrap().unwrap(), batch);
-    let empty = with_ids
-        .filter(|l| l.qualifier().is_null())
-        .collect()
-        .unwrap();
-    assert_eq!(empty.schema(), batch.schema());
-    assert_eq!(empty.num_rows(), 0);
-}
-
-#[test]
-fn occurrence_ids_are_independent_of_direction_and_output_order() {
-    let ocel = orders();
-    let q = Query::new(&ocel);
-    // Compare the endpoints for each ID. Comparing ID sets alone would
-    // also pass if the ID were just the row number in the output.
-    fn occurrences<'a>(
-        batch: &'a RecordBatch,
-        from: &str,
-        to: &str,
-    ) -> Vec<(u32, &'a str, &'a str)> {
-        let mut rows: Vec<_> = ids(batch, "occurrence_id")
-            .into_iter()
-            .zip(text(batch, from))
-            .zip(text(batch, to))
-            .map(|((id, a), b)| (id, a.unwrap(), b.unwrap()))
-            .collect();
-        rows.sort_unstable();
-        rows
-    }
-    let objects = q.objects().with_occurrence_ids();
-    let by_event = q.events().links().with_occurrence_ids().collect().unwrap();
-    let by_object = objects.clone().links().collect().unwrap();
-    assert_eq!(
-        occurrences(&by_event, "event", "object"),
-        occurrences(&by_object, "event", "object")
-    );
-    let outgoing = objects.clone().relations(Outgoing).collect().unwrap();
-    let incoming = objects
-        .relations(oceldb::Direction::Incoming)
-        .collect()
-        .unwrap();
-    assert_eq!(
-        occurrences(&outgoing, "source", "target"),
-        occurrences(&incoming, "source", "target")
-    );
-    let events = q.events().collect().unwrap();
-    assert_eq!(q.events().with_occurrence_ids().collect().unwrap(), events);
 }

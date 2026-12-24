@@ -1,7 +1,7 @@
 //! [`Object`] and the iterator [`Objects`].
 
+use crate::algebra::{Fibre, Key, O};
 use crate::api::field::resolve;
-use crate::store::{Key, Keys, O};
 use crate::{
     Direction, FieldError, FieldKey, History, Links, OCEL, OType, Relations, Timestamp, Value,
     Values,
@@ -57,7 +57,7 @@ impl<'a> Object<'a> {
     /// The string borrows the log. [`OCEL::object`] resolves it back to this object.
     #[inline]
     pub fn id(self) -> &'a str {
-        self.ocel.store.object_id(self.key)
+        self.ocel.log.object_id(self.key)
     }
 
     /// Returns the [`OType`] that declares this object's fields.
@@ -67,7 +67,7 @@ impl<'a> Object<'a> {
     pub fn otype(self) -> OType<'a> {
         OType {
             ocel: self.ocel,
-            key: self.ocel.store.otype_of(self.key),
+            key: self.ocel.log.otype(self.key),
         }
     }
 
@@ -77,9 +77,10 @@ impl<'a> Object<'a> {
     /// per link, so two adjacent links can refer to the same event.
     #[inline]
     pub fn links(self) -> Links<'a> {
+        let log = &self.ocel.log;
         Links {
             ocel: self.ocel,
-            walk: self.ocel.store.links_of_object(self.key),
+            links: log.object.fibre(self.key).with(&log.event),
         }
     }
 
@@ -114,14 +115,14 @@ impl<'a> Object<'a> {
     /// ```
     #[inline]
     pub fn relations(self, direction: Direction) -> Relations<'a> {
-        let store = &self.ocel.store;
-        let walk = match direction {
-            Direction::Outgoing => store.relations_from(self.key),
-            Direction::Incoming => store.relations_to(self.key),
+        let log = &self.ocel.log;
+        let relations = match direction {
+            Direction::Outgoing => log.source.fibre_with_end(self.key),
+            Direction::Incoming => log.target.fibre(self.key).with(&log.source),
         };
         Relations {
             ocel: self.ocel,
-            walk,
+            relations,
         }
     }
 
@@ -165,10 +166,9 @@ impl<'a> Object<'a> {
         field: impl FieldKey,
         time: Timestamp,
     ) -> Result<Option<Value<'a>>, FieldError> {
-        let store = &self.ocel.store;
-        let field = resolve(field, self.ocel, store.otype_of(self.key))?;
-        let rank = store.object_rank(self.key);
-        Ok(store.object_value_at(field, rank, time.as_unix_micros()))
+        let log = &self.ocel.log;
+        let field = resolve(field, self.ocel, log.otype(self.key))?;
+        Ok(log.value_at(self.key, field, time))
     }
 
     /// Iterates over fields with a value at `time` in declaration order.
@@ -203,9 +203,7 @@ impl<'a> Object<'a> {
     /// ```
     #[inline]
     pub fn values_at(self, time: Timestamp) -> Values<'a> {
-        let store = &self.ocel.store;
-        let (otype, rank) = (store.otype_of(self.key), store.object_rank(self.key));
-        Values::of_object(self.ocel, otype, rank, time.as_unix_micros())
+        Values::of_object(self.ocel, self.key, time)
     }
 
     /// Returns all assignments to one field, ordered by effective time.
@@ -241,10 +239,10 @@ impl<'a> Object<'a> {
     /// ```
     #[inline]
     pub fn history(self, field: impl FieldKey) -> Result<History<'a>, FieldError> {
-        let store = &self.ocel.store;
-        let field = resolve(field, self.ocel, store.otype_of(self.key))?;
-        let entries = store.history(field, store.object_rank(self.key));
-        Ok(History { entries })
+        let log = &self.ocel.log;
+        let field = resolve(field, self.ocel, log.otype(self.key))?;
+        let assignments = log.history(self.key, field).iter();
+        Ok(History { log, assignments })
     }
 }
 
@@ -258,7 +256,7 @@ impl<'a> Object<'a> {
 #[derive(Clone)]
 pub struct Objects<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) keys: Keys<'a, O>,
+    pub(crate) keys: Fibre<'a, O>,
 }
 
 impl<'a> Iterator for Objects<'a> {

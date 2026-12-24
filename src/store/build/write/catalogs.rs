@@ -4,10 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::super::catalog::{Catalog, FieldDecls};
-use crate::store::attrs::{Fields, encode};
-use crate::store::column::Strings;
-use crate::store::fibre::Fibres;
-use crate::store::index::NameIndex;
+use super::out::MonotoneOut;
+use crate::store::{Column, NameIndex, Strings};
 
 /// Creates `dir/name`.
 pub(super) fn mkdir(dir: &Path, name: &str) -> io::Result<PathBuf> {
@@ -52,21 +50,22 @@ impl Qualifiers {
     }
 }
 
-/// Writes the fields in stored order as `set/`, and their fibres over the
-/// owners, of which there are as many as `owners` has names, next to the
-/// owners in `owner_set/`.
+/// Writes the fields in stored order as `set/`.
 pub(super) fn fields(
     dir: &Path,
     set: &str,
     decls: &FieldDecls,
-    owner_set: &str,
     owners: &Catalog,
 ) -> io::Result<()> {
     let (order, _) = decls.order();
     let d = mkdir(dir, set)?;
     let names: Vec<&str> = order.iter().map(|&i| decls.name[i].as_str()).collect();
-    let owner: Vec<u32> = order.iter().map(|&i| decls.owner[i]).collect();
-    let types: Vec<u8> = order.iter().map(|&i| encode(decls.data_type[i])).collect();
-    Fields::write(&d, &names, &owner, &types)?;
-    Fibres::write(&dir.join(owner_set), "fields", &owner, owners.names.len())
+    let types: Vec<u8> = order.iter().map(|&i| decls.data_type[i] as u8).collect();
+    Strings::write(&d, "name", names)?;
+    Column::write(&d.join("type"), &types)?;
+    let mut owner = MonotoneOut::create(&d.join("owner"), owners.names.len() as u32)?;
+    for &i in &order {
+        owner.push(decls.owner[i])?;
+    }
+    owner.finish()
 }

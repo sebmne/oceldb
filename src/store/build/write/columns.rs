@@ -7,7 +7,10 @@ use std::path::Path;
 use super::super::external::Frozen;
 use super::super::rows::Val;
 use super::out::{BitsOut, ColumnOut, StrOut};
-use crate::store::attrs::{ALL, TYPES, file};
+use crate::DataType;
+
+/// The number of data types.
+pub(super) const TYPES: usize = DataType::ALL.len();
 
 /// The value columns of one directory, one per data type, each with a
 /// presence bitmap. Slots of one type are written in increasing order;
@@ -20,15 +23,15 @@ pub(super) struct Columns {
     time: ColumnOut<i64>,
     present: Vec<BitsOut>,
     /// Slots written so far, per type.
-    next: [u32; TYPES as usize],
+    next: [u32; TYPES],
 }
 
 impl Columns {
     /// Opens the typed value streams and their presence bitmaps in a fresh directory.
     pub(super) fn create(dir: &Path) -> io::Result<Self> {
-        let present = ALL
+        let present = DataType::ALL
             .iter()
-            .map(|&t| BitsOut::create(&dir.join(format!("{}.present", file(t)))))
+            .map(|t| BitsOut::create(&dir.join(format!("{t}.present"))))
             .collect::<io::Result<_>>()?;
         Ok(Self {
             integer: ColumnOut::create(&dir.join("integer"))?,
@@ -37,7 +40,7 @@ impl Columns {
             string: StrOut::create(dir, "string")?,
             time: ColumnOut::create(&dir.join("time"))?,
             present,
-            next: [0; TYPES as usize],
+            next: [0; TYPES],
         })
     }
 
@@ -63,7 +66,7 @@ impl Columns {
     }
 
     /// Writes the remaining slots, up to `slots` per type, as absent.
-    pub(super) fn finish(mut self, slots: [u32; TYPES as usize]) -> io::Result<()> {
+    pub(super) fn finish(mut self, slots: [u32; TYPES]) -> io::Result<()> {
         for (t, &n) in slots.iter().enumerate() {
             self.skip_to(t, n)?;
         }

@@ -126,6 +126,11 @@ fn a_missing_file_is_an_error() {
         fs::remove_file(p.join("events/id.bytes")).unwrap()
     });
     assert_eq!(e.kind(), ErrorKind::NotFound);
+    // Without it, the fibres would be read as if the links were sorted.
+    let e = refused("missing members", |p| {
+        fs::remove_file(p.join("links/object.members")).unwrap()
+    });
+    assert_eq!(e.kind(), ErrorKind::NotFound);
 }
 
 #[test]
@@ -192,7 +197,7 @@ fn positions_must_point_into_their_sets() {
 #[cfg(debug_assertions)]
 fn derived_files_must_agree_with_their_source() {
     invalid("fibre offsets", |p| {
-        let f = p.join("activities/events.offsets");
+        let f = p.join("events/activity.offsets");
         let mut v = u32s(&f);
         v[1] += 1;
         put_u32s(&f, &v);
@@ -204,8 +209,14 @@ fn derived_files_must_agree_with_their_source() {
         v[0] = 1;
         put_u32s(&f, &v);
     });
-    invalid("objects/links.event", |p| {
-        let f = p.join("objects/links.event");
+    invalid("copy of the events of links", |p| {
+        let f = p.join("links/object.event");
+        let mut v = u32s(&f);
+        v[0] = (v[0] + 1) % 3;
+        put_u32s(&f, &v);
+    });
+    invalid("object of an assignment", |p| {
+        let f = p.join("object_values/object");
         let mut v = u32s(&f);
         v[0] = (v[0] + 1) % 3;
         put_u32s(&f, &v);
@@ -262,7 +273,7 @@ fn value_blocks_must_lie_in_their_columns() {
         put_u32s(&f, &v);
     });
     invalid("history bounds", |p| {
-        let f = p.join("object_values/bounds");
+        let f = p.join("object_values/starts");
         let mut v = u32s(&f);
         let n = v.len();
         v[n - 1] += 1;

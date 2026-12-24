@@ -5,7 +5,7 @@ use arrow_array::{
     TimestampMicrosecondArray,
 };
 use arrow_schema::{DataType as ArrowType, TimeUnit};
-use oceldb::query::{Traversal, binding, field};
+use oceldb::query::{binding, field};
 use oceldb::{DataType, EffectiveTime, OCEL, Query, QueryError, Timestamp, Value};
 
 fn time(t: i64) -> Timestamp {
@@ -28,18 +28,6 @@ fn names(batch: &RecordBatch) -> Vec<String> {
         .iter()
         .map(|f| f.name().clone())
         .collect()
-}
-
-fn both<S>(path: &Traversal<'_, S>) -> RecordBatch {
-    let batch = path.collect().unwrap();
-    let mut offset = 0;
-    for part in path.batches().unwrap() {
-        let part = part.unwrap();
-        assert_eq!(part, batch.slice(offset, part.num_rows()));
-        offset += part.num_rows();
-    }
-    assert_eq!(offset, batch.num_rows());
-    batch
 }
 
 #[test]
@@ -69,8 +57,8 @@ fn root_event_columns_have_declared_types_and_survive_the_store() {
             .include("due")
             .include("count");
         let events = Query::new(&ocel).events().bind(fields);
-        let batch = both(&events);
-        let empty = both(&events.with_id("absent"));
+        let batch = events.collect().unwrap();
+        let empty = events.with_id("absent").collect().unwrap();
         assert_eq!(empty.num_rows(), 0);
         assert_eq!(empty.schema(), batch.schema());
         batch
@@ -150,7 +138,7 @@ fn object_history_uses_each_bound_event_time_and_preserves_distinct_pairs() {
                 .gt(0.0)
                 .and(order.otype().eq("order"))
         });
-    let batch = both(&path);
+    let batch = path.collect().unwrap();
     assert_eq!(
         names(&batch),
         [
@@ -183,7 +171,10 @@ fn object_history_uses_each_bound_event_time_and_preserves_distinct_pairs() {
         [Some(3), Some(3), None]
     );
     // Output nulls are independent of filter semantics.
-    let paid = both(&path.filter(|_| order.value_at("status", payment.time()).eq("paid")));
+    let paid = path
+        .filter(|_| order.value_at("status", payment.time()).eq("paid"))
+        .collect()
+        .unwrap();
     assert_eq!(paid.num_rows(), 1);
     assert_eq!(
         column::<LargeStringArray>(&paid, "payment.id").value(0),
@@ -197,14 +188,14 @@ fn object_root_supports_literal_time_and_unbound_final_roles_keep_their_schema()
     let order = binding::object("order");
     let spec = order.include_at("status", time(4));
     let objects = Query::new(&ocel).objects().bind(spec.clone());
-    let batch = both(&objects);
+    let batch = objects.collect().unwrap();
     assert_eq!(
         column::<LargeStringArray>(&batch, "order.status")
             .iter()
             .collect::<Vec<_>>(),
         [Some("open"), None, None]
     );
-    let pairs = both(&objects.events());
+    let pairs = objects.events().collect().unwrap();
     assert_eq!(
         names(&pairs),
         [
@@ -217,7 +208,12 @@ fn object_root_supports_literal_time_and_unbound_final_roles_keep_their_schema()
         ]
     );
     assert_eq!(pairs.num_rows(), 3);
-    let at_id = both(&Query::new(&ocel).objects().with_id("a").bind(spec));
+    let at_id = Query::new(&ocel)
+        .objects()
+        .with_id("a")
+        .bind(spec)
+        .collect()
+        .unwrap();
     assert_eq!(at_id, batch.slice(0, 1));
 }
 
@@ -248,7 +244,7 @@ fn explicit_types_select_declarations_without_converting_other_values() {
         .bind(e.include(field::integer("mixed")))
         .objects()
         .bind(o.include_at(field::boolean("mixed"), e.time()));
-    let batch = both(&path);
+    let batch = path.collect().unwrap();
     assert_eq!(
         column::<Int64Array>(&batch, "e.mixed")
             .iter()
@@ -271,7 +267,7 @@ fn explicit_types_select_declarations_without_converting_other_values() {
             .objects()
             .with_otype("x")
             .bind(o.include_at("mixed", time(0)))
-            .batches(),
+            .collect(),
         Err(QueryError::AmbiguousField(_))
     ));
 }
@@ -285,7 +281,7 @@ fn errors_are_reported_before_scanning_even_for_empty_results() {
     let payment = binding::event("payment");
     let order = binding::object("order");
     assert!(matches!(
-        events.clone().bind(payment.include("missing")).batches(),
+        events.clone().bind(payment.include("missing")).collect(),
         Err(QueryError::UnknownField(_))
     ));
     assert!(matches!(
@@ -314,7 +310,7 @@ fn errors_are_reported_before_scanning_even_for_empty_results() {
         order.include_at("status", payment.time()),
     ] {
         assert!(matches!(
-            objects.clone().bind(spec).batches(),
+            objects.clone().bind(spec).collect(),
             Err(QueryError::InvalidPlan(_))
         ));
     }
@@ -343,11 +339,11 @@ fn all_null_first_batch_has_the_same_schema_as_later_values() {
         .event_value("p", "amount", Value::Float(2.0))
         .build()
         .unwrap();
-    let batch = both(
-        &Query::new(&ocel)
-            .events()
-            .bind(binding::event("event").include("amount")),
-    );
+    let batch = Query::new(&ocel)
+        .events()
+        .bind(binding::event("event").include("amount"))
+        .collect()
+        .unwrap();
     let amounts = column::<Float64Array>(&batch, "event.amount");
     assert_eq!(amounts.null_count(), 4096);
     assert_eq!(amounts.value(4096), 2.0);

@@ -4,8 +4,7 @@
 //! object. Both retain input order within the first endpoint. The reverse
 //! index visits those same occurrences grouped by the second endpoint.
 //!
-//! [`EdgeFiles`] selects the column names and the redundant endpoint column
-//! used to avoid random reads during reverse traversal.
+//! [`EdgeFiles`] selects the names of the functions.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -17,53 +16,33 @@ use super::super::rows::{Back, Edge, EdgeHalf, EdgeIn};
 use super::Pass;
 use super::catalogs::mkdir;
 use super::join::join;
-use super::out::{ColumnOut, FibresOut};
+use super::out::{ColumnOut, FibresOut, MonotoneOut};
 use super::records::Records;
 use crate::store::NONE;
 
 /// Where one kind of edge set goes in the store.
 pub(super) struct EdgeFiles {
-    /// The set's directory, with a column for each end.
+    /// The set's directory, with a function for each end.
     set: &'static str,
     /// One edge, in words.
     noun: &'static str,
-    from_column: &'static str,
-    to_column: &'static str,
-    /// The first end's directory and the name of its fibres there.
-    from_dir: &'static str,
-    from_fibres: &'static str,
-    /// The second end's directory and the name of its fibres there.
-    to_dir: &'static str,
-    to_fibres: &'static str,
-    /// The column beside the second end's fibres that holds the first end
-    /// of each member, so walking them needs no lookup.
-    back_column: &'static str,
+    /// The function to each end and the set it leads to.
+    from: (&'static str, &'static str),
+    to: (&'static str, &'static str),
 }
 
-/// Maps event–object links to event fibres and object timelines.
 pub(super) const LINKS: EdgeFiles = EdgeFiles {
     set: "links",
     noun: "link",
-    from_column: "event",
-    to_column: "object",
-    from_dir: "events",
-    from_fibres: "links",
-    to_dir: "objects",
-    to_fibres: "links",
-    back_column: "links.event",
+    from: ("event", "events"),
+    to: ("object", "objects"),
 };
 
-/// Maps directed relations to outgoing and incoming object fibres.
 pub(super) const RELATIONS: EdgeFiles = EdgeFiles {
     set: "relations",
     noun: "relation",
-    from_column: "source",
-    to_column: "target",
-    from_dir: "objects",
-    from_fibres: "out",
-    to_dir: "objects",
-    to_fibres: "in",
-    back_column: "in.source",
+    from: ("source", "objects"),
+    to: ("target", "objects"),
 };
 
 /// Resolves both ends of `rows` and writes the edge set and its fibres.
@@ -138,11 +117,9 @@ fn write_edges(
     qualifiers: &[u32],
 ) -> Result<Sorter<Back>, BuildError> {
     let s = mkdir(pass.dir, files.set)?;
-    let mut from = ColumnOut::<u32>::create(&s.join(files.from_column))?;
-    let mut to = ColumnOut::<u32>::create(&s.join(files.to_column))?;
+    let mut from = MonotoneOut::create(&s.join(files.from.0), from_len)?;
+    let mut to = ColumnOut::<u32>::create(&s.join(files.to.0))?;
     let mut qualifier = ColumnOut::<u32>::create(&s.join("qualifier"))?;
-    let from_dir = pass.dir.join(files.from_dir);
-    let mut fibres = FibresOut::create(&from_dir, files.from_fibres, from_len)?;
     let mut back = pass.sorter::<Back>("back");
 
     // The (second end, qualifier) of the current first end's edges, to
@@ -160,8 +137,8 @@ fn write_edges(
         if !seen.insert((r.to, r.qualifier)) {
             let dir = pass.dir;
             pass.found.duplicate_edges.add(|| {
-                let a = id_at(dir, files.from_dir, r.from);
-                let b = id_at(dir, files.to_dir, r.to);
+                let a = id_at(dir, files.from.1, r.from);
+                let b = id_at(dir, files.to.1, r.to);
                 format!("{} {a:?} to {b:?}", files.noun)
             });
         }
@@ -171,41 +148,39 @@ fn write_edges(
             NONE => NONE,
             q => qualifiers[q as usize],
         })?;
-        fibres.push(r.from, pos)?;
-        let row = Back {
-            to: r.to,
-            edge: pos,
-            from: r.from,
-            _pad: 0,
-        };
-        back.push(row, pass.spill)?;
+        back.push(
+            Back {
+                to: r.to,
+                edge: pos,
+                from: r.from,
+                _pad: 0,
+            },
+            pass.spill,
+        )?;
         pos += 1;
     }
     drop(rows);
     from.finish()?;
     to.finish()?;
     qualifier.finish()?;
-    fibres.finish()?;
     Ok(back)
 }
 
-/// Writes the second end's fibres and, beside them, the first end of
-/// each member.
+/// Writes the fibres of the second end.
 fn write_back(
     pass: &mut Pass<'_>,
     back: Sorter<Back>,
     files: &EdgeFiles,
     to_len: u32,
 ) -> Result<(), BuildError> {
-    let to_dir = pass.dir.join(files.to_dir);
-    let mut fibres = FibresOut::create(&to_dir, files.to_fibres, to_len)?;
-    let mut column = ColumnOut::<u32>::create(&to_dir.join(files.back_column))?;
+    let to = pass.dir.join(files.set).join(files.to.0);
+    let mut fibres = FibresOut::create(&to, to_len)?;
+    let mut copy = ColumnOut::<u32>::create(&to.with_extension(files.from.0))?;
     let mut rows = back.finish(pass.spill)?;
     while let Some(r) = rows.next_row()? {
         fibres.push(r.to, r.edge)?;
-        column.push(r.from)?;
+        copy.push(r.from)?;
     }
-    fibres.finish()?;
-    column.finish()?;
-    Ok(())
+    copy.finish()?;
+    Ok(fibres.finish()?)
 }

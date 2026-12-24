@@ -1,7 +1,7 @@
 //! [`Relation`], an object–object relation (O2O), the iterator
 //! [`Relations`] and [`Direction`].
 
-use crate::store::{Key, O, R, Walk};
+use crate::algebra::{Key, O, R, With};
 use crate::{OCEL, Object};
 
 /// Selects which endpoint of a relation must match the queried object.
@@ -48,7 +48,6 @@ pub struct Relation<'a> {
     pub(crate) ocel: &'a OCEL,
     pub(crate) key: Key<R>,
     pub(crate) source: Key<O>,
-    pub(crate) target: Key<O>,
 }
 
 impl<'a> Relation<'a> {
@@ -66,7 +65,7 @@ impl<'a> Relation<'a> {
     pub fn target(self) -> Object<'a> {
         Object {
             ocel: self.ocel,
-            key: self.target,
+            key: self.ocel.log.target(self.key),
         }
     }
 
@@ -75,7 +74,9 @@ impl<'a> Relation<'a> {
     /// An empty qualifier, `Some("")`, is different from none.
     #[inline]
     pub fn qualifier(self) -> Option<&'a str> {
-        self.ocel.store.relation_qualifier(self.key)
+        let log = &self.ocel.log;
+        let qualifier = log.relation_qualifier(self.key);
+        qualifier.map(|q| log.qualifier_name(q))
     }
 }
 
@@ -85,7 +86,7 @@ impl<'a> Relation<'a> {
 /// relations follow source order, then insertion order at that source.
 pub struct Relations<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) walk: Walk<'a, R, O, O>,
+    pub(crate) relations: With<'a, R, O>,
 }
 
 impl<'a> Iterator for Relations<'a> {
@@ -93,18 +94,14 @@ impl<'a> Iterator for Relations<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Relation<'a>> {
-        let (key, source, target) = self.walk.next()?;
-        Some(Relation {
-            ocel: self.ocel,
-            key,
-            source,
-            target,
-        })
+        let (key, source) = self.relations.next()?;
+        let ocel = self.ocel;
+        Some(Relation { ocel, key, source })
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.walk.size_hint()
+        self.relations.size_hint()
     }
 }
 

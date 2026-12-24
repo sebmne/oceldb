@@ -3,9 +3,9 @@
 //! [`Values`] visits fields on a record. [`History`] visits assignments
 //! to one object field over time. Both iterators borrow the log.
 
+use crate::algebra::{E, FE, FO, Fibre, H, Key, Log, O};
 use crate::api::field::AnyField;
-use crate::store::{A, E, Entries, FE, FO, Key, Keys, O, Rank, T};
-use crate::{EffectiveTime, Field, OCEL, Value};
+use crate::{EffectiveTime, Field, OCEL, Timestamp, Value};
 
 /// An iterator over assigned `(Field, Value)` pairs in declaration order.
 ///
@@ -41,30 +41,34 @@ pub struct Values<'a> {
 /// The remaining declarations and the record's rank within their owner.
 enum Record<'a> {
     Event {
-        fields: Keys<'a, FE>,
-        rank: Rank<E>,
+        fields: Fibre<'a, FE>,
+        event: Key<E>,
     },
     Object {
-        fields: Keys<'a, FO>,
-        rank: Rank<O>,
-        time: i64,
+        fields: Fibre<'a, FO>,
+        object: Key<O>,
+        time: Timestamp,
     },
 }
 
 impl<'a> Values<'a> {
-    /// Pairs an event's rank with the declarations of its activity.
+    /// The fields of the event's activity.
     #[inline]
-    pub(crate) fn of_event(ocel: &'a OCEL, a: Key<A>, rank: Rank<E>) -> Self {
-        let fields = ocel.store.event_fields_of(a);
-        let record = Record::Event { fields, rank };
+    pub(crate) fn of_event(ocel: &'a OCEL, event: Key<E>) -> Self {
+        let fields = ocel.log.event_fields.owner.fibre(ocel.log.activity(event));
+        let record = Record::Event { fields, event };
         Self { ocel, record }
     }
 
     /// Fixes one query time for all fields of the object.
     #[inline]
-    pub(crate) fn of_object(ocel: &'a OCEL, t: Key<T>, rank: Rank<O>, time: i64) -> Self {
-        let fields = ocel.store.object_fields_of(t);
-        let record = Record::Object { fields, rank, time };
+    pub(crate) fn of_object(ocel: &'a OCEL, object: Key<O>, time: Timestamp) -> Self {
+        let fields = ocel.log.object_fields.owner.fibre(ocel.log.otype(object));
+        let record = Record::Object {
+            fields,
+            object,
+            time,
+        };
         Self { ocel, record }
     }
 }
@@ -74,17 +78,21 @@ impl<'a> Iterator for Values<'a> {
 
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
-        let store = &self.ocel.store;
+        let log = &self.ocel.log;
         let (key, value) = match &mut self.record {
-            Record::Event { fields, rank } => loop {
+            Record::Event { fields, event } => loop {
                 let f = fields.next()?;
-                if let Some(v) = store.event_value(f, *rank) {
+                if let Some(v) = log.event_value(*event, f) {
                     break (AnyField::Event(f), v);
                 }
             },
-            Record::Object { fields, rank, time } => loop {
+            Record::Object {
+                fields,
+                object,
+                time,
+            } => loop {
                 let f = fields.next()?;
-                if let Some(v) = store.object_value_at(f, *rank, *time) {
+                if let Some(v) = log.value_at(*object, f, *time) {
                     break (AnyField::Object(f), v);
                 }
             },
@@ -122,7 +130,8 @@ impl<'a> Iterator for Values<'a> {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct History<'a> {
-    pub(crate) entries: Entries<'a>,
+    pub(crate) log: &'a Log,
+    pub(crate) assignments: Fibre<'a, H>,
 }
 
 impl<'a> Iterator for History<'a> {
@@ -130,12 +139,13 @@ impl<'a> Iterator for History<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.entries.next()
+        let h = self.assignments.next()?;
+        Some((self.log.at(h), self.log.object_value(h)))
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.entries.size_hint()
+        self.assignments.size_hint()
     }
 }
 

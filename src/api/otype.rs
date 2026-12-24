@@ -1,6 +1,6 @@
 //! [`OType`], the type of an object, and the iterator [`OTypes`].
 
-use crate::store::{Key, Keys, T};
+use crate::algebra::{Fibre, Key, T};
 use crate::{Field, Fields, OCEL, Objects};
 
 /// A declaration shared by all objects of one object type.
@@ -38,7 +38,7 @@ impl<'a> OType<'a> {
     /// Returns the type's name.
     #[inline]
     pub fn name(self) -> &'a str {
-        self.ocel.store.otype_name(self.key)
+        self.ocel.log.otype_name(self.key)
     }
 
     /// Returns the objects of this type, in the order they were added to
@@ -49,7 +49,7 @@ impl<'a> OType<'a> {
     pub fn objects(self) -> Objects<'a> {
         Objects {
             ocel: self.ocel,
-            keys: self.ocel.store.objects_of(self.key),
+            keys: self.ocel.log.otype.fibre(self.key),
         }
     }
 
@@ -100,7 +100,7 @@ impl<'a> OType<'a> {
 #[derive(Clone)]
 pub struct OTypes<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) keys: Keys<'a, T>,
+    pub(crate) keys: Fibre<'a, T>,
 }
 
 impl<'a> Iterator for OTypes<'a> {

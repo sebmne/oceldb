@@ -4,7 +4,5 @@
 //! kind of value and only decides which tables and columns it has.
 //! `dot.rs` writes models as graphs for Graphviz.
 
-mod dfg;
-mod dot;
 mod log;
 mod table;

@@ -1,6 +1,6 @@
 //! [`Activity`], the type of an event, and the iterator [`Activities`].
 
-use crate::store::{A, Key, Keys};
+use crate::algebra::{A, Fibre, Key};
 use crate::{Events, Field, Fields, OCEL};
 
 /// A declaration shared by all events of one activity.
@@ -38,7 +38,7 @@ impl<'a> Activity<'a> {
     /// Returns the activity's name.
     #[inline]
     pub fn name(self) -> &'a str {
-        self.ocel.store.activity_name(self.key)
+        self.ocel.log.activity_name(self.key)
     }
 
     /// Returns the events of this activity, in time order.
@@ -50,7 +50,7 @@ impl<'a> Activity<'a> {
     pub fn events(self) -> Events<'a> {
         Events {
             ocel: self.ocel,
-            keys: self.ocel.store.events_of(self.key),
+            keys: self.ocel.log.activity.fibre(self.key),
         }
     }
 
@@ -101,7 +101,7 @@ impl<'a> Activity<'a> {
 #[derive(Clone)]
 pub struct Activities<'a> {
     pub(crate) ocel: &'a OCEL,
-    pub(crate) keys: Keys<'a, A>,
+    pub(crate) keys: Fibre<'a, A>,
 }
 
 impl<'a> Iterator for Activities<'a> {

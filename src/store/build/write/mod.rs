@@ -107,13 +107,7 @@ pub(super) fn write(input: Input, dir: &Path) -> Result<Findings, BuildError> {
     )?;
     catalogs::names(dir, "qualifiers", &qualifiers.names.strs())?;
 
-    catalogs::fields(
-        dir,
-        "event_fields",
-        &event_fields,
-        "activities",
-        &activities,
-    )?;
+    catalogs::fields(dir, "event_fields", &event_fields, &activities)?;
     event_values::write(
         &mut pass,
         event_values,
@@ -121,7 +115,7 @@ pub(super) fn write(input: Input, dir: &Path) -> Result<Findings, BuildError> {
         &event_fields,
         &field_names,
     )?;
-    catalogs::fields(dir, "object_fields", &object_fields, "otypes", &otypes)?;
+    catalogs::fields(dir, "object_fields", &object_fields, &otypes)?;
     histories::write(
         &mut pass,
         object_values,
