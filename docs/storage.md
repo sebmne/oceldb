@@ -446,9 +446,12 @@ and renamed when it is complete. If writing fails, the directory is deleted and
 nothing appears at the target. The target must not exist before. A store never
 changes after the rename.
 
-The writer does not force the files to the disk with `fsync`. After a power
-failure or a crash of the operating system, a store that was just written can be
-incomplete. If this matters, sync the directory before you rely on the store.
+The writer forces all files to the disk with `fsync` before it renames the
+directory, and the new name after it. After a power failure or a crash of the
+operating system, the store is therefore either complete or missing. A missing
+store can leave its directory `.oceldb-write-*` behind, which you can delete.
+Some drives do not support `fsync`, for example network shares. A store on such a
+drive can be incomplete after a crash. Temporary stores are never synced.
 
 ## Validation
 

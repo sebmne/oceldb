@@ -8,7 +8,8 @@
 //!
 //! The [`OCELBuilder`](crate::OCELBuilder) fills the [`Input`]. On success
 //! it gets a temporary directory, or the staging directory is renamed to the
-//! requested persistent path.
+//! requested persistent path. Only the latter is forced to the disk, by
+//! [`mod@sync`].
 
 mod catalog;
 mod error;
@@ -16,6 +17,7 @@ mod external;
 mod findings;
 mod input;
 mod rows;
+mod sync;
 mod write;
 
 use std::fs;
@@ -56,9 +58,13 @@ impl Input {
         staging.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o777));
         let temp = staging.tempdir_in(parent)?;
         let findings = write::write(self, temp.path())?;
+        // First the contents, then the name. After a power failure, the store
+        // is either complete or missing.
+        sync::tree(temp.path())?;
         fs::rename(temp.path(), dir)?;
         // Renamed away: nothing left for `temp` to remove.
         let _ = temp.keep();
+        sync::names(parent)?;
         Ok(findings)
     }
 }
