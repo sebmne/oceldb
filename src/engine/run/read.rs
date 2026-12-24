@@ -150,8 +150,11 @@ impl Comparison<'_> {
             Self::Always(answer) => *answer,
             Self::Is(depth, ids) => ids.binary_search(&at(env, *depth)).is_ok(),
             Self::Has(depth, kind, codes) => has(*kind, at(env, *depth), codes, store)?,
-            Self::In(value, others) => {
+            Self::In(value, constants, others) => {
                 let value = read(value, env, store)?;
+                if constants.contains(value) {
+                    return Some(true);
+                }
                 let mut is_unknown = false;
                 for other in others {
                     match read(other, env, store) {

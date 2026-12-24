@@ -3,6 +3,7 @@
 //!
 //! All errors arise here, before any record is read.
 
+use super::constants::Constants;
 use super::rules::{cheap_first, split_and};
 use super::{Chain, Column, Comparison, Declarations, Part, Plan, Side, Step, Table, Test};
 use crate::engine::PlanError;
@@ -301,7 +302,15 @@ impl<'a> Context<'a> {
                     _ => Comparison::Has(depth, kind, found),
                 }
             }
-            _ => Comparison::In(value, others),
+            _ => {
+                let constants = others.iter().filter_map(|other| match other {
+                    Side::Value(constant) => Some(*constant),
+                    _ => None,
+                });
+                let constants = Constants::new(constants.collect());
+                others.retain(|other| !matches!(other, Side::Value(_)));
+                Comparison::In(value, constants, others)
+            }
         })
     }
 

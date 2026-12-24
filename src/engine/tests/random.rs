@@ -170,7 +170,12 @@ fn test(r: &mut Random, around: &Around, depth: u64) -> Test {
             match r.below(3) {
                 0 => Test::Less(a, b),
                 1 => Test::LessOrEqual(a, b),
-                _ => Test::In(a, vec![b, number(r, around)]),
+                _ => {
+                    let any =
+                        |r: &mut Random| Operand::Literal(Literal::Integer(r.below(6) as i64));
+                    let constants = (0..r.below(4)).map(|_| any(r));
+                    Test::In(a, constants.chain([b]).collect())
+                }
             }
         }
         5 => match kind {

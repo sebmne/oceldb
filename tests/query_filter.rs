@@ -499,6 +499,47 @@ fn id_lists_of_any_length() {
     }
 }
 
+/// Long lists are searched in another way than short ones.
+#[test]
+fn value_lists_of_any_length() {
+    let mut log = OCEL::builder()
+        .event_field("pay", "integer", DataType::Integer)
+        .event_field("pay", "float", DataType::Float)
+        .event_field("pay", "boolean", DataType::Boolean)
+        .event_field("pay", "string", DataType::String)
+        .event_field("pay", "time", DataType::Time)
+        .event("missing", "pay", at(0));
+    for (id, integer, float, boolean, string, time) in [
+        ("e1", i64::MIN, -0.0, true, "", at(-1)),
+        ("e2", -1, 0.0, true, "ü", at(0)),
+        ("other", 1, f64::NAN, false, "u", at(1)),
+    ] {
+        log = log
+            .event(id, "pay", at(0))
+            .event_value(id, "integer", Value::Integer(integer))
+            .event_value(id, "float", Value::Float(float))
+            .event_value(id, "boolean", Value::Boolean(boolean))
+            .event_value(id, "string", Value::String(string))
+            .event_value(id, "time", Value::Time(time));
+    }
+    let ocel = log.build().unwrap();
+    let check = |is_listed: &dyn Fn(&Steps<Scope, EventVar>) -> Condition| {
+        let events = Query::new(&ocel).events();
+        let listed = events.filter(is_listed).collect().unwrap();
+        assert_eq!(keys(&listed), ["e1 pay", "e2 pay"]);
+        let others = events.filter(|e| !is_listed(e)).collect().unwrap();
+        assert_eq!(keys(&others), ["other pay"]);
+    };
+    for times in [1, 100] {
+        check(&|e| e.value("integer").is_in([i64::MIN, -1, 5].repeat(times)));
+        check(&|e| e.value("float").is_in([0.0, f64::NAN].repeat(times)));
+        check(&|e| e.value("float").is_in([-0.0, 5.0].repeat(times)));
+        check(&|e| e.value("boolean").is_in([true].repeat(times)));
+        check(&|e| e.value("string").is_in(["", "ü", "typo"].repeat(times)));
+        check(&|e| e.value("time").is_in([at(-1), at(0)].repeat(times)));
+    }
+}
+
 #[test]
 fn unknown_declarations_are_errors_even_without_any_match() {
     let ocel = log();

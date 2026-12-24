@@ -3,13 +3,16 @@
 //! It has the same steps and conditions as the language of a path. It says
 //! nothing about how to find the records.
 
-//   mod.rs     the plan
-//   bind.rs    builds it from the language. All errors arise here
-//   rules.rs   the order in which conditions are tested
+//   mod.rs         the plan
+//   bind.rs        builds it from the language. All errors arise here
+//   constants.rs   finds a value in a list
+//   rules.rs       the order in which conditions are tested
 
 mod bind;
+mod constants;
 mod rules;
 
+use self::constants::Constants;
 use crate::expr::language::{Connective, End, Kind, Property};
 use crate::store::{EventFieldRow, ObjectFieldRow, Row};
 use crate::{DataType, Value};
@@ -83,7 +86,8 @@ pub(super) enum Comparison<'a> {
     Is(usize, Vec<u32>),
     /// Whether the activity, type or qualifier is one of these.
     Has(usize, Kind, Vec<u32>),
-    In(Side<'a>, Vec<Side<'a>>),
+    /// Whether a value equals a constant or another value.
+    In(Side<'a>, Constants<'a>, Vec<Side<'a>>),
     Less(Side<'a>, Side<'a>),
     LessOrEqual(Side<'a>, Side<'a>),
     IsNull(Side<'a>),
@@ -157,7 +161,9 @@ impl Comparison<'_> {
         match self {
             Self::Always(_) => 0,
             Self::Is(depth, _) | Self::Has(depth, ..) => 1 << depth,
-            Self::In(value, others) => others.iter().fold(value.reads(), |all, o| all | o.reads()),
+            Self::In(value, _, others) => {
+                others.iter().fold(value.reads(), |all, o| all | o.reads())
+            }
             Self::Less(a, b) | Self::LessOrEqual(a, b) => a.reads() | b.reads(),
             Self::IsNull(value) => value.reads(),
         }
