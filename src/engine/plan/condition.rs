@@ -76,14 +76,11 @@ impl Check<'_> {
         self.reads > 1
     }
 
-    /// The depth of the record it reads, if it is only one.
+    /// The depth of the record it reads, if it is exactly one. A constant
+    /// reads none, so it does not belong to the records of any depth.
     pub(crate) fn depth(&self) -> Option<usize> {
-        match self.reads {
-            0 => Some(0),
-            reads => reads
-                .is_power_of_two()
-                .then(|| reads.trailing_zeros() as usize),
-        }
+        let depth = || self.reads.trailing_zeros() as usize;
+        self.reads.is_power_of_two().then(depth)
     }
 }
 

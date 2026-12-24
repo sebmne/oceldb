@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use arrow_array::cast::AsArray;
 use oceldb::path::field::integer;
-use oceldb::path::{Condition, EventVar, ObjectVar, Scope, Steps};
+use oceldb::path::{Condition, EventVar, ObjectVar, Scope, Steps, binding};
 use oceldb::query::Log;
 use oceldb::{
     DataType, Direction, EffectiveTime, Event, OCEL, Object, PlanError, Query, QueryError,
@@ -512,6 +512,69 @@ fn a_repeated_step_compares_with_its_start() {
     }
     assert!(!expected.is_empty());
     assert_eq!(found(&other), expected);
+}
+
+/// Being in an empty list is never true, whatever record is asked.
+const NONE: [&str; 0] = [];
+
+#[test]
+fn a_constant_beside_an_outer_record() {
+    let ocel = log();
+    let objects = Query::new(&ocel).objects();
+    let of_an_order =
+        |o: &Steps<Scope, ObjectVar>| o.events().filter(|_| o.otype().eq("order")).exists();
+    let constant = objects.filter(|o| {
+        let events = o.events();
+        let events = events.filter(|e| o.otype().eq("order").or(e.id().is_in(NONE)));
+        events.exists()
+    });
+    let expected = found(&objects.filter(of_an_order));
+    assert!(!expected.is_empty());
+    assert_eq!(found(&constant), expected);
+}
+
+#[test]
+fn a_constant_beside_a_negated_outer_record() {
+    let ocel = log();
+    let objects = Query::new(&ocel).objects();
+    let constant = objects.filter(|o| {
+        let events = o.events();
+        let is_order =
+            |e: &Steps<Scope, EventVar>| o.otype().eq("order").and(e.objects().at_least(0));
+        events.filter(|e| !is_order(e)).exists()
+    });
+    let expected = found(&objects.filter(|o| (!o.otype().eq("order")).and(o.events().exists())));
+    assert!(!expected.is_empty());
+    assert_eq!(found(&constant), expected);
+}
+
+#[test]
+fn a_constant_beside_an_outer_record_for_values() {
+    let ocel = log();
+    let objects = Query::new(&ocel).objects().with_otype("order");
+    let no_price: [i64; 0] = [];
+    let constant = objects.filter(|o| {
+        let is_order = o.otype().eq("order");
+        let prices = o.values::<i64>("price");
+        prices.any(|price| is_order.or(price.is_in(no_price)))
+    });
+    let handles = ocel.otype("order").unwrap().objects();
+    let priced = handles.filter(|o| prices(*o).is_some_and(|all| !all.is_empty()));
+    let expected: HashSet<_> = priced.map(|o| o.id().to_owned()).collect();
+    assert!(!expected.is_empty());
+    assert_eq!(found(&constant), expected);
+}
+
+#[test]
+fn a_constant_beside_a_bound_record() {
+    let ocel = log();
+    let object = binding::object("object");
+    let all = Query::new(&ocel).objects().bind(object).events();
+    let constant = all.filter(|e| object.otype().eq("order").or(e.id().is_in(NONE)));
+    let orders = Query::new(&ocel).objects().with_otype("order");
+    let expected = orders.bind(object).events().collect().unwrap();
+    assert!(expected.num_rows() > 0);
+    assert_eq!(constant.collect().unwrap(), expected);
 }
 
 #[test]

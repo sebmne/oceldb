@@ -394,6 +394,24 @@ fn a_filter_stays_as_it_is_and_its_result_is_a_log_of_its_own() {
 }
 
 #[test]
+fn a_constant_beside_an_outer_record() {
+    let ocel = log(1);
+    let none: [&str; 0] = [];
+    let constant = Filter::new(&ocel).keep_objects(|o| {
+        let events = o.events();
+        let events = events.filter(|e| o.otype().eq("order").or(e.id().is_in(none)));
+        events.exists()
+    });
+    let orders =
+        Filter::new(&ocel).keep_objects(|o| o.otype().eq("order").and(o.events().exists()));
+    let text = |filter: Filter| {
+        let left = filter.collect().unwrap();
+        Left::whole(&left).text(&left)
+    };
+    assert_eq!(text(constant), text(orders));
+}
+
+#[test]
 fn a_filtered_log_can_be_kept() {
     let ocel = log(1);
     let parent = tempfile::tempdir().unwrap();
