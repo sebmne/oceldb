@@ -4,6 +4,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 
 use rapidhash::RapidHashMap;
 
+use super::cost::SPARSE;
 use crate::engine::records::Records;
 
 /// What is known about the records on a route.
@@ -54,7 +55,7 @@ impl Found {
         }
         let mut few = self.few.borrow_mut();
         few.insert(x, found);
-        if few.len() > size / 256 {
+        if few.len() > size / SPARSE {
             let many = vec![Cell::new(0); size].into_boxed_slice();
             few.drain()
                 .for_each(|(x, found)| many[x as usize].set(found + 1));

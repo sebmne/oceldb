@@ -169,9 +169,25 @@ impl<'a> Groups<'a> {
         places.map(move |place| self.others[place])
     }
 
-    /// The average size of a group, rounded up.
-    pub(super) fn average(self) -> usize {
+    /// Whether the test is true for any record at the other end of the links
+    /// or relations of `x` that are left.
+    #[inline]
+    pub(super) fn any_other(
+        self,
+        x: u32,
+        left: Option<&Set>,
+        mut test: impl FnMut(u32) -> bool,
+    ) -> bool {
+        let places = self.places(x);
+        match left {
+            None => self.others(places).iter().any(|&y| test(y)),
+            Some(left) => self.others_left(places, left).any(test),
+        }
+    }
+
+    /// The average size of a group.
+    pub(super) fn average(self) -> f64 {
         let groups = self.offsets.len() - 1;
-        self.others.len().div_ceil(groups.max(1))
+        self.others.len() as f64 / groups.max(1) as f64
     }
 }

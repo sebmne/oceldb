@@ -6,6 +6,7 @@ use rapidhash::RapidHashSet;
 
 use super::read::time;
 use crate::engine::physical::{Goal, Match, Move, Route, TimeBound};
+use crate::engine::records::Records;
 use crate::engine::view::{Groups, View};
 use crate::expr::language::Kind;
 use crate::store::Row;
@@ -49,10 +50,12 @@ impl<'a> Match<'a> {
 }
 
 /// Follows a route from one record.
-struct Search<'s, 'a> {
+pub(super) struct Search<'s, 'a> {
     route: &'s Route<'a>,
     /// The place in the route at which the first or last event is wanted.
     nearest: Option<(usize, &'s TimeBound<'a>)>,
+    /// The records that count as an end of the route, or `None` for all.
+    ends: Option<&'s Records>,
     view: View<'a>,
 }
 
@@ -65,13 +68,23 @@ impl<'s, 'a> Search<'s, 'a> {
         Self {
             route,
             nearest,
+            ends: None,
             view,
+        }
+    }
+
+    /// A search for a way to any of these records.
+    pub(super) fn to(route: &'s Route<'a>, ends: &'s Records, view: View<'a>) -> Self {
+        let ends = Some(ends);
+        Self {
+            ends,
+            ..Self::new(route, None, view)
         }
     }
 
     /// Zero if the route from this record leads nowhere. Otherwise one, or
     /// the rank of the nearest event.
-    fn run(&self, x: u32, env: &mut Vec<u32>) -> u32 {
+    pub(super) fn run(&self, x: u32, env: &mut Vec<u32>) -> u32 {
         self.from(0, x, env, &mut Seen::default())
     }
 
@@ -103,7 +116,9 @@ impl<'s, 'a> Search<'s, 'a> {
 
     fn rest(&self, i: usize, x: u32, env: &mut Vec<u32>, seen: &mut Seen) -> u32 {
         let (Route { moves, memo, .. }, view) = (self.route, self.view);
-        let Some(step) = moves.get(i) else { return 1 };
+        let Some(step) = moves.get(i) else {
+            return self.ends.is_none_or(|ends| ends.contains(x)).into();
+        };
         if let Move::Keep(condition) = step {
             return match condition.on(x, env, view) {
                 true => self.from(i + 1, x, env, seen),
@@ -114,6 +129,12 @@ impl<'s, 'a> Search<'s, 'a> {
         // once needs no memory.
         let is_last = i + 1 == moves.len();
         let is_shared = i >= memo.closed && !is_last && (i > 0 || env.len() > 1);
+        if let (true, Some(ends), Move::Hop(from, _)) = (is_last, self.ends, step) {
+            let links = view.groups(*from);
+            return links
+                .any_other(x, view.left(*from), |y| ends.contains(y))
+                .into();
+        }
         let memo = is_shared.then(|| &memo.found[i]);
         match memo {
             Some(memo) => {

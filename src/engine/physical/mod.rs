@@ -5,7 +5,7 @@
 //! | `Out` and then `To` | One [`Move::Hop`], because the other ends are stored next to each other |
 //! | A comparison of the time of an event | [`TimeBound`], which cuts a group of events or looks at a single one |
 //! | `Not` | Asks for the other answer, so that only comparisons know about it |
-//! | At least one record | Stops at the first one, or follows the way [back](Route::reversed) once for all |
+//! | At least one record | Stops at the first one, or follows the way [back](Route::back) once for all |
 //!
 //! What depends on the number of records is decided while the plan runs, see
 //! `run/`.
@@ -16,6 +16,7 @@
 mod lower;
 
 use std::cmp::Ordering;
+use std::ops::Range;
 use std::rc::Rc;
 
 use super::logical::{Comparison, Declarations, Side};
@@ -164,17 +165,21 @@ impl<'a> Route<'a> {
         ends.unwrap_or(self.start)
     }
 
-    /// The way back, which leads from an end to all of its starts. It only
-    /// exists if no move reads a record before the route.
-    pub(super) fn reversed(&self) -> Option<Self> {
-        let back = self.moves.iter().rev().map(|step| match step {
+    /// The way back along these moves, which leads from an end to all of its
+    /// starts. It only exists if none of them reads a record before the route.
+    pub(super) fn back(&self, moves: Range<usize>) -> Option<Self> {
+        let start = self.kind_before(moves.end);
+        let back = self.moves[moves].iter().rev().map(|step| match step {
             step if step.reads() != 0 => None,
             Move::Out(end) => Some(Move::To(*end)),
             Move::To(end) => Some(Move::Out(*end)),
             Move::Hop(from, _) => Some(Move::Hop(from.opposite(), Vec::new())),
             Move::Keep(condition) => Some(Move::Keep(condition.clone())),
-            Move::Repeat(route, max) => Some(Move::Repeat(Rc::new(route.reversed()?), *max)),
+            Move::Repeat(route, max) => Some(Move::Repeat(
+                Rc::new(route.back(0..route.moves.len())?),
+                *max,
+            )),
         });
-        Some(Self::new(self.end, back.collect::<Option<_>>()?))
+        Some(Self::new(start, back.collect::<Option<_>>()?))
     }
 }

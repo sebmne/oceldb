@@ -2,78 +2,128 @@
 
 use std::rc::Rc;
 
+use super::cost::{AHEAD, Flow, LITTLE, Probe, SPARSE};
 use super::rows::BLOCK;
+use super::search::Search;
 use crate::engine::Set;
 use crate::engine::logical::Comparison;
 use crate::engine::physical::{Check, Condition, Goal, Match, Move, Route};
 use crate::engine::records::Records;
-use crate::engine::view::{Groups, View};
-use crate::expr::language::{End, Kind};
-
-/// Sets are only worth it if they hold more than one of this many records.
-const SPARSE: usize = 256;
-
-/// To follow a route back for all records costs about as much for each of
-/// them as to search from an eighth of a record.
-const BACK: usize = 8;
+use crate::engine::view::View;
+use crate::expr::language::Kind;
 
 impl<'a> Route<'a> {
-    /// All records that the route leads to from these.
-    pub(in crate::engine) fn ends(&self, mut records: Records, view: View<'a>) -> Records {
-        for (i, step) in self.moves.iter().enumerate() {
+    /// All records that the route leads to.
+    pub(in crate::engine) fn ends(&self, view: View<'a>) -> Records {
+        let mut records = view.all(self.start);
+        let mut i = 0;
+        while let Some(step) = self.moves.get(i) {
+            if let Some(place) = self.shortcut(i, &records, view) {
+                (records, i) = self.look_back(i, place, &records, view);
+                continue;
+            }
             records = match step {
                 Move::Keep(condition) => condition.filter(records, view),
                 Move::Repeat(route, max) => {
                     Records::few(route.repeated(records.to_vec(), *max, &[], view))
                 }
-                step => {
-                    let size = view.count(self.kind_before(i + 1));
-                    let next = match self.moves.get(i + 1) {
-                        Some(Move::Keep(condition)) => Some(&**condition),
-                        _ => None,
-                    };
-                    step.image(&records, size, next, view)
-                }
+                step => step.image(&records, view.count(self.kind_before(i + 1)), view),
             };
+            i += 1;
         }
         records
     }
 
-    /// Gets ready to search from this many starts.
-    pub(in crate::engine) fn prepare(&self, starts: usize, view: View<'a>) {
-        let mut records = starts;
-        for step in &self.moves {
-            match step {
-                Move::Keep(condition) => condition.prepare(records, view),
-                Move::Repeat(route, _) => route.prepare(records, view),
-                Move::Out(end) | Move::Hop(end, _) => {
-                    records = records.saturating_mul(view.groups(*end).average());
-                }
-                Move::To(_) => {}
+    /// The place from which it is best to look back to these records, unless
+    /// it is better to follow the next move.
+    fn shortcut(&self, i: usize, records: &Records, view: View<'a>) -> Option<usize> {
+        let size = |place| view.count(self.kind_before(place));
+        if records.len() <= size(i) / SPARSE {
+            return None;
+        }
+        // What it takes to reach the next places, up to a repeated route.
+        let mut flows = vec![Flow::new(records.len())];
+        for (place, step) in self.moves.iter().enumerate().skip(i).take(AHEAD) {
+            if matches!(step, Move::Repeat(..)) {
+                break;
             }
+            flows.push(flows[place - i].then(step, size(place + 1), view));
+        }
+        // It can be best to go some moves forward first, and then to look
+        // back to there.
+        let (mut most, mut best) = (0.0, None);
+        for (from, start) in (i..).zip(&flows) {
+            let mut probe = Probe::new(start.records / size(from) as f64);
+            for (place, end) in (i..).zip(&flows).skip(from - i + 1) {
+                let step = &self.moves[place - 1];
+                probe = probe.behind(step, size(place), view);
+                if matches!(step, Move::Keep(_)) {
+                    continue;
+                }
+                let group = self.group_at(place).and_then(|next| next.size(view));
+                let starts = group.unwrap_or_else(|| size(place));
+                let saved = end.work - start.work - probe.from(starts as f64);
+                if saved > most {
+                    (most, best) = (saved, (from == i).then_some(place));
+                }
+            }
+        }
+        best
+    }
+
+    /// The condition at this place, which may leave a group of the log.
+    fn group_at(&self, place: usize) -> Option<&Condition<'a>> {
+        match self.moves.get(place) {
+            Some(Move::Keep(condition)) => Some(condition),
+            _ => None,
         }
     }
 
-    /// About how many records the first condition leaves.
-    fn size(&self, view: View<'a>) -> usize {
-        let first = match self.moves.first() {
-            Some(Move::Keep(condition)) => condition.size(view),
-            _ => None,
+    /// The records at a later place that these lead to, and the place after
+    /// them.
+    fn look_back(
+        &self,
+        i: usize,
+        place: usize,
+        records: &Records,
+        view: View<'a>,
+    ) -> (Records, usize) {
+        let back = self.back(i..place).expect("no record is before the route");
+        let group = self.group_at(place).and_then(|next| next.group(view));
+        let (ends, next) = match group {
+            Some(group) => (group, place + 1),
+            None => (view.all(back.start), place),
         };
-        first.unwrap_or_else(|| view.count(self.start))
+        back.prepare(ends.len(), view);
+        let search = Search::to(&back, records, view);
+        let mut env = Vec::new();
+        (ends.retain(|x| search.run(x, &mut env) != 0), next)
+    }
+
+    /// Gets ready to search from this many starts.
+    pub(in crate::engine) fn prepare(&self, starts: usize, view: View<'a>) {
+        let mut flow = Flow::new(starts);
+        for (i, step) in self.moves.iter().enumerate() {
+            match step {
+                Move::Keep(condition) => condition.prepare(flow.records, view),
+                Move::Repeat(route, _) => route.prepare(flow.records as usize, view),
+                _ => {}
+            }
+            flow = flow.then(step, view.count(self.kind_before(i + 1)), view);
+        }
     }
 }
 
 impl<'a> Condition<'a> {
     /// The records for which it is true. It reads no other record.
     fn filter(&self, records: Records, view: View<'a>) -> Records {
-        self.prepare(records.len(), view);
+        self.prepare(records.len() as f64, view);
         match (&self.check, records) {
-            (Check::Compare(Comparison::Is(0, ids), true), Records::All(_)) => {
-                Records::Few(ids.clone())
-            }
-            (Check::Compare(..), Records::All(count)) if let Some(group) = self.group(view) => {
-                Records::Many(Set::of(count as usize, group))
+            (Check::Compare(..), records)
+                if self.size(view).is_some_and(|size| size < records.len())
+                    && let Some(group) = self.group(view) =>
+            {
+                group.retain(|x| records.contains(x))
             }
             (Check::All(parts), records) => parts
                 .iter()
@@ -106,20 +156,21 @@ impl<'a> Condition<'a> {
     }
 
     /// Finds the starts of its routes all at once if this is less work than
-    /// to follow them from this many records.
-    fn prepare(&self, records: usize, view: View<'a>) {
+    /// to search from this many records.
+    fn prepare(&self, records: f64, view: View<'a>) {
         match &self.check {
             Check::Match(test) if test.route.memo.starts.get().is_none() => {
+                let route = &test.route;
+                let search = test.probe(view).from(records);
                 let back = match test.goal {
-                    Goal::Any => test.route.reversed(),
+                    Goal::Any if search > LITTLE => route.back(0..route.moves.len()),
                     _ => None,
                 };
                 match back {
-                    Some(back) if back.size(view) <= records.saturating_mul(BACK) => {
-                        let starts = back.ends(view.all(back.start), view);
-                        let _ = test.route.memo.starts.set(starts);
+                    Some(back) if back.work(view) < search => {
+                        let _ = route.memo.starts.set(back.ends(view));
                     }
-                    _ => test.route.prepare(records, view),
+                    _ => route.prepare(records as usize, view),
                 }
             }
             Check::All(parts) | Check::Either(parts) => {
@@ -129,35 +180,17 @@ impl<'a> Condition<'a> {
         }
     }
 
-    /// The records that the log stores as groups, if it only asks for the
-    /// activity or the object type.
-    fn group(&self, view: View<'a>) -> Option<impl Iterator<Item = u32>> {
+    /// The records that it leaves of all, if the log has a list of them.
+    fn group(&self, view: View<'a>) -> Option<Records> {
         match &self.check {
+            Check::Compare(Comparison::Is(0, ids), true) => Some(Records::Few(ids.clone())),
             Check::Compare(
                 Comparison::Has(0, kind @ (Kind::Event | Kind::Object), codes),
                 true,
-            ) => Some(
-                codes
-                    .iter()
-                    .flat_map(move |&code| view.members(*kind, code)),
-            ),
-            _ => None,
-        }
-    }
-
-    /// About how many records it leaves of all, if this is known.
-    fn size(&self, view: View<'a>) -> Option<usize> {
-        match &self.check {
-            Check::Compare(Comparison::Is(0, ids), true) => Some(ids.len()),
-            Check::Compare(
-                Comparison::Has(0, kind @ (Kind::Event | Kind::Object), codes),
-                true,
-            ) => Some(
-                codes
-                    .iter()
-                    .map(|&code| view.members(*kind, code).len())
-                    .sum(),
-            ),
+            ) => {
+                let group = codes.iter().flat_map(|&code| view.members(*kind, code));
+                Some(Records::Many(Set::of(view.count(*kind), group)))
+            }
             _ => None,
         }
     }
@@ -197,91 +230,40 @@ impl<'a> Match<'a> {
 }
 
 impl<'a> Move<'a> {
-    /// The records that this move leads to, from a table of this size. If the
-    /// next condition is known, only those that it keeps have to be found.
-    fn image(
-        &self,
-        records: &Records,
-        size: usize,
-        next: Option<&Condition<'a>>,
-        view: View<'a>,
-    ) -> Records {
+    /// The records that this move leads to, from a table of this size.
+    fn image(&self, records: &Records, size: usize, view: View<'a>) -> Records {
         if records.len() <= size / SPARSE {
-            let (mut found, mut env) = (Vec::new(), Vec::new());
-            records.for_each(|x| {
-                self.next(x, &mut env, view, |y, _| {
-                    found.push(y);
-                    false
-                });
-            });
+            let mut found = Vec::new();
+            self.reach(records, view, |y| found.push(y));
             return Records::few(found);
         }
         let mut found = Set::empty(size);
+        self.reach(records, view, |y| found.insert(y));
+        Records::Many(found)
+    }
+
+    /// Visits the records that this move leads to, some more than once.
+    fn reach(&self, records: &Records, view: View<'a>, mut found: impl FnMut(u32)) {
         match self {
             Self::Out(end) => {
-                let links = view.groups(*end);
-                records.for_each(|x| links.rows(x).for_each(|l| found.insert(l)));
-                if let Some(left) = view.left(*end) {
-                    found = found & left;
-                }
+                let (links, left) = (view.groups(*end), view.left(*end));
+                let is_left = |l: &u32| left.is_none_or(|left| left.contains(*l));
+                records.for_each(|x| links.rows(x).filter(is_left).for_each(&mut found));
             }
             Self::To(end) => {
                 let ends = view.ends(*end);
-                records.for_each(|l| found.insert(ends[l as usize]));
+                records.for_each(|l| found(ends[l as usize]));
             }
-            Self::Hop(from, _) => return hop(*from, records, size, next, view),
+            Self::Hop(from, _) => {
+                let (links, left) = (view.groups(*from), view.left(*from));
+                records.for_each(|x| {
+                    links.any_other(x, left, |y| {
+                        found(y);
+                        false
+                    });
+                });
+            }
             Self::Keep(_) | Self::Repeat(..) => unreachable!("not a single move"),
         }
-        Records::Many(found)
-    }
-}
-
-/// The records at the other end of links or relations.
-fn hop<'a>(
-    from: End,
-    records: &Records,
-    size: usize,
-    next: Option<&Condition<'a>>,
-    view: View<'a>,
-) -> Records {
-    let (links, back, left) = (
-        view.groups(from),
-        view.groups(from.opposite()),
-        view.left(from),
-    );
-    // Looking back from the other side can stop at the first record. It pays
-    // off if fewer have to look.
-    let is_reached = |y: u32| any_other(back, y, left, |x| records.contains(x));
-    let forward = records.len() * links.average();
-    let next = next.filter(|next| next.size(view).is_some_and(|size| size < forward));
-    if let Some(group) = next.and_then(|next| next.group(view)) {
-        return Records::Many(Set::of(size, group.filter(|&y| is_reached(y))));
-    }
-    if size < forward {
-        return Records::Many(Set::such_that(size, is_reached));
-    }
-    let mut found = Set::empty(size);
-    records.for_each(|x| {
-        any_other(links, x, left, |y| {
-            found.insert(y);
-            false
-        });
-    });
-    Records::Many(found)
-}
-
-/// Whether the test is true for any record at the other end of the links or
-/// relations of `x` that are left.
-#[inline]
-fn any_other(
-    links: Groups<'_>,
-    x: u32,
-    left: Option<&Set>,
-    mut test: impl FnMut(u32) -> bool,
-) -> bool {
-    let places = links.places(x);
-    match left {
-        None => links.others(places).iter().any(|&y| test(y)),
-        Some(left) => links.others_left(places, left).any(test),
     }
 }

@@ -1,0 +1,304 @@
+//! Random logs and random paths.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use crate::expr::language::{
+    Bound, Connective, End, Field, Kind, Literal, Operand, Owner, Path, Property, Repeat, Scope,
+    Step, Test,
+};
+use crate::{DataType, EffectiveTime, OCEL, Timestamp, Value};
+
+/// A small generator, so that every round can be repeated from its number.
+pub(super) struct Random(u64);
+
+impl Random {
+    pub(super) fn new(round: u64) -> Self {
+        Self(round.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    /// A number below `n`.
+    pub(super) fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n
+    }
+
+    pub(super) fn pick<T: Clone>(&mut self, all: &[T]) -> T {
+        all[self.below(all.len() as u64) as usize].clone()
+    }
+}
+
+/// A small log in which times, links and values often coincide.
+pub(super) fn log(r: &mut Random) -> OCEL {
+    let (events, objects) = (5 + r.below(60), 3 + r.below(25));
+    let mut b = OCEL::builder()
+        .event_field("pay", "n", DataType::Integer)
+        .event_field("ship", "n", DataType::Integer)
+        .object_field("order", "p", DataType::Integer)
+        .object_field("item", "p", DataType::Integer);
+    for i in 0..events {
+        let activity = r.pick(&["pay", "ship", "pack"]);
+        let id = format!("e{i}");
+        b = b.event(
+            &id,
+            activity,
+            Timestamp::from_unix_micros(r.below(30) as i64),
+        );
+        if activity != "pack" && r.below(3) > 0 {
+            b = b.event_value(&id, "n", Value::Integer(r.below(6) as i64));
+        }
+    }
+    for i in 0..objects {
+        let id = format!("o{i}");
+        let otype = r.pick(&["order", "item", "truck"]);
+        b = b.object(&id, otype);
+        if otype != "truck" {
+            for k in 0..r.below(3) {
+                let at = Timestamp::from_unix_micros((k * 10 + r.below(10)) as i64);
+                b = b.object_value(
+                    &id,
+                    "p",
+                    EffectiveTime::from(at),
+                    Value::Integer(r.below(6) as i64),
+                );
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    for _ in 0..r.below(events * 3) {
+        let (e, o, q) = (
+            r.below(events),
+            r.below(objects),
+            r.pick(&[None, Some("a"), Some("b")]),
+        );
+        if seen.insert((0, e, o, q)) {
+            b = b.link(&format!("e{e}"), &format!("o{o}"), q);
+        }
+    }
+    for _ in 0..r.below(objects * 2) {
+        let (x, y, q) = (
+            r.below(objects),
+            r.below(objects),
+            r.pick(&[None, Some("a"), Some("b")]),
+        );
+        if seen.insert((1, x, y, q)) {
+            b = b.relation(&format!("o{x}"), &format!("o{y}"), q);
+        }
+    }
+    b.build().unwrap()
+}
+
+/// The records that can be read, from the innermost to the outermost.
+pub(super) type Around = Vec<(Owner, Kind)>;
+
+fn text(s: &str) -> Operand {
+    Operand::Literal(Literal::String(s.into()))
+}
+
+fn field(name: &str) -> Field {
+    Field {
+        name: name.into(),
+        data_type: None,
+        typed: false,
+    }
+}
+
+fn time(r: &mut Random, around: &Around) -> Operand {
+    let events: Vec<_> = around
+        .iter()
+        .filter(|(_, kind)| *kind == Kind::Event)
+        .collect();
+    let time = match events.is_empty() || r.below(4) == 0 {
+        true => Operand::Literal(Literal::Time(Timestamp::from_unix_micros(
+            r.below(30) as i64
+        ))),
+        false => Operand::Property(r.pick(&events).0.clone(), Property::Time),
+    };
+    match r.below(4) {
+        0 => Operand::Shifted(Box::new(time), r.below(11) as i64 - 5),
+        _ => time,
+    }
+}
+
+fn number(r: &mut Random, around: &Around) -> Operand {
+    let (owner, kind) = r.pick(around);
+    match kind {
+        Kind::Event => Operand::Value(owner, field("n")),
+        Kind::Object => Operand::ValueAt(owner, field("p"), Box::new(time(r, around))),
+        _ => Operand::Literal(Literal::Integer(r.below(6) as i64)),
+    }
+}
+
+fn test(r: &mut Random, around: &Around, depth: u64) -> Test {
+    let (owner, kind) = if r.below(4) == 0 {
+        r.pick(around)
+    } else {
+        around[0].clone()
+    };
+    match r.below(if depth == 0 { 6 } else { 14 }) {
+        0 | 1 => {
+            let (of, names): (_, &[&str]) = match kind {
+                Kind::Event if r.below(4) == 0 => (Property::Id, &["e1", "e2", "e3", "x"]),
+                Kind::Event => (Property::Activity, &["pay", "ship", "pack"]),
+                Kind::Object if r.below(4) == 0 => (Property::Id, &["o1", "o2", "x"]),
+                Kind::Object => (Property::OType, &["order", "item", "truck"]),
+                _ => (Property::Qualifier, &["a", "b", "x"]),
+            };
+            let names = (0..r.below(3)).map(|_| text(r.pick(names))).collect();
+            Test::In(Operand::Property(owner, of), names)
+        }
+        2 => {
+            let same: Vec<_> = around.iter().filter(|(_, k)| *k == kind).collect();
+            let other = r.pick(&same).0.clone();
+            Test::In(
+                Operand::Property(owner, id(kind)),
+                vec![Operand::Property(other, id(kind))],
+            )
+        }
+        3 | 6 | 7 => {
+            let (a, b) = (time(r, around), time(r, around));
+            if r.below(2) == 0 {
+                Test::Less(a, b)
+            } else {
+                Test::LessOrEqual(a, b)
+            }
+        }
+        4 => {
+            let (a, b) = (number(r, around), number(r, around));
+            match r.below(3) {
+                0 => Test::Less(a, b),
+                1 => Test::LessOrEqual(a, b),
+                _ => Test::In(a, vec![b, number(r, around)]),
+            }
+        }
+        5 => match kind {
+            Kind::Object => {
+                let scope = Scope::new();
+                let value = Operand::Property(Owner::Tested(scope.clone()), Property::Value);
+                let test = Test::Less(value, number(r, around));
+                Test::Any(owner, field("p"), scope, Box::new(test))
+            }
+            Kind::Event => Test::IsNull(Operand::Value(owner, field("n"))),
+            _ => Test::IsNull(Operand::Property(owner, Property::Qualifier)),
+        },
+        8 => Test::Not(Box::new(test(r, around, depth - 1))),
+        9 => {
+            let connective = r.pick(&[Connective::And, Connective::Or]);
+            Test::Combine(
+                connective,
+                (0..1 + r.below(3))
+                    .map(|_| test(r, around, depth - 1))
+                    .collect(),
+            )
+        }
+        _ => {
+            let tested: Vec<_> = around
+                .iter()
+                .filter_map(|(owner, kind)| match owner {
+                    Owner::Tested(scope) => Some((scope.clone(), *kind)),
+                    _ => None,
+                })
+                .collect();
+            let (scope, kind) = if r.below(5) == 0 {
+                r.pick(&tested)
+            } else {
+                tested[0].clone()
+            };
+            let path = path(r, kind, around, depth - 1, false);
+            let (min, max) = r.pick(&[
+                (1, usize::MAX),
+                (1, usize::MAX),
+                (1, usize::MAX),
+                (0, 0),
+                (2, usize::MAX),
+                (1, 1),
+                (0, 2),
+                (2, 3),
+            ]);
+            Test::Count(scope, path, min, max)
+        }
+    }
+}
+
+fn id(kind: Kind) -> Property {
+    match kind {
+        Kind::Event | Kind::Object => Property::Id,
+        _ => Property::Qualifier,
+    }
+}
+
+/// A path of a few steps. `around` holds the records that it can read, and
+/// `depth` limits how many paths are inside of each other.
+pub(super) fn path(r: &mut Random, start: Kind, around: &Around, depth: u64, binds: bool) -> Path {
+    let mut path = Path::new(start);
+    let mut around = around.clone();
+    let mut names = 0;
+    for _ in 0..1 + r.below(4) {
+        let kind = path.end();
+        match r.below(if binds { 7 } else { 6 }) {
+            0..3 => path = step(r, path, kind),
+            6 => {
+                names += 1;
+                let name = format!("b{names}");
+                path = path.then(Step::Bind(Bound {
+                    name: name.clone(),
+                    included: vec![],
+                }));
+                around.insert(0, (Owner::Bound(name, kind), kind));
+                path = step(r, path, kind);
+            }
+            3 if kind == Kind::Object && depth > 0 => {
+                let start = Scope::new();
+                let mut inside = around.clone();
+                inside.insert(0, (Owner::Tested(start.clone()), Kind::Object));
+                let mut inner = step(r, Path::new(Kind::Object), Kind::Object);
+                while inner.end() != Kind::Object {
+                    let kind = inner.end();
+                    inner = step(r, inner, kind);
+                }
+                if r.below(2) == 0 {
+                    inner = keep(r, inner, &inside, depth - 1);
+                }
+                let max_depth = r.pick(&[1, 2, usize::MAX]);
+                path = path.then(Step::Repeat(Arc::new(Repeat {
+                    origin: start.clone(),
+                    start,
+                    path: inner,
+                    max_depth,
+                })));
+            }
+            _ => path = keep(r, path, &around, depth),
+        }
+    }
+    path
+}
+
+pub(super) fn keep(r: &mut Random, path: Path, around: &Around, depth: u64) -> Path {
+    let scope = Scope::new();
+    let mut around = around.clone();
+    around.insert(0, (Owner::Tested(scope.clone()), path.end()));
+    let test = test(r, &around, depth);
+    path.then(Step::Keep(scope, Arc::new(test)))
+}
+
+fn step(r: &mut Random, path: Path, kind: Kind) -> Path {
+    let (out, to) = match kind {
+        Kind::Event => (End::Event, End::Object),
+        Kind::Object => r.pick(&[
+            (End::Object, End::Event),
+            (End::Object, End::Event),
+            (End::Source, End::Target),
+            (End::Target, End::Source),
+        ]),
+        Kind::Link => return path.then(Step::Image(r.pick(&[End::Event, End::Object]))),
+        Kind::Relation => return path.then(Step::Image(r.pick(&[End::Source, End::Target]))),
+    };
+    let path = path.then(Step::Preimage(out));
+    if r.below(4) == 0 {
+        path
+    } else {
+        path.then(Step::Image(to))
+    }
+}

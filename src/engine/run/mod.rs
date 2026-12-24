@@ -7,9 +7,11 @@
 //   together.rs   for many records at once, as one set
 //   search.rs     from one record, until the answer is certain
 //   rows.rs       for many rows, each on its own
+//   cost.rs       estimates the work, on which the choice between them is based
 //   memo.rs       what a search has found, for the next one
 //   read.rs       reads values and tests single records
 
+mod cost;
 mod memo;
 mod read;
 mod rows;

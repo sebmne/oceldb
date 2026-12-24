@@ -18,6 +18,7 @@
 //   records.rs   the records that a path has reached
 //   set.rs       subsets of a table
 //   sublog.rs    a part of a log
+//   tests/       compares it with a simpler engine on random paths
 //   error.rs     why a path does not fit a log
 //
 // The engine only knows the language in expr/language.rs and the store. It
@@ -30,6 +31,8 @@ mod records;
 mod run;
 mod set;
 mod sublog;
+#[cfg(test)]
+mod tests;
 mod view;
 
 pub use error::PlanError;
@@ -59,7 +62,7 @@ pub(crate) fn answer<'a>(path: &'a Path, store: &'a Store) -> Result<Answer<'a>,
     let view = View { store, left: None };
 
     let (first, rest) = routes.split_first().expect("a path has a first part");
-    let ends = first.ends(view.all(first.start), view).to_vec();
+    let ends = first.ends(view).to_vec();
     rest.iter()
         .for_each(|route| route.prepare(ends.len(), view));
     let mut records = vec![Vec::new(); parts.len()];
@@ -82,7 +85,7 @@ pub(crate) fn find(path: &Path, store: &Store, left: &Sublog) -> Result<Set, Pla
         store,
         left: Some(left),
     };
-    let ends = route.ends(view.all(route.start), view);
+    let ends = route.ends(view);
     Ok(ends.into_set(view.count(route.end)))
 }
 
