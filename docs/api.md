@@ -170,14 +170,16 @@ assert_eq!(ocel.objects().len(), 1);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`open` maps the files and reads almost nothing, so its cost barely depends on
-the size of the log.
+`open` maps the files and only reads the texts, to check them once. This takes
+less than a second per gigabyte of text if the files are in memory. The other
+columns are read when they are needed.
 
 > [!WARNING]
 > Open only complete stores that a compatible version of oceldb wrote and that
-> nobody has modified. Do not change the files while a log uses them. `open`
-> does not detect every corrupt file, and reading one can cause undefined
-> behavior. [Storage format](storage.md#validation) lists the checks.
+> nobody has modified. `open` does not detect every damaged file, and reading one
+> can give wrong answers or cause a panic. Do not change the files while a log
+> uses them, because this can cause undefined behavior.
+> [Storage format](storage.md#validation) lists the checks.
 
 A store can be read by versions of oceldb that use the same format version.
 Keep the exchange file if you need to move to another format version.

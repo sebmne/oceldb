@@ -149,16 +149,19 @@ impl OCEL {
     /// # File integrity
     ///
     /// Only open complete, unmodified stores produced by a compatible writer.
+    /// Damaged texts are found here, but other damage can lead to wrong answers
+    /// or a panic later.
+    ///
     /// Keep all files intact while the log or any clone is alive. The mapping
-    /// does not prevent another process from writing to the files. Invalid
-    /// string offsets, invalid UTF-8 or changes to mapped data can cause
-    /// undefined behavior.
+    /// does not prevent another process from writing to the files, and changes
+    /// to mapped data can cause undefined behavior.
     ///
     /// # Performance
     ///
-    /// Opening maps the column files and checks the manifest, column sizes
-    /// and selected boundaries. Builds with debug assertions also scan the
-    /// contents to check indexes, ordering and values.
+    /// Opening maps the column files, checks the manifest and column sizes and
+    /// reads all texts once to check them. The time therefore depends on the
+    /// size of the texts, but not on the other columns. Builds with debug
+    /// assertions also scan those to check indexes, ordering and values.
     ///
     /// # Errors
     ///

@@ -452,45 +452,49 @@ incomplete. If this matters, sync the directory before you rely on the store.
 
 ## Validation
 
-`OCEL::open` checks the following in every build. The checks do not depend on
-the number of records, except that data types are read once per field.
+`OCEL::open` checks the following in every build.
 
 - The manifest contains exactly the version of the reader.
 - The length of each file is a multiple of its entry size.
 - The files of a set agree on its number of elements. For a function
   $f\colon X \to Y$, `f` and `f.members` have $\lvert X \rvert$ entries and
   `f.offsets` has $\lvert Y \rvert + 1$.
-- The offsets of texts start with 0 and end with the length of the bytes.
+- All texts are valid UTF-8. Their offsets start with 0, are ascending, lie
+  between characters and end with the length of the bytes.
 - The number of slots of a name index is a power of two.
 - Each presence bitmap has the right number of words for its column.
 - The data types are known.
 
-Builds with debug assertions also read all files and check these invariants.
+Only the check of the texts reads whole files. It makes reading a text free of
+checks afterwards.
 
-1. All texts are valid UTF-8, and their offsets are ascending and lie between
-   characters.
-2. Offsets of functions are ascending, start with 0 and end with
+Builds with debug assertions also read all other files and check these
+invariants.
+
+1. Offsets of functions are ascending, start with 0 and end with
    $\lvert X \rvert$. Each fibre is ascending and contains exactly the elements
    that `f` takes to its $y$.
-3. Each file `f.g` agrees with `g` and `f.members`.
-4. Each name index contains every position once, and a lookup finds each text
+2. Each file `f.g` agrees with `g` and `f.members`.
+3. Each name index contains every position once, and a lookup finds each text
    at its own position.
-5. Events are sorted by time, and `rank` numbers the events of each activity.
-6. Every qualifier is `NONE` or a position in `qualifiers`.
-7. Field names are unique per activity or object type.
-8. All slots of a field lie within its column.
-9. Histories follow each other without gaps, belong to the object and field that
+4. Events are sorted by time, and `rank` numbers the events of each activity.
+5. Every qualifier is `NONE` or a position in `qualifiers`.
+6. Field names are unique per activity or object type.
+7. All slots of a field lie within its column.
+8. Histories follow each other without gaps, belong to the object and field that
    leads to them, and are sorted by time. `before` counts the bits of
    `occupied`.
 
 _Why not check everything always?_ Opening a large store would read all of it.
 A store comes from the writer, which guarantees the invariants.
 
-A release build trusts the files. If they violate an invariant, a read can
-return a wrong answer or panic. Invalid offsets of texts or invalid UTF-8 cause
-**undefined behavior**, and so does changing a file while it is mapped. The
-format has no checksums and cannot detect such changes. Only open stores from a
-source you trust.
+In a release build, other damage can lead to a wrong answer or a panic, but not
+to undefined behavior. Numbers are valid whatever their bits are, and every
+position is checked when it is used. The format has no checksums, so a wrong
+number can go unnoticed.
+
+Changing a file while it is mapped causes **undefined behavior**. No check can
+prevent this.
 
 ## Compatibility
 

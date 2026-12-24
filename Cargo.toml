@@ -31,6 +31,7 @@ quick-xml = { version = "0.39.4", optional = true }
 rusqlite = { version = "0.32.1", features = ["bundled"], optional = true }
 serde = { version = "1.0.230", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
+simdutf8 = "0.1.5"
 tempfile = "3.27.0"
 
 [dev-dependencies]
@@ -46,7 +47,7 @@ xml = ["dep:quick-xml"]
 sqlite = ["dep:rusqlite"]
 
 [lints.rust]
-# Only store/disk.rs may use unsafe (to map files).
+# Only store/mapped.rs may use unsafe (to map files).
 unsafe_code = "deny"
 missing_docs = "warn"
 

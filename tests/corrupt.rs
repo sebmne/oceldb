@@ -1,6 +1,6 @@
 //! Debug builds refuse a damaged store at open, with an error and not a
-//! panic or wrong values later; release builds trust stores and only
-//! check sizes. Each case changes one file of a copy.
+//! panic or wrong values later; release builds only check sizes and texts.
+//! Each case changes one file of a copy.
 
 // The byte helpers serve the debug-only cases.
 #![cfg_attr(not(debug_assertions), allow(dead_code))]
@@ -147,20 +147,31 @@ fn sizes_are_checked_in_every_build() {
     });
 }
 
+/// Every build checks this, because reading an invalid text would be undefined
+/// behavior.
 #[test]
-#[cfg(debug_assertions)]
-fn text_must_be_utf8_with_valid_offsets() {
-    invalid("utf-8", |p| {
-        let f = p.join("event_values/string.bytes");
-        let mut b = fs::read(&f).unwrap();
-        b[0] = 0xff;
-        fs::write(f, b).unwrap();
-    });
-    invalid("offsets out of order", |p| {
-        let f = p.join("objects/id.offsets");
-        let mut b = fs::read(&f).unwrap();
-        b[8] = 200; // second offset beyond the text
-        fs::write(f, b).unwrap();
+fn texts_must_be_utf8_with_valid_offsets() {
+    let files = ["activities/name", "event_values/string", "objects/id"];
+    for file in files
+        .iter()
+        .flat_map(|f| [format!("{f}.bytes"), format!("{f}.offsets")])
+    {
+        let (_dir, path) = store();
+        let len = fs::read(path.join(&file)).unwrap().len();
+        for i in 0..len {
+            invalid(&format!("byte {i} of {file}"), |p| {
+                let mut bytes = fs::read(p.join(&file)).unwrap();
+                // Not part of any UTF-8 text, and too large for every offset.
+                bytes[i] = 0xff;
+                fs::write(p.join(&file), bytes).unwrap();
+            });
+        }
+    }
+    invalid("an offset within a character", |p| {
+        let mut text = fs::read(p.join("objects/id.bytes")).unwrap();
+        // The first two IDs have two bytes each. Now one character is in both.
+        text[1..3].copy_from_slice("ü".as_bytes());
+        fs::write(p.join("objects/id.bytes"), text).unwrap();
     });
 }
 

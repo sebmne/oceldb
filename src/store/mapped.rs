@@ -2,7 +2,8 @@
 //!
 //! This module contains the crate's unsafe operations. [`Mapped`] owns the
 //! mapping, checks alignment and element width once, and lends slices tied
-//! to its lifetime. [`Strings`] interprets offsets into a second mapping.
+//! to its lifetime. [`Strings`] interprets offsets into a second mapping and
+//! checks once that they lead to valid texts.
 //!
 //! # Required invariants
 //!
@@ -12,12 +13,11 @@
 //!   See the [mapping safety contract](https://docs.rs/memmap2/latest/memmap2/struct.Mmap.html#safety).
 //! - A typed column contains plain data with no invalid bit patterns.
 //!   Empty columns use an aligned dangling pointer and a length of zero.
-//! - Text offsets form a nondecreasing sequence of UTF-8 boundaries. The
-//!   first offset is zero and the sentinel equals the byte length.
 //!
-//! The writer closes or flushes each output before reading it. A manifest
-//! does not authenticate files. External modifications are outside the
-//! checks performed here, even when [`VERIFY`] is enabled.
+//! The contents of a file are not trusted: a damaged file can lead to an
+//! error, a panic or a wrong answer, but not to undefined behavior. Changing
+//! a file while it is mapped is outside the checks performed here. The writer
+//! closes or flushes each output before reading it.
 
 #![allow(unsafe_code)]
 
@@ -31,7 +31,7 @@ use std::ptr::NonNull;
 use bytemuck::Pod;
 use memmap2::Mmap;
 
-use super::files::{VERIFY, invalid};
+use super::files::invalid;
 
 /// A file of fixed-width values, mapped into memory. The operating system
 /// loads pages when they are read and may drop them again under memory
@@ -107,21 +107,17 @@ pub(crate) struct Strings {
 }
 
 impl Strings {
-    /// Checks the outer boundaries, or says what is wrong.
+    /// Checks that each string is valid text, or says what is wrong.
     ///
-    /// With [`VERIFY`], also validates the full UTF-8 stream, ordering and
-    /// character boundaries. Otherwise those are writer invariants.
+    /// This reads both files, in every build, because [`get`](Self::get)
+    /// relies on it. In return, reading a string costs nothing extra.
     pub(super) fn new(offsets: Mapped<u64>, text: Mapped<u8>) -> Result<Self, &'static str> {
-        // Constant time, so always: `len` and the last string need these.
         if offsets.first() != Some(&0) || offsets.last() != Some(&(text.len() as u64)) {
             return Err("offsets do not cover the text");
         }
-        if VERIFY {
-            let whole = std::str::from_utf8(&text).map_err(|_| "text is not UTF-8")?;
-            if !offsets.is_sorted() || !offsets.iter().all(|&o| whole.is_char_boundary(o as usize))
-            {
-                return Err("offsets are not ordered character boundaries");
-            }
+        let whole = simdutf8::basic::from_utf8(&text).map_err(|_| "text is not UTF-8")?;
+        if !offsets.is_sorted() || !offsets.iter().all(|&o| whole.is_char_boundary(o as usize)) {
+            return Err("offsets are not ordered character boundaries");
         }
         Ok(Self { offsets, text })
     }
@@ -136,16 +132,14 @@ impl Strings {
     ///
     /// # Panics
     ///
-    /// Panics if `i` is outside the column. The byte range and its UTF-8
-    /// validity rely on the module's file invariants.
+    /// Panics if `i` is outside the column.
     #[inline]
     pub(crate) fn get(&self, i: u32) -> &str {
         let ends = &self.offsets;
         let (start, end) = (ends[i as usize] as usize, ends[i as usize + 1] as usize);
         // SAFETY: the text is UTF-8 and the offsets are ordered character
         // boundaries within it, so this range is in bounds and its bytes
-        // are UTF-8. Guaranteed by the writer for every store (checked by
-        // `open` in debug builds, see `VERIFY`); nothing writes the mapping
+        // are UTF-8. `new` has checked this, and nothing writes the mapping
         // afterwards.
         unsafe { std::str::from_utf8_unchecked(self.text.get_unchecked(start..end)) }
     }

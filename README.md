@@ -126,8 +126,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 > [!WARNING]
 > Only open trusted, unmodified stores produced by a compatible version of
-> oceldb. Keep the files unchanged while the log or any clone is open. Corrupt or
-> modified memory-mapped columns can cause undefined behavior.
+> oceldb. A damaged store can give wrong answers or cause a panic. Keep the files
+> unchanged while the log or any clone is open, because changing mapped files
+> can cause undefined behavior.
 
 ## Exchange formats
 

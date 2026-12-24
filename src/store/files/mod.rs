@@ -25,10 +25,10 @@ pub(crate) use build::{Findings, Input};
 /// differently, even if widths and filenames stay the same.
 const MANIFEST: &str = "oceldb 3\n";
 
-/// Enables cross-column checks and UTF-8 validation with debug assertions.
+/// Enables cross-column checks with debug assertions.
 ///
-/// All builds check the manifest and structural constraints such as file
-/// alignment, matching column lengths and field type tags. Other invariants
+/// All builds check the manifest, all texts and structural constraints such as
+/// file alignment, matching column lengths and field type tags. Other invariants
 /// depend on the writer and on file immutability. See [`mapped`](super::mapped).
 pub(super) const VERIFY: bool = cfg!(debug_assertions);
 
