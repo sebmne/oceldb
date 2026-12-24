@@ -1,5 +1,6 @@
 //! The JSON importer against the rules of docs/api.md.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -138,6 +139,37 @@ fn records_before_types_give_the_same_store() {
             fs::read(other).unwrap(),
             "{entry:?}"
         );
+    }
+}
+
+#[test]
+fn every_order_of_the_lists_gives_the_same_store() {
+    let lists = [
+        r#""eventTypes": [ { "name": "A", "attributes": [ { "name": "n", "type": "integer" } ] } ]"#,
+        r#""objectTypes": [ { "name": "T", "attributes": [ { "name": "s", "type": "string" } ] } ]"#,
+        r#""events": [ { "id": "e1", "type": "A", "time": "2022-01-09T15:00:00Z",
+                         "attributes": [ { "name": "n", "value": 1 } ],
+                         "relationships": [ { "objectId": "o1", "qualifier": "q" } ] } ]"#,
+        r#""objects": [ { "id": "o1", "type": "T",
+                          "relationships": [ { "objectId": "o1", "qualifier": "r" } ] } ]"#,
+    ];
+    let out = tempfile::tempdir().unwrap();
+    let mut stores = vec![];
+    for order in 0..24 {
+        // Each number below 24 takes the lists in another order.
+        let mut rest = lists.to_vec();
+        let picks = [order / 6, order / 2 % 3, order % 2, 0];
+        let json = picks.map(|i| rest.remove(i)).join(",");
+        let (_dir, path) = file(&format!("{{ {json} }}"));
+        let dir = out.path().join(order.to_string());
+        let (_, report) = OCEL::importer().import_to(&path, &dir).unwrap();
+        assert_eq!(report.warnings(), [], "{json}");
+        let files = walk(&dir).into_iter().map(|path| {
+            let name = path.strip_prefix(&dir).unwrap().to_owned();
+            (name, fs::read(path).unwrap())
+        });
+        stores.push(files.collect::<BTreeMap<_, _>>());
+        assert_eq!(stores[order], stores[0], "{json}");
     }
 }
 

@@ -121,7 +121,8 @@ impl<'de> Visitor<'de> for &mut State<'_> {
                 }
                 List::Events | List::Objects if self.second => true,
                 List::Events | List::Objects => {
-                    let ready = self.types == [true; 2];
+                    // The second pass reads all records, so do not start again.
+                    let ready = self.types == [true; 2] && !self.deferred;
                     self.deferred |= !ready;
                     ready
                 }

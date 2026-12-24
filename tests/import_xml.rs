@@ -102,6 +102,26 @@ fn records_before_types_are_read_in_a_second_pass() {
 }
 
 #[test]
+fn every_order_of_the_sections_gives_the_same_log() {
+    let (object_types, event_types) = TYPES.split_at(TYPES.find("<event-types>").unwrap());
+    let (objects, events) = RECORDS.split_at(RECORDS.find("<events>").unwrap());
+    let out = tempfile::tempdir().unwrap();
+    let mut exports = vec![];
+    for order in 0..24 {
+        // Each number below 24 takes the sections in another order.
+        let mut rest = vec![object_types, event_types, objects, events];
+        let picks = [order / 6, order / 2 % 3, order % 2, 0];
+        let xml = log(&picks.map(|i| rest.remove(i)));
+        let (ocel, report) = import(&xml).unwrap();
+        assert_eq!(report.warnings(), [], "{xml}");
+        let path = out.path().join("log.xml");
+        ocel.export(&path).unwrap();
+        exports.push(fs::read_to_string(&path).unwrap());
+        assert_eq!(exports[order], exports[0], "{xml}");
+    }
+}
+
+#[test]
 fn unknown_elements_warn_and_are_skipped() {
     let extra = "<extensions><anything deep=\"1\"><x/></anything></extensions>";
     let (ocel, report) = import(&log(&[TYPES, extra, RECORDS])).unwrap();

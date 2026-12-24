@@ -146,7 +146,8 @@ impl<'a> Pass<'a, '_> {
                     p.types_section(&section, kind)
                 };
             }
-            let read = p.second || p.types == [true; 2];
+            // The second pass reads all records, so do not start again.
+            let read = p.second || (p.types == [true; 2] && !p.deferred);
             p.deferred |= !p.second && !read;
             if !read {
                 return p.skip(&section);
