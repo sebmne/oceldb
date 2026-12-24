@@ -192,16 +192,31 @@ impl Reader<'_, '_> {
             .map_err(syntax)
     }
 
+    /// Copies the IDs of the base table (`event` or `object`) into the
+    /// temporary table `sorted_<base>`, which finds them by type and ID.
+    ///
+    /// The file may have no index on them. A log can have hundreds of types,
+    /// and each one would read the whole base table. The copy does not change
+    /// the file, and no type table can have its name.
+    fn sort_ids(&self, base: &str) -> Result {
+        let sql = format!(
+            "CREATE TEMP TABLE sorted_{base} (ocel_type TEXT, ocel_id TEXT, position INTEGER, \
+             PRIMARY KEY (ocel_type, ocel_id, position)) WITHOUT ROWID; \
+             INSERT INTO sorted_{base} SELECT ocel_type, ocel_id, rowid FROM {base} \
+             WHERE ocel_type IS NOT NULL AND ocel_id IS NOT NULL ORDER BY 1, 2, 3;"
+        );
+        self.db.execute_batch(&sql).map_err(syntax)
+    }
+
     /// Fails if a type table has rows for IDs that are not records of
-    /// its type in the base table (`event` or `object`).
+    /// its type in the base table. Needs [`Self::sort_ids`].
     fn check_rows(&self, base: &str, t: &Type) -> Result {
         let table = quote(&t.table);
-        // SQLite collects the IDs of the subquery once. `NOT EXISTS` would scan
-        // the base table again for every row if the file has no index on its IDs.
-        // Without the checks for NULL, one NULL would hide all extra rows.
+        // The primary key finds only text, whatever type the column has.
         let extra = format!(
-            "SELECT count(*) FROM {table} WHERE ocel_id IS NULL OR ocel_id NOT IN \
-             (SELECT ocel_id FROM {base} WHERE ocel_type = ?1 AND ocel_id IS NOT NULL)"
+            "SELECT count(*) FROM {table} t WHERE NOT EXISTS \
+             (SELECT 1 FROM sorted_{base} b \
+             WHERE b.ocel_type = ?1 AND b.ocel_id = CAST(t.ocel_id AS TEXT))"
         );
         if self.count(&extra, &t.name)? > 0 {
             let detail = format!(
@@ -226,6 +241,7 @@ impl Reader<'_, '_> {
             let otype = text(row.get_ref(1).map_err(syntax)?)?;
             self.loader.add(Statement::Object { id, otype })?;
         }
+        self.sort_ids("object")?;
         // An object's values are all in its type's table, so reading the
         // tables one after another keeps their order. An object needs no
         // row: it may have no values.
@@ -259,14 +275,18 @@ impl Reader<'_, '_> {
     /// ties of time as in the other formats.
     fn events(&mut self, types: &[Type]) -> Result {
         let db = self.db;
+        self.sort_ids("event")?;
         for t in types {
             self.check_rows("event", t)?;
         }
         let mut statements = Vec::new();
         for t in types {
+            // SQLite keeps the order of tables around a CROSS JOIN, so it looks
+            // up each row of the type in the sorted IDs and not the reverse.
             let sql = format!(
-                "SELECT {} FROM event b JOIN {} t ON t.ocel_id = b.ocel_id \
-                 WHERE b.ocel_type = ?1 ORDER BY b.rowid",
+                "SELECT {} FROM {} t CROSS JOIN sorted_event b \
+                 ON b.ocel_type = ?1 AND b.ocel_id = CAST(t.ocel_id AS TEXT) \
+                 ORDER BY b.position",
                 columns(t, "t"),
                 quote(&t.table)
             );
