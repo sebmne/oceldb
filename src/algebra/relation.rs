@@ -5,6 +5,9 @@ use rapidhash::RapidHashSet;
 use super::select::Each;
 use super::{Func, Interval, Key, Selection, Set};
 
+/// The most pairs that a step should lead to at once, about 2 MB.
+const MOST_PAIRS: usize = 1 << 18;
+
 /// A relation `r ⊆ W × X`: the elements of `X` that each start in `W`
 /// reaches.
 pub(crate) struct Relation<W, X> {
@@ -30,6 +33,22 @@ impl<W, X> Relation<W, X> {
             let pairs: Vec<_> = graph.by_ref().take(1024).collect();
             (!pairs.is_empty()).then_some(Self { pairs })
         })
+    }
+
+    /// Cuts off the last starts if a step would lead to too many pairs. It
+    /// leads from each `x` to `size(x)` elements. The first start always
+    /// stays, because on its own it reaches each element only once.
+    pub(crate) fn cut(&mut self, size: impl Fn(Key<X>) -> usize) -> Option<Self> {
+        let (mut total, mut end) = (0, 0);
+        for group in self.pairs.chunk_by(|a, b| a.0 == b.0) {
+            total += group.iter().map(|&(_, x)| size(x)).sum::<usize>();
+            if total > MOST_PAIRS && end > 0 {
+                let pairs = self.pairs.split_off(end);
+                return Some(Self { pairs });
+            }
+            end += group.len();
+        }
+        None
     }
 
     pub(crate) fn as_slice(&self) -> &[(Key<W>, Key<X>)] {

@@ -37,6 +37,9 @@ pub(crate) enum Test<'a> {
     /// The record is at the end of this route. This is a path from the
     /// record to anything, followed from its end.
     Reached(Route<'a>),
+    /// Whether only one record leads to this one along the route (`true`), or
+    /// several (`false`). This is a path followed from its end as well.
+    Single(Route<'a>, bool),
     /// The path from the record at this depth reaches an event in time.
     InTime(usize, Nearest<'a>),
     /// The path from the record at this depth reaches a number of records
@@ -167,6 +170,10 @@ impl<'a> Context<'a> {
                 return self.not(self.new_check(test, reads));
             }
             (1, usize::MAX) if !route.is_open() => return (Test::Reached(route.reverse()), start),
+            // The first and the last record already tell one from several.
+            (1, 1) | (2, usize::MAX) if !route.is_open() => {
+                return (Test::Single(route.reverse(), max == 1), start);
+            }
             (1, usize::MAX) => match route.split_at_time() {
                 Ok((path, bound, after)) => {
                     let reads = start | bound.outer.reads();

@@ -84,7 +84,60 @@ impl Records for Reached {
 impl<'a> Route<'a> {
     /// `outer` are the rows that the route started from.
     fn follow<R: Records>(&self, starts: R, log: &'a Log, outer: &Rows<'_>) -> R {
-        self.moves.iter().fold(starts, |records, step| match step {
+        let steps = self.moves.iter();
+        steps.fold(starts, |records, step| step.follow(records, log, outer))
+    }
+
+    /// All records of the kind that the route starts from.
+    pub(super) fn starts(&self, log: &Log) -> Set<Row> {
+        self.start.all(log).all()
+    }
+
+    /// The records that the route reaches from any start.
+    pub(super) fn ends(&self, log: &'a Log) -> Set<Row> {
+        self.follow(self.starts(log), log, &Rows::none())
+    }
+
+    /// The highest rank of the starts that lead to each record.
+    pub(super) fn highest(&self, starts: Ranks<Row>, log: &'a Log) -> Ranks<Row> {
+        self.follow(starts, log, &Rows::none())
+    }
+
+    /// The records that the route reaches from each row, in blocks. It
+    /// starts at the record at this depth.
+    ///
+    /// A block is divided before a step that would make it too large.
+    pub(super) fn follow_each(
+        &self,
+        rows: &Rows<'_>,
+        depth: usize,
+        log: &'a Log,
+    ) -> impl Iterator<Item = Reached> {
+        let starts = rows.iter().map(move |row| (row, rows.record(depth, row)));
+        let mut blocks = Relation::blocks(starts);
+        // Blocks on their way, each with the number of its next step.
+        let mut waiting = Vec::new();
+        std::iter::from_fn(move || {
+            loop {
+                let (at, mut block) = match waiting.pop() {
+                    Some(next) => next,
+                    None => (0, blocks.next()?),
+                };
+                let Some(step) = self.moves.get(at) else {
+                    return Some(block);
+                };
+                let rest = step.cut(&mut block, log);
+                waiting.extend(rest.map(|rest| (at, rest)));
+                waiting.push((at + 1, step.follow(block, log, rows)));
+            }
+        })
+    }
+}
+
+impl<'a> Move<'a> {
+    /// `outer` are the rows that the route started from.
+    fn follow<R: Records>(&self, records: R, log: &'a Log, outer: &Rows<'_>) -> R {
+        match self {
             Move::Preimage(end) => function(log, *end).preimage(&records),
             Move::Image(end) => function(log, *end).image(&records),
             Move::Keep(check, _) if !check.is_open() => records.within(&check.known(log).yes),
@@ -100,29 +153,21 @@ impl<'a> Route<'a> {
                 let step = |starts: Reached, rows: &Rows<'_>| route.follow(starts, log, rows);
                 records.closure(*max, |records| records.each(outer, step))
             }
-        })
+        }
     }
 
-    /// The records that the route reaches from any start.
-    pub(super) fn ends(&self, log: &'a Log) -> Set<Row> {
-        self.follow(self.start.all(log).all(), log, &Rows::none())
-    }
-
-    /// The highest rank of the starts that lead to each record.
-    pub(super) fn highest(&self, starts: Ranks<Row>, log: &'a Log) -> Ranks<Row> {
-        self.follow(starts, log, &Rows::none())
-    }
-
-    /// The records that the route reaches from each row, in blocks. It
-    /// starts at the record at this depth.
-    pub(super) fn follow_each(
-        &self,
-        rows: &Rows<'_>,
-        depth: usize,
-        log: &'a Log,
-    ) -> impl Iterator<Item = Reached> {
-        let starts = rows.iter().map(move |row| (row, rows.record(depth, row)));
-        Relation::blocks(starts).map(move |block| self.follow(block, log, rows))
+    /// Cuts off the last starts of a block if this step could make it too
+    /// large.
+    fn cut(&self, block: &mut Reached, log: &Log) -> Option<Reached> {
+        let end = match self {
+            Move::Preimage(end) => *end,
+            Move::LinksInTime(_) => End::Object,
+            // Each record can lead to every object.
+            Move::Repeat(..) => return block.cut(|_| log.objects.len()),
+            Move::Image(_) | Move::Keep(..) => return None,
+        };
+        let f = function(log, end);
+        block.cut(|record| f.fibre(record).len())
     }
 }
 

@@ -55,6 +55,17 @@ impl<'a> Check<'a> {
                 Truth::of(all, |row| Some(value.read(log, rows, row)?.is_none()))
             }
             Test::Reached(route) => Truth::member(route.ends(log)),
+            Test::Single(route, is_single) => {
+                let starts = route.starts(log);
+                let count = starts.whole().len() as u32;
+                let last = route.highest(Ranks::of(&starts, |x| x.pos() + 1), log);
+                let first = route.highest(Ranks::of(&starts, |x| count - x.pos()), log);
+                let answer = |row| {
+                    let (last, first) = last.get(row).zip(first.get(row))?;
+                    Some((last - 1 == count - first) == *is_single)
+                };
+                Truth::member(all.such_that(|row| answer(row) == Some(true)))
+            }
             Test::InTime(depth, nearest) => {
                 let answer = |row| nearest.is_in_time(rows, row, *depth, log);
                 Truth::of(all, |row| Some(answer(row)))
