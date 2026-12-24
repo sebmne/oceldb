@@ -1,4 +1,4 @@
-//! The JSON importer against the rules of docs/import.md.
+//! The JSON importer against the rules of docs/api.md.
 
 use std::fs;
 use std::path::PathBuf;

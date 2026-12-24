@@ -1,5 +1,5 @@
-//! The operations against their definitions, and the examples of
-//! `docs/ocel.md`.
+//! The operations against their definitions, and a small log on which each
+//! result can be checked by hand.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -279,8 +279,8 @@ fn sets_of_different_logs_do_not_combine() {
     let _ = Interval::<X>::first(1).all() & &Interval::first(2).all();
 }
 
-/// Two picks and a shipment. The second pick has the five links of the
-/// example in `docs/ocel.md`. A crate contains `i1`, which contains `i2`.
+/// Two picks and a shipment. The second pick has five links, two of them
+/// identical. A crate contains `i1`, which contains `i2`.
 fn example() -> OCEL {
     let time = Timestamp::from_unix_micros;
     let (paid, open) = (Value::String("paid"), Value::String("open"));

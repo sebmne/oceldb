@@ -7,7 +7,7 @@
 //! All readers apply the same rules to declarations, values and references.
 //! [`Issue::rejects`] distinguishes failures from warnings. A successful
 //! import can still report corrections, precision loss or repeated records.
-//! See `docs/import.md` in the repository for the complete policy.
+//! See `docs/api.md` in the repository for the complete policy.
 //!
 //! # Case-centric logs
 //!

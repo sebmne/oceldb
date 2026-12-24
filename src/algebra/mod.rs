@@ -1,4 +1,4 @@
-//! The mathematics of `docs/ocel.md`, written in Rust.
+//! The mathematics of `docs/foundations.md`, written in Rust.
 //!
 //! A [`Log`] is a collection of sets and functions between them. All code
 //! above this module works with these few words:

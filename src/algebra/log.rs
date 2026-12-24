@@ -1,4 +1,4 @@
-//! The log `(A, T, E, O, L, R, F_E, F_O, V, H, Φ, Δ)` of `docs/ocel.md`.
+//! The sets and functions of a log, section 2 of `docs/foundations.md`.
 
 use std::io;
 use std::path::Path;
@@ -25,7 +25,7 @@ pub(crate) struct Log {
     pub(crate) qualifiers: Interval<Q>,
     pub(crate) assignments: Interval<H>,
 
-    // Φ, the functions between them.
+    // The functions between them.
     pub(crate) activity: Func<E, A>,
     pub(crate) otype: Monotone<O, T>,
     pub(crate) event: Monotone<L, E>,
@@ -37,7 +37,7 @@ pub(crate) struct Log {
     pub(crate) for_object: Data<H, Key<O>>,
     pub(crate) object_field: Monotone<H, FO>,
 
-    // Δ, the functions into plain values.
+    // The functions into the data domains.
     pub(crate) event_id: Names<E>,
     pub(crate) object_id: Names<O>,
     pub(crate) activity_name: Names<A>,

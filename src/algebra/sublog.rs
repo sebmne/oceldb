@@ -1,4 +1,4 @@
-//! A part of a log, `docs/ocel.md#restricting-a-log`.
+//! A part of a log, `docs/foundations.md#7-sublogs-and-filters`.
 
 use super::{E, L, Log, O, R, Set};
 

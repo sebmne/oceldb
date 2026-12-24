@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Cases, resources, roles and groups become objects, see the section on XES
-//! in `docs/import.md`. XES declares no attributes, so a first pass collects
+//! in `docs/api.md`. XES declares no attributes, so a first pass collects
 //! them with their types, and a second one reads the records.
 
 use std::collections::HashMap;

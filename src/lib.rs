@@ -101,7 +101,7 @@
 //   store/      the files of a log: columns, texts, name indexes, and
 //               build/, the only code that writes them (sorting on disk
 //               past its limit)
-//   algebra/    the mathematics of docs/ocel.md on top of these files. Log
+//   algebra/    the mathematics of docs/foundations.md on top of these files. Log
 //               holds all sets and functions, and image, preimage and set
 //               algebra work with them
 //   api/        the handles, one file per kind of record
@@ -151,7 +151,7 @@ pub use value::{DataType, EffectiveTime, Timestamp, Value};
 #[doc(hidden)]
 pub use ocel::OCEL as Ocel;
 
-// The examples in the README and the API contract are compiled and run.
+// The examples in the README and the documentation are compiled and run.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
@@ -159,3 +159,7 @@ struct ReadmeExamples;
 #[cfg(doctest)]
 #[doc = include_str!("../docs/api.md")]
 struct ApiExamples;
+
+#[cfg(doctest)]
+#[doc = include_str!("../docs/storage.md")]
+struct StorageExamples;

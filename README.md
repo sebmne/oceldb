@@ -10,7 +10,7 @@ as they were when the shipment left.
 Logs are immutable. Memory-mapped columns and on-disk sorting let you work
 with logs larger than RAM.
 
-[Quick start](#quick-start) · [Worked example](#was-the-order-paid-when-the-item-shipped) · [Large logs](#large-logs-and-persistent-stores) · [API guide](docs/api.md) · [Data model](docs/ocel.md)
+[Quick start](#quick-start) · [Worked example](#was-the-order-paid-when-the-item-shipped) · [Large logs](#large-logs-and-persistent-stores) · [API guide](docs/api.md) · [Foundations](docs/foundations.md)
 
 ## Quick start
 
@@ -150,7 +150,7 @@ with `OCEL::importer().case_type("loan")`. The default is `case`.
 
 For JSON and XML, place both type lists before the records. Interleaving
 type lists and records can currently trigger a false duplicate-ID error.
-See the [import and export guide](docs/import.md) for validation rules,
+See the [import and export rules](docs/api.md#import-and-export-files) for validation rules,
 warnings, and how initial values are encoded.
 
 ## API rules
@@ -162,14 +162,14 @@ warnings, and how initial values are encoded.
 | Iterate over events | `ocel.events()`, `activity.events()` | Events follow time order. Ties preserve insertion order. |
 | Follow event links | `event.links()`, `object.links()` | Each occurrence keeps its qualifier. Repeated links count separately. |
 | Traverse object relations | `object.relations(direction)` | Incoming and outgoing traversals preserve the original source and target. |
-| [Query linked objects](docs/api.md#shortcuts-for-filters-and-navigation) | `Query::new(&ocel).events().with_activity("ship").objects_via("item")` | Follow links qualified as `item` from shipments to distinct objects. |
-| [Repeat an object path](docs/api.md#bounded-reachability) | `orders.reachable(3, \|o\| o.targets_via("contains"))` | Visit distinct objects through one to three containment relations. |
-| [Filter by cardinality](docs/api.md#cardinality-filters) | `orders.filter(\|o\| o.events().with_activity("pay").exactly(1))` | Keep orders with one distinct payment event. |
-| [Keep an earlier record](docs/api.md#retaining-roles-with-bind) | `orders.bind("order").events()` | Return each order with each of its events. Use `binding::object("order")` to read the order in later filters. |
-| [Include attributes in Arrow](docs/api.md#including-attributes-in-arrow-results) | `.bind(payment.include("amount"))`, `.bind(order.include_at("status", payment.time()))` | Append `payment.amount` and the order's status at payment time as `order.status`. |
-| Read [query results](docs/api.md#collecting-an-arrow-batch) | `orders.collect()?` | Return one Arrow batch. The rows have no particular order. |
-| [Reduce a log](docs/api.md#building-a-sublog-filter) | `Filter::new(&ocel).keep_activities(["ship"]).collect()?` | Create an independent OCEL with the shipments and the objects connected to them or to each other. |
-| [Filter by attributes](docs/api.md#attribute-filters) | `e.value("amount").gt(100.0)`, `o.value_at("status", e.time()).eq("open")` | Use a typed selector such as `field::float("amount")` for names with multiple types. |
+| [Query linked objects](docs/api.md#shortcuts) | `Query::new(&ocel).events().with_activity("ship").objects_via("item")` | Follow links qualified as `item` from shipments to distinct objects. |
+| [Repeat an object path](docs/api.md#repeated-steps) | `orders.reachable(3, \|o\| o.targets_via("contains"))` | Visit distinct objects through one to three containment relations. |
+| [Filter by cardinality](docs/api.md#paths-in-conditions) | `orders.filter(\|o\| o.events().with_activity("pay").exactly(1))` | Keep orders with one distinct payment event. |
+| [Keep an earlier record](docs/api.md#keep-earlier-records) | `orders.bind("order").events()` | Return each order with each of its events. Use `binding::object("order")` to read the order in later filters. |
+| [Include attributes in Arrow](docs/api.md#keep-earlier-records) | `.bind(payment.include("amount"))`, `.bind(order.include_at("status", payment.time()))` | Append `payment.amount` and the order's status at payment time as `order.status`. |
+| Read [query results](docs/api.md#results) | `orders.collect()?` | Return one Arrow batch. The rows have no particular order. |
+| [Reduce a log](docs/api.md#reduce-a-log) | `Filter::new(&ocel).keep_activities(["ship"]).collect()?` | Create an independent OCEL with the shipments and the objects connected to them or to each other. |
+| [Filter by attributes](docs/api.md#fields-in-conditions) | `e.value("amount").gt(100.0)`, `o.value_at("status", e.time()).eq("open")` | Use a typed selector such as `field::float("amount")` for names with multiple types. |
 | Read an attribute | `event.value(name)`, `object.value_at(name, time)` | An unset field returns `Ok(None)`. An undeclared field returns `Err(FieldError::Undeclared(_))`. |
 
 Record handles borrow the log. You can read an `OCEL` from multiple threads.
@@ -185,11 +185,9 @@ cargo test --locked --all-features
 cargo doc --locked --all-features --no-deps --open
 ```
 
-- [Rust API guide](docs/api.md) covers record access, graph queries and filters.
-- [OCEL model](docs/ocel.md) defines record identity, ordering, and the attributed C-set.
-- [Query algebra](docs/algebra.md) explains how selections and walks count results.
-- [Query and filter roadmap](docs/roadmap.md) tracks implemented features and open questions.
-- [Storage layout](src/store/mod.rs) describes the columns and reverse indexes.
+- [Rust API](docs/api.md) describes how to create, read, query, reduce and exchange logs.
+- [Storage format](docs/storage.md) specifies the files of a store and the reasons for their layout.
+- [Mathematical foundations](docs/foundations.md) defines logs, queries and filters.
 
 ## License
 

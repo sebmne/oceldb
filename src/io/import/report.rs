@@ -77,7 +77,7 @@ pub enum Issue {
 }
 
 impl Issue {
-    /// Returns the issue's code, as used in `docs/import.md`.
+    /// Returns the issue's code, as used in `docs/api.md`.
     pub const fn code(self) -> &'static str {
         match self {
             Self::Syntax => "syntax",
