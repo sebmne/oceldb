@@ -1,4 +1,4 @@
-//! Read OCEL 2.0 SQLite tables into the shared import rules.
+//! Translate the tables of an OCEL 2.0 SQLite database into statements.
 //!
 //! ```text
 //! event_map_type(ocel_type, ocel_type_map)      one row per event type
@@ -16,8 +16,7 @@
 //!
 //! Each non-NULL attribute cell in `object_<map>` contributes one
 //! assignment at the row's time. Empty text is a value. NULL leaves a
-//! field unchanged. The shared rules apply the configured epoch policy
-//! regardless of the contents of `ocel_changed_field`.
+//! field unchanged. The contents of `ocel_changed_field` do not matter.
 //! Times without zone are UTC, as SQLite's date functions read them.
 //!
 //! Rows are read in `rowid` order, so the file's order breaks ties, as
@@ -29,15 +28,14 @@ use std::path::Path;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row};
 
-use super::report::ImportError;
-use super::rules::{Kind, Raw, Rules};
+use crate::io::loader::Loader;
+use crate::io::report::{ImportError, Issue, Result};
 use crate::io::sql_quote as quote;
+use crate::io::statement::{Kind, Raw, Statement};
 
-type Result<T = ()> = std::result::Result<T, ImportError>;
-
-/// Classifies database access and schema failures as source format errors.
+/// Failures to access the database count as errors of the file as well.
 fn syntax(error: impl std::fmt::Display) -> ImportError {
-    Rules::syntax(error.to_string())
+    ImportError::syntax(error)
 }
 
 /// The tables every log has, besides one per type.
@@ -50,12 +48,12 @@ const TABLES: [&str; 6] = [
     "object_object",
 ];
 
-/// Reads the SQLite database at `path` into `rules`.
-pub(super) fn read_file(path: &Path, rules: &mut Rules) -> Result {
+/// Reads a log from the SQLite database at `path`.
+pub(super) fn read(path: &Path, loader: &mut Loader) -> Result {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(path, flags).map_err(syntax)?;
-    rules.zoneless_times_are_utc();
-    let mut reader = Reader { db: &db, rules };
+    loader.zoneless_times_are_utc();
+    let mut reader = Reader { db: &db, loader };
     reader.check_tables()?;
     let events = reader.declare(Kind::Event)?;
     let objects = reader.declare(Kind::Object)?;
@@ -65,13 +63,21 @@ pub(super) fn read_file(path: &Path, rules: &mut Rules) -> Result {
         "event_object",
         "ocel_event_id",
         "ocel_object_id",
-        |r, a, b, q| r.link(a, b, q),
+        |event, object, qualifier| Statement::Link {
+            event,
+            object,
+            qualifier,
+        },
     )?;
     reader.edges(
         "object_object",
         "ocel_source_id",
         "ocel_target_id",
-        |r, a, b, q| r.relation(a, b, q),
+        |source, target, qualifier| Statement::Relation {
+            source,
+            target,
+            qualifier,
+        },
     )
 }
 
@@ -82,10 +88,10 @@ struct Type {
     attributes: Vec<String>,
 }
 
-/// Streams rows from a read-only database into the shared import rules.
-struct Reader<'a, 'r> {
+/// Reads the tables of a read-only database row by row.
+struct Reader<'a, 'l> {
     db: &'a Connection,
-    rules: &'r mut Rules,
+    loader: &'l mut Loader,
 }
 
 impl Reader<'_, '_> {
@@ -109,7 +115,8 @@ impl Reader<'_, '_> {
                 || maps.contains(table)
                 || table.starts_with("sqlite_");
             if !known {
-                self.rules.unknown(&format!("table {table:?}"))?;
+                self.loader
+                    .issue(Issue::UnknownContent, || format!("table {table:?}"))?;
             }
         }
         Ok(())
@@ -145,7 +152,7 @@ impl Reader<'_, '_> {
         while let Some(row) = rows.next().map_err(syntax)? {
             let name: String = row.get(0).map_err(syntax)?;
             let table = format!("{prefix}{}", row.get::<_, String>(1).map_err(syntax)?);
-            self.rules.declare_type(kind, &name)?;
+            self.loader.add(Statement::Type { kind, name: &name })?;
             let sql = "SELECT name, type FROM pragma_table_info(?1) ORDER BY cid";
             let mut columns = self.db.prepare(sql).map_err(syntax)?;
             let mut cols = columns.query([&table]).map_err(syntax)?;
@@ -158,8 +165,12 @@ impl Reader<'_, '_> {
                     continue;
                 }
                 let declared: String = col.get(1).map_err(syntax)?;
-                self.rules
-                    .declare_attribute(kind, &name, &column, data_type(&declared))?;
+                self.loader.add(Statement::Attribute {
+                    kind,
+                    owner: &name,
+                    name: &column,
+                    data_type: data_type(&declared),
+                })?;
                 attributes.push(column);
             }
             if !found {
@@ -210,7 +221,7 @@ impl Reader<'_, '_> {
         while let Some(row) = rows.next().map_err(syntax)? {
             let id = text(row.get_ref(0).map_err(syntax)?)?;
             let otype = text(row.get_ref(1).map_err(syntax)?)?;
-            self.rules.object(id, otype)?;
+            self.loader.add(Statement::Object { id, otype })?;
         }
         // An object's values are all in its type's table, so reading the
         // tables one after another keeps their order. An object needs no
@@ -227,8 +238,13 @@ impl Reader<'_, '_> {
             while let Some(r) = rows.next().map_err(syntax)? {
                 let (id, time) = id_and_time(r)?;
                 cells(r, t, |name, value| {
-                    self.rules
-                        .object_value(id, &t.name, name, Some(time), value)
+                    self.loader.add(Statement::ObjectValue {
+                        object: id,
+                        otype: &t.name,
+                        name,
+                        time: Some(time),
+                        value,
+                    })
                 })?;
             }
         }
@@ -282,9 +298,14 @@ impl Reader<'_, '_> {
                 return Err(syntax(format!("event {id:?} has no row in {table}")));
             };
             let (_, time) = id_and_time(r)?;
-            self.rules.event(id, activity, time)?;
+            self.loader.add(Statement::Event { id, activity, time })?;
             cells(r, t, |name, value| {
-                self.rules.event_value(id, activity, name, value)
+                self.loader.add(Statement::EventValue {
+                    event: id,
+                    activity,
+                    name,
+                    value,
+                })
             })?;
         }
         Ok(())
@@ -292,14 +313,15 @@ impl Reader<'_, '_> {
 
     /// Visits each edge in row order, preserving repeated occurrences.
     ///
-    /// The caller supplies fixed schema identifiers. A NULL qualifier becomes
-    /// `None` and an empty string remains `Some("")`.
+    /// The caller supplies fixed schema identifiers, and `statement` makes one
+    /// from the two ends and the qualifier. A NULL qualifier becomes `None`
+    /// and an empty string remains `Some("")`.
     fn edges(
         &mut self,
         table: &str,
         from: &str,
         to: &str,
-        mut f: impl FnMut(&mut Rules, &str, &str, Option<&str>) -> Result,
+        statement: for<'s> fn(&'s str, &'s str, Option<&'s str>) -> Statement<'s>,
     ) -> Result {
         let sql = format!("SELECT {from}, {to}, ocel_qualifier FROM {table} ORDER BY rowid");
         let mut stmt = self.db.prepare(&sql).map_err(syntax)?;
@@ -311,7 +333,7 @@ impl Reader<'_, '_> {
                 ValueRef::Null => None,
                 v => Some(text(v)?),
             };
-            f(self.rules, a, b, q)?;
+            self.loader.add(statement(a, b, q))?;
         }
         Ok(())
     }
@@ -358,7 +380,7 @@ fn text(value: ValueRef<'_>) -> Result<&str> {
     }
 }
 
-/// Maps a declared SQL type to the name used by the shared import rules.
+/// Maps a declared SQL type to the name that OCEL 2.0 uses.
 ///
 /// Match substrings in order, ignoring ASCII case. Boolean and temporal
 /// declarations take precedence over integer, text and real affinities.

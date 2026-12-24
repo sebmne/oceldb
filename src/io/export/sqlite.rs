@@ -19,8 +19,9 @@ use std::path::Path;
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, Statement, params_from_iter};
 
+use super::written;
 use crate::io::sql_quote as quote;
-use crate::{DataType, Direction, EffectiveTime, Fields, OCEL, Timestamp, Value};
+use crate::{DataType, Direction, EffectiveTime, Fields, OCEL, Value};
 
 /// Keeps the database error as the source of the export I/O error.
 fn io_error(error: rusqlite::Error) -> std::io::Error {
@@ -113,19 +114,15 @@ fn write_db(ocel: &OCEL, path: &Path) -> rusqlite::Result<()> {
             if initial.iter().any(|c| *c != Sql::Null) {
                 cells.clear();
                 cells.push(Sql::Text(o.id().to_owned()));
-                cells.push(Sql::Text(time(0)));
+                cells.push(Sql::Text(written(EffectiveTime::Initial).to_string()));
                 cells.extend(initial);
                 cells.push(Sql::Null);
                 insert.execute(params_from_iter(cells.iter()))?;
             }
             for (i, at, v) in rest {
-                let micros = match at {
-                    EffectiveTime::Initial => 0,
-                    EffectiveTime::At(t) => t.as_unix_micros(),
-                };
                 cells.clear();
                 cells.push(Sql::Text(o.id().to_owned()));
-                cells.push(Sql::Text(time(micros)));
+                cells.push(Sql::Text(written(at).to_string()));
                 cells.extend((0..fields.len()).map(|j| if j == i { sql(v) } else { Sql::Null }));
                 cells.push(Sql::Text(fields[i].name().to_owned()));
                 insert.execute(params_from_iter(cells.iter()))?;
@@ -157,7 +154,7 @@ fn write_db(ocel: &OCEL, path: &Path) -> rusqlite::Result<()> {
             let Some(insert) = insert else { continue };
             cells.clear();
             cells.push(Sql::Text(e.id().to_owned()));
-            cells.push(Sql::Text(time(e.time().as_unix_micros())));
+            cells.push(Sql::Text(e.time().to_string()));
             for field in a.fields() {
                 let value = e.value(field).ok().flatten();
                 cells.push(value.map_or(Sql::Null, sql));
@@ -195,11 +192,6 @@ fn create(db: &Connection, table: &str, fields: Fields<'_>, object: bool) -> rus
     ))
 }
 
-/// Formats a timestamp as UTC text for the OCEL time columns.
-fn time(micros: i64) -> String {
-    Timestamp::from_unix_micros(micros).to_string()
-}
-
 /// Encodes one scalar, using text for NaN so SQLite cannot turn it into NULL.
 fn sql(value: Value<'_>) -> Sql {
     match value {
@@ -209,7 +201,7 @@ fn sql(value: Value<'_>) -> Sql {
         Value::Float(f) => Sql::Real(f),
         Value::Boolean(b) => Sql::Integer(i64::from(b)),
         Value::String(s) => Sql::Text(s.to_owned()),
-        Value::Time(t) => Sql::Text(time(t.as_unix_micros())),
+        Value::Time(t) => Sql::Text(t.to_string()),
     }
 }
 

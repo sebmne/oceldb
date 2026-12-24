@@ -924,9 +924,9 @@ The following is allowed and causes no warning.
 - SQLite files can contain times without a zone, which count as UTC. The data
   type of an attribute follows from the declared type of its column.
 
-Keep the file unchanged during the import. In JSON and XML files, place both
-lists of types before the events and objects. A file with a type list between
-the two can fail with `duplicate-id` although its IDs are unique.
+Keep the file unchanged during the import. The lists of a JSON or XML file can
+have any order. The import is fastest if both lists of types come before the
+events and objects, because it reads the file twice otherwise.
 
 ### XES logs
 

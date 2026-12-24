@@ -11,7 +11,8 @@
 
 use std::io::{self, Write};
 
-use crate::{Direction, EffectiveTime, Fields, OCEL, Timestamp, Value};
+use super::written;
+use crate::{Direction, Fields, OCEL, Timestamp, Value};
 
 /// Streams the log in store order, including empty declarations and repeated edges.
 pub(super) fn write(ocel: &OCEL, out: impl Write) -> io::Result<()> {
@@ -37,11 +38,7 @@ pub(super) fn write(ocel: &OCEL, out: impl Write) -> io::Result<()> {
                 w.raw("<attribute name=\"")?;
                 w.escaped(field.name(), true)?;
                 w.raw("\" time=\"")?;
-                let micros = match at {
-                    EffectiveTime::Initial => 0,
-                    EffectiveTime::At(t) => t.as_unix_micros(),
-                };
-                w.time(micros)?;
+                w.time(written(at))?;
                 w.raw("\">")?;
                 w.value(value)?;
                 w.raw("</attribute>")?;
@@ -60,7 +57,7 @@ pub(super) fn write(ocel: &OCEL, out: impl Write) -> io::Result<()> {
         w.raw("\" type=\"")?;
         w.escaped(e.activity().name(), true)?;
         w.raw("\" time=\"")?;
-        w.time(e.time().as_unix_micros())?;
+        w.time(e.time())?;
         w.raw("\"><attributes>")?;
         for (field, value) in e.values() {
             w.raw("<attribute name=\"")?;
@@ -112,9 +109,8 @@ impl<W: Write> Writer<W> {
         self.raw(rest)
     }
 
-    /// Formats a signed count of microseconds as a UTC timestamp.
-    fn time(&mut self, micros: i64) -> io::Result<()> {
-        write!(self.out, "{}", Timestamp::from_unix_micros(micros))
+    fn time(&mut self, time: Timestamp) -> io::Result<()> {
+        write!(self.out, "{time}")
     }
 
     /// Formats an assignment as XML character data using the declared scalar representation.
@@ -125,7 +121,7 @@ impl<W: Write> Writer<W> {
             Value::Float(f) => write!(self.out, "{f:?}"),
             Value::Boolean(b) => write!(self.out, "{b}"),
             Value::String(s) => self.escaped(s, false),
-            Value::Time(t) => self.time(t.as_unix_micros()),
+            Value::Time(t) => self.time(t),
         }
     }
 

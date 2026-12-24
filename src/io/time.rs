@@ -1,4 +1,4 @@
-//! Parse timestamps from every exchange format.
+//! Parse the timestamps of every exchange format.
 //!
 //! All accepted forms use the proleptic Gregorian calendar.
 //!
@@ -19,17 +19,17 @@
 
 /// A parsed timestamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Parsed {
+pub(super) struct Parsed {
     /// Microseconds since the Unix epoch, UTC.
-    pub(crate) micros: i64,
+    pub(super) micros: i64,
     /// The text named a zone.
-    pub(crate) zoned: bool,
+    pub(super) zoned: bool,
     /// Nonzero digits beyond microseconds were cut off.
-    pub(crate) truncated: bool,
+    pub(super) truncated: bool,
 }
 
 /// Parses a timestamp, or returns `None` if the text is not one.
-pub(crate) fn parse(text: &str) -> Option<Parsed> {
+pub(super) fn parse(text: &str) -> Option<Parsed> {
     let mut s = Scanner(text.as_bytes());
     let year = s.year()?;
     s.byte(b'-')?;
@@ -183,7 +183,7 @@ fn days_in_month(year: i64, month: u32) -> u32 {
 }
 
 /// Days since 1970-01-01 (Howard Hinnant's algorithm).
-pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;

@@ -50,12 +50,8 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-#[cfg(feature = "xml")]
-mod elements;
 #[cfg(feature = "json")]
 mod json;
-mod report;
-mod rules;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 #[cfg(feature = "xml")]
@@ -65,27 +61,22 @@ mod xml;
 
 use std::path::Path;
 
-pub use report::{ImportError, Issue, Report, Warning};
-use rules::Rules;
-
 use super::Format;
-use crate::{OCEL, OCELBuilder};
+use super::loader::Loader;
+pub use super::report::{ImportError, Issue, Report, Warning};
+use crate::OCEL;
+#[cfg(any(feature = "json", feature = "xml"))]
+use crate::store::Mapped;
 
 /// Configures how OCEL 2.0 and XES files become [`OCEL`] logs.
 ///
 /// Reuse an importer across files. Each import starts with an empty builder
 /// and a fresh [`Report`]. The [file extension](crate::io) determines the reader.
 ///
-/// Keep the input file unchanged throughout the call. JSON and XML readers
-/// map the input and may revisit it when records precede declarations.
-/// SQLite imports read tables from a read-only connection.
-///
-/// # Section order in JSON and XML
-///
-/// Place both type lists before the objects and events.
-/// If one record section precedes the declarations and the other follows
-/// them, the current reader visits the later section twice. This can
-/// produce [`Issue::DuplicateId`] even when all IDs in the file are unique.
+/// Keep the input file unchanged throughout the call. JSON and XML files are
+/// mapped, not loaded, so they may be larger than memory. They are read a
+/// second time if records precede the declarations. SQLite imports read
+/// tables from a read-only connection.
 ///
 /// # Examples
 ///
@@ -133,7 +124,7 @@ impl Importer {
     /// The default is 1 GiB and the minimum is 1 MiB. The budget governs
     /// sorting and spilling. Catalogues, parser buffers, mapped pages and
     /// database caches can consume additional memory. See
-    /// [`OCELBuilder::memory_limit`].
+    /// [`OCELBuilder::memory_limit`](crate::OCELBuilder::memory_limit).
     pub fn memory_limit(mut self, bytes: usize) -> Self {
         self.memory = Some(bytes);
         self
@@ -193,10 +184,7 @@ impl Importer {
     /// and [`ImportError::Io`] for file and store I/O failures. The SQLite
     /// reader reports database errors as [`Issue::Syntax`].
     pub fn import(&self, path: impl AsRef<Path>) -> Result<(OCEL, Report), ImportError> {
-        let (builder, mut report) = self.read(path.as_ref())?;
-        let (ocel, findings) = builder.build_reporting()?;
-        report.add_findings(findings);
-        Ok((ocel, report))
+        self.read(path.as_ref())?.finish()
     }
 
     /// Imports `path` into a new store directory and opens the resulting log.
@@ -215,40 +203,38 @@ impl Importer {
         path: impl AsRef<Path>,
         dir: impl AsRef<Path>,
     ) -> Result<(OCEL, Report), ImportError> {
-        let (builder, mut report) = self.read(path.as_ref())?;
-        let (ocel, findings) = builder.write_reporting(dir.as_ref())?;
-        report.add_findings(findings);
-        Ok((ocel, report))
+        self.read(path.as_ref())?.finish_in(dir.as_ref())
     }
 
-    /// Dispatches an enabled reader and returns its pending build and local warnings.
-    ///
-    /// Cross-record checks run when the caller finalizes the builder.
+    /// Has the reader of the format pass the content of `path` to a new loader.
     // Without format features every extension is unknown.
     #[cfg_attr(
         not(any(feature = "json", feature = "xml", feature = "sqlite")),
         allow(unreachable_code, unused_mut)
     )]
-    fn read(&self, path: &Path) -> Result<(OCELBuilder, Report), ImportError> {
+    fn read(&self, path: &Path) -> Result<Loader, ImportError> {
         let mut builder = OCEL::builder();
         if let Some(bytes) = self.memory {
             builder = builder.memory_limit(bytes);
         }
-        let mut rules = Rules::new(builder, self.epoch_is_initial);
+        let mut loader = Loader::new(builder, self.epoch_is_initial);
         let unknown = || ImportError::UnknownFormat(path.display().to_string());
         match Format::of(path).ok_or_else(unknown)? {
             #[cfg(feature = "json")]
-            Format::Json => json::read_file(path, &mut rules)?,
+            Format::Json => json::read(&Mapped::<u8>::open(path)?, &mut loader)?,
             #[cfg(feature = "xml")]
-            Format::Xml => xml::read_file(path, &mut rules)?,
+            Format::Xml => xml::read(&Mapped::<u8>::open(path)?, &mut loader)?,
             #[cfg(feature = "xml")]
-            Format::Xes => xes::read_file(path, &self.case_type, &mut rules)?,
+            Format::Xes => {
+                let bytes = Mapped::<u8>::open(path)?;
+                xes::read(&bytes, &self.case_type, &mut loader)?;
+            }
             #[cfg(feature = "sqlite")]
-            Format::Sqlite => sqlite::read_file(path, &mut rules)?,
+            Format::Sqlite => sqlite::read(path, &mut loader)?,
             // A format whose feature is off.
             #[allow(unreachable_patterns)]
             _ => return Err(unknown()),
         }
-        Ok(rules.finish())
+        Ok(loader)
     }
 }

@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::io;
+use std::result;
 
 use crate::builder::{BuildError, Findings};
 
@@ -133,7 +134,7 @@ impl fmt::Display for Issue {
 /// Warnings collected during one successful import.
 ///
 /// Each [`Issue`] has at most one [`Warning`]. Counts cover all occurrences
-/// even when the list of examples is truncated. See [`super::Importer`]
+/// even when the list of examples is truncated. See [`Importer`](super::import::Importer)
 /// for an example that inspects the report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -170,7 +171,7 @@ impl Report {
     }
 
     /// Adds what the builder found.
-    pub(crate) fn add_findings(&mut self, findings: Findings) {
+    pub(super) fn add_findings(&mut self, findings: Findings) {
         let kinds = [
             (Issue::SharedId, findings.shared_ids),
             (Issue::DuplicateRelationship, findings.duplicate_edges),
@@ -190,7 +191,7 @@ impl Report {
     }
 
     /// Counts a warning and formats `example` only while the sample has room.
-    pub(crate) fn warn(&mut self, issue: Issue, example: impl FnOnce() -> String) {
+    pub(super) fn warn(&mut self, issue: Issue, example: impl FnOnce() -> String) {
         let warning = self.entry(issue);
         warning.count += 1;
         if warning.examples.len() < EXAMPLES {
@@ -238,11 +239,18 @@ pub enum ImportError {
 
 impl ImportError {
     /// Preserves the issue code and context when rejecting an input record.
-    pub(crate) fn rejected(issue: Issue, detail: impl Into<String>) -> Self {
+    pub(super) fn rejected(issue: Issue, detail: impl Into<String>) -> Self {
         Self::Rejected {
             issue,
             detail: detail.into(),
         }
+    }
+
+    /// The input is not valid in its format.
+    // Without a format feature there is no reader to report it.
+    #[allow(dead_code)]
+    pub(super) fn syntax(detail: impl fmt::Display) -> Self {
+        Self::rejected(Issue::Syntax, detail.to_string())
     }
 
     /// Returns the validation issue for [`Self::Rejected`].
@@ -274,6 +282,9 @@ impl ImportError {
         }
     }
 }
+
+/// The result of every step of an import.
+pub(super) type Result<T = ()> = result::Result<T, ImportError>;
 
 impl From<io::Error> for ImportError {
     fn from(error: io::Error) -> Self {

@@ -22,7 +22,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use super::Format;
-use crate::OCEL;
+use crate::{EffectiveTime, OCEL, Timestamp};
 
 /// Exports `ocel` using the format selected by the extension of `path`.
 ///
@@ -94,6 +94,15 @@ pub fn export(ocel: &OCEL, path: impl AsRef<Path>) -> io::Result<()> {
     };
     file.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+/// The time that an exchange file gives for an object value. OCEL 2.0 has no
+/// initial values and dates them at the Unix epoch.
+fn written(at: EffectiveTime) -> Timestamp {
+    match at {
+        EffectiveTime::Initial => Timestamp::from_unix_micros(0),
+        EffectiveTime::At(time) => time,
+    }
 }
 
 /// Separates streaming text encoders from writers that need a filesystem path.

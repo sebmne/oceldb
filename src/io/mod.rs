@@ -50,23 +50,44 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+// Layout of the source, for contributors:
+//
+//   import/       one reader per format: file -> statements
+//   statement.rs  Statement, the language of all readers
+//   loader.rs     Loader: checks the statements and builds the log
+//   report.rs     what the loader found: Issue, Report and ImportError
+//   sections.rs   the passes over a JSON or XML file
+//   elements.rs   steps through XML, for OCEL 2.0 XML and XES
+//   time.rs       parses timestamps
+//   export/       one writer per format: log -> file
+//
+// A new format needs one file in import/ or export/, an entry in Format and
+// a line in the mod.rs next to that file. Readers know neither the builder
+// nor the rules. Writers take the records from the OCEL itself, which is
+// already checked and typed.
+
 // Without a format feature, the shared parts have no reader or writer.
 #![cfg_attr(
     not(any(feature = "json", feature = "xml", feature = "sqlite")),
     allow(dead_code, unused_variables)
 )]
 
+#[cfg(feature = "xml")]
+mod elements;
 pub mod export;
 pub mod import;
-pub(crate) mod time;
+mod loader;
+mod report;
+#[cfg(any(feature = "json", feature = "xml"))]
+mod sections;
+mod statement;
+mod time;
 
 use std::path::Path;
 
-use crate::DataType;
-
 /// An exchange format, told from a file's extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Format {
+enum Format {
     /// `.json`, `.jsonocel`
     Json,
     /// `.xml`, `.xmlocel`
@@ -79,7 +100,7 @@ pub(crate) enum Format {
 
 impl Format {
     /// The format of `path`, by its extension in any case, or `None`.
-    pub(crate) fn of(path: &Path) -> Option<Self> {
+    fn of(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
             "json" | "jsonocel" => Some(Self::Json),
@@ -91,21 +112,8 @@ impl Format {
     }
 }
 
-/// The data type of an OCEL 2.0 name.
-pub(crate) fn data_type_of(name: &str) -> Option<DataType> {
-    [
-        DataType::String,
-        DataType::Integer,
-        DataType::Float,
-        DataType::Boolean,
-        DataType::Time,
-    ]
-    .into_iter()
-    .find(|&t| t.name() == name)
-}
-
 /// An SQL identifier, quoted.
 #[cfg(feature = "sqlite")]
-pub(crate) fn sql_quote(name: &str) -> String {
+fn sql_quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }

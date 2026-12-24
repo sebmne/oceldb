@@ -1,4 +1,4 @@
-//! Turn a case-centric XES log into calls to the shared import rules.
+//! Translate a case-centric XES log into statements about an object-centric one.
 //!
 //! ```text
 //! <log>
@@ -17,15 +17,14 @@
 //! them with their types, and a second one reads the records.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use quick_xml::Reader;
 
-use super::elements::{Element, Elements, Result};
-use super::report::{ImportError, Issue};
-use super::rules::{Kind, Raw, Rules};
 use crate::DataType;
-use crate::store::Mapped;
+use crate::io::elements::{Element, Elements};
+use crate::io::loader::Loader;
+use crate::io::report::{ImportError, Issue, Result};
+use crate::io::statement::{Kind, Raw, Statement};
 
 const NAME: &str = "concept:name";
 const TIME: &str = "time:timestamp";
@@ -38,22 +37,19 @@ const ORGANIZATION: [(&str, &str); 3] = [
 /// How deep attributes can be nested. Their names grow with every level.
 const MAX_DEPTH: usize = 16;
 
-/// Reads the XES file at `path` into `rules`, with cases as objects of type
-/// `case_type`. The file is mapped, not loaded, so it may be larger than
-/// memory.
-pub(super) fn read_file(path: &Path, case_type: &str, rules: &mut Rules) -> Result {
-    let bytes = Mapped::<u8>::open(path)?;
-    let mut scan = Pass::new(&bytes, Scan::new(rules));
+/// Reads a log from XES text, with cases as objects of type `case_type`.
+pub(super) fn read(xes: &[u8], case_type: &str, loader: &mut Loader) -> Result {
+    let mut scan = Pass::new(xes, Scan::new(loader));
     scan.log()?;
     let (cases, objects) = scan.sink.declare(case_type)?;
     let load = Load {
-        rules,
+        loader,
         case_type,
         cases,
         objects,
         events: HashMap::new(),
     };
-    Pass::new(&bytes, load).log()
+    Pass::new(xes, load).log()
 }
 
 /// An attribute of a case or event.
@@ -89,7 +85,7 @@ struct Recorded<'a> {
     attributes: Vec<&'a Attribute>,
 }
 
-/// One traversal of the mapped document.
+/// One traversal of the text.
 struct Pass<'a, S> {
     reader: Reader<&'a [u8]>,
     sink: S,
@@ -270,8 +266,8 @@ impl<'a, S: Sink> Pass<'a, S> {
 }
 
 /// The first pass: collects declarations and the IDs of the cases.
-struct Scan<'r> {
-    rules: &'r mut Rules,
+struct Scan<'l> {
+    loader: &'l mut Loader,
     activities: Ordered<Ordered<Declared>>,
     case: Ordered<Declared>,
     /// Which of [`ORGANIZATION`] occur.
@@ -287,10 +283,10 @@ struct Declared {
     mixed: bool,
 }
 
-impl<'r> Scan<'r> {
-    fn new(rules: &'r mut Rules) -> Self {
+impl<'l> Scan<'l> {
+    fn new(loader: &'l mut Loader) -> Self {
         Self {
-            rules,
+            loader,
             activities: Ordered::default(),
             case: Ordered::default(),
             organization: [false; 3],
@@ -301,30 +297,29 @@ impl<'r> Scan<'r> {
     /// Declares every type and attribute. Returns the IDs of the cases and
     /// the place for the other objects.
     fn declare(self, case_type: &str) -> Result<(Vec<String>, Objects)> {
-        let rules = self.rules;
+        let loader = self.loader;
         for (activity, attributes) in &self.activities.all {
-            rules.declare_type(Kind::Event, activity)?;
-            declare_attributes(rules, Kind::Event, activity, attributes)?;
+            declare_type(loader, Kind::Event, activity)?;
+            declare_attributes(loader, Kind::Event, activity, attributes)?;
         }
         if !self.names.is_empty() {
-            rules.declare_type(Kind::Object, case_type)?;
-            declare_attributes(rules, Kind::Object, case_type, &self.case)?;
+            declare_type(loader, Kind::Object, case_type)?;
+            declare_attributes(loader, Kind::Object, case_type, &self.case)?;
         }
         for ((_, otype), occurs) in ORGANIZATION.iter().zip(self.organization) {
             if occurs {
-                rules.declare_type(Kind::Object, otype)?;
-                let text = DataType::String.name();
-                rules.declare_attribute(Kind::Object, otype, NAME, text)?;
+                declare_type(loader, Kind::Object, otype)?;
+                declare_attribute(loader, Kind::Object, otype, NAME, DataType::String)?;
             }
         }
         let mut objects = Objects::default();
         let mut cases = Vec::with_capacity(self.names.len());
         for (i, name) in self.names.into_iter().enumerate() {
             cases.push(match name {
-                Some(name) => objects.unique(rules, name)?,
+                Some(name) => objects.unique(loader, name)?,
                 None => {
-                    let id = objects.unique(rules, format!("{case_type}:{}", i + 1))?;
-                    rules.issue(Issue::GeneratedId, || {
+                    let id = objects.unique(loader, format!("{case_type}:{}", i + 1))?;
+                    loader.issue(Issue::GeneratedId, || {
                         format!("case without a name: {id:?}")
                     })?;
                     id
@@ -335,17 +330,36 @@ impl<'r> Scan<'r> {
     }
 }
 
+fn declare_type(loader: &mut Loader, kind: Kind, name: &str) -> Result {
+    loader.add(Statement::Type { kind, name })
+}
+
+fn declare_attribute(
+    loader: &mut Loader,
+    kind: Kind,
+    owner: &str,
+    name: &str,
+    data_type: DataType,
+) -> Result {
+    loader.add(Statement::Attribute {
+        kind,
+        owner,
+        name,
+        data_type: data_type.name(),
+    })
+}
+
 fn declare_attributes(
-    rules: &mut Rules,
+    loader: &mut Loader,
     kind: Kind,
     owner: &str,
     attributes: &Ordered<Declared>,
 ) -> Result {
     for (name, declared) in &attributes.all {
-        let data_type = declared.data_type.name();
-        rules.declare_attribute(kind, owner, name, data_type)?;
+        let data_type = declared.data_type;
+        declare_attribute(loader, kind, owner, name, data_type)?;
         if declared.mixed {
-            rules.issue(Issue::MixedType, || {
+            loader.issue(Issue::MixedType, || {
                 format!("attribute {name:?} of {owner:?}, read as {data_type}")
             })?;
         }
@@ -396,19 +410,19 @@ impl Sink for Scan<'_> {
     }
 
     fn unsupported(&mut self, what: &str) -> Result {
-        self.rules
+        self.loader
             .issue(Issue::UnsupportedContent, || what.to_owned())
     }
 
     fn unknown(&mut self, what: &str) -> Result {
-        self.rules.unknown(what)
+        self.loader.issue(Issue::UnknownContent, || what.to_owned())
     }
 }
 
 /// The second pass: hands over the records.
-struct Load<'r> {
-    rules: &'r mut Rules,
-    case_type: &'r str,
+struct Load<'l> {
+    loader: &'l mut Loader,
+    case_type: &'l str,
     /// The ID of each case.
     cases: Vec<String>,
     objects: Objects,
@@ -420,12 +434,19 @@ impl Sink for Load<'_> {
     fn case(&mut self, trace: usize, attributes: &[Attribute]) -> Result {
         let id = &self.cases[trace];
         if attributes.is_empty() {
-            return self.rules.object(id, self.case_type);
+            return self.loader.add(Statement::Object {
+                id,
+                otype: self.case_type,
+            });
         }
         for attribute in attributes {
-            let value = Raw::Text(&attribute.value);
-            self.rules
-                .object_value(id, self.case_type, &attribute.name, None, value)?;
+            self.loader.add(Statement::ObjectValue {
+                object: id,
+                otype: self.case_type,
+                name: &attribute.name,
+                time: None,
+                value: Raw::Text(&attribute.value),
+            })?;
         }
         Ok(())
     }
@@ -444,20 +465,34 @@ impl Sink for Load<'_> {
         };
         // Unique, as the number is all that follows the last underscore.
         let id = format!("{activity}_{number}");
-        self.rules.event(&id, event.activity, event.time)?;
+        self.loader.add(Statement::Event {
+            id: &id,
+            activity,
+            time: event.time,
+        })?;
         for attribute in &event.attributes {
-            let value = Raw::Text(&attribute.value);
-            self.rules
-                .event_value(&id, event.activity, &attribute.name, value)?;
+            self.loader.add(Statement::EventValue {
+                event: &id,
+                activity,
+                name: &attribute.name,
+                value: Raw::Text(&attribute.value),
+            })?;
         }
         if let Some(trace) = trace {
-            self.rules
-                .link(&id, &self.cases[trace], Some(self.case_type))?;
+            self.loader.add(Statement::Link {
+                event: &id,
+                object: &self.cases[trace],
+                qualifier: Some(self.case_type),
+            })?;
         }
         for (i, name) in event.organization.into_iter().enumerate() {
             if let Some(name) = name {
-                let object = self.objects.named(self.rules, i, name)?;
-                self.rules.link(&id, object, Some(ORGANIZATION[i].1))?;
+                let object = self.objects.named(self.loader, i, name)?;
+                self.loader.add(Statement::Link {
+                    event: &id,
+                    object,
+                    qualifier: Some(ORGANIZATION[i].1),
+                })?;
             }
         }
         Ok(())
@@ -484,7 +519,7 @@ struct Objects {
 
 impl Objects {
     /// This ID, or if it is taken the first free one of `id#2`, `id#3`, ...
-    fn unique(&mut self, rules: &mut Rules, id: String) -> Result<String> {
+    fn unique(&mut self, loader: &mut Loader, id: String) -> Result<String> {
         let Some(mut count) = self.taken.get(&id).copied() else {
             self.taken.insert(id.clone(), 1);
             return Ok(id);
@@ -496,7 +531,7 @@ impl Objects {
                 break other;
             }
         };
-        rules.issue(Issue::GeneratedId, || {
+        loader.issue(Issue::GeneratedId, || {
             format!("{id:?} is taken, so another object is {other:?}")
         })?;
         self.taken.insert(id, count);
@@ -505,12 +540,18 @@ impl Objects {
     }
 
     /// The ID of a resource, role or group, which is created at first sight.
-    fn named(&mut self, rules: &mut Rules, i: usize, name: &str) -> Result<&str> {
+    fn named(&mut self, loader: &mut Loader, i: usize, name: &str) -> Result<&str> {
         if !self.named[i].contains_key(name) {
             let otype = ORGANIZATION[i].1;
-            let id = self.unique(rules, format!("{otype}:{name}"))?;
-            rules.object(&id, otype)?;
-            rules.object_value(&id, otype, NAME, None, Raw::Text(name))?;
+            let id = self.unique(loader, format!("{otype}:{name}"))?;
+            loader.add(Statement::Object { id: &id, otype })?;
+            loader.add(Statement::ObjectValue {
+                object: &id,
+                otype,
+                name: NAME,
+                time: None,
+                value: Raw::Text(name),
+            })?;
             self.named[i].insert(name.to_owned(), id);
         }
         Ok(&self.named[i][name])

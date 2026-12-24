@@ -1,12 +1,10 @@
-//! Walk through XML element by element, for every format written in XML.
+//! Walk through XML element by element, for the readers of OCEL 2.0 XML and
+//! of XES.
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-use super::report::ImportError;
-use super::rules::Rules;
-
-pub(super) type Result<T = ()> = std::result::Result<T, ImportError>;
+use super::report::{ImportError, Result};
 
 /// An element: its start tag and whether it has content.
 pub(super) struct Element<'a> {
@@ -41,7 +39,7 @@ pub(super) trait Elements<'a>: Sized {
     /// Attaches the current byte position to a malformed element or value.
     fn syntax(&mut self, detail: impl std::fmt::Display) -> ImportError {
         let at = self.reader().buffer_position();
-        Rules::syntax(format!("byte {at}: {detail}"))
+        ImportError::syntax(format!("byte {at}: {detail}"))
     }
 
     /// The next event that matters: comments, processing instructions,

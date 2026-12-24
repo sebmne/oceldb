@@ -1,4 +1,4 @@
-//! Decode OCEL 2.0 XML sections into calls to the shared import rules.
+//! Translate OCEL 2.0 XML into statements.
 //!
 //! ```text
 //! <log>
@@ -19,62 +19,42 @@
 //!
 //! In a relationship list the reader accepts both `<relationship>` and
 //! `<object>`. Unknown elements produce warnings and are skipped. Unknown
-//! XML attributes are ignored.
-//!
-//! A record section encountered before both type lists are known triggers
-//! a second pass over all record sections. See [`super::Importer`] for the
-//! resulting ordering constraint.
+//! XML attributes are ignored. The sections can have any order, see
+//! [`Sections`].
 
 use std::borrow::Cow;
-use std::path::Path;
 
 use quick_xml::Reader;
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
 
-use super::elements::{Element, Elements, Result};
-use super::rules::{Kind, Raw, Rules};
-use crate::store::Mapped;
+use crate::io::elements::{Element, Elements};
+use crate::io::loader::Loader;
+use crate::io::report::{Issue, Result};
+use crate::io::sections::Sections;
+use crate::io::statement::{Kind, Raw, Statement};
 
-/// Reads the XML file at `path` into `rules`. The file is mapped, not
-/// loaded, so it may be larger than memory.
-pub(super) fn read_file(path: &Path, rules: &mut Rules) -> Result {
-    let bytes = Mapped::<u8>::open(path)?;
-    read(&bytes, rules)
-}
-
-/// Reads a log from XML text into `rules`.
-pub(super) fn read(bytes: &[u8], rules: &mut Rules) -> Result {
+/// Reads a log from XML text.
+pub(super) fn read(xml: &[u8], loader: &mut Loader) -> Result {
     let mut pass = Pass {
-        reader: Reader::from_reader(bytes),
-        rules,
-        second: false,
-        types: [false; 2],
-        deferred: false,
+        reader: Reader::from_reader(xml),
+        loader,
+        sections: Sections::default(),
         text: String::new(),
     };
     pass.log()?;
-    if pass.deferred {
-        pass.reader = Reader::from_reader(bytes);
-        pass.second = true;
+    if pass.sections.start_second_pass() {
+        pass.reader = Reader::from_reader(xml);
         pass.log()?;
     }
     Ok(())
 }
 
-/// One traversal of the mapped XML document.
-///
-/// A second traversal can reuse declarations and parse records deferred
-/// by the first. The text buffer is reused between attributes.
-struct Pass<'a, 'r> {
+/// One traversal of the text.
+struct Pass<'a, 'l> {
     reader: Reader<&'a [u8]>,
-    rules: &'r mut Rules,
-    /// This is the second pass, for deferred records.
-    second: bool,
-    /// Whether `event-types` and `object-types` were read.
-    types: [bool; 2],
-    /// Records were skipped in the first pass.
-    deferred: bool,
+    loader: &'l mut Loader,
+    sections: Sections,
     /// Holds an attribute's value.
     text: String,
 }
@@ -88,10 +68,12 @@ impl<'a> Elements<'a> for Pass<'a, '_> {
 impl<'a> Pass<'a, '_> {
     /// Reports and skips an element the format does not define.
     fn unknown(&mut self, element: &Element<'_>, within: &str) -> Result {
-        if !self.second {
-            let name = String::from_utf8_lossy(element.start.name().as_ref()).into_owned();
-            self.rules
-                .unknown(&format!("element <{name}> in <{within}>"))?;
+        if self.sections.report_unknown() {
+            self.loader.issue(Issue::UnknownContent, || {
+                let name = element.start.name();
+                let name = String::from_utf8_lossy(name.as_ref());
+                format!("element <{name}> in <{within}>")
+            })?;
         }
         self.skip(element)
     }
@@ -125,50 +107,45 @@ impl<'a> Pass<'a, '_> {
         }
     }
 
-    /// Reads the root sections and defers records whose declarations are pending.
     fn log(&mut self) -> Result {
         let root = self.root()?;
         if root.start.name().as_ref() != b"log" {
             return Err(self.syntax("the root element is not <log>"));
         }
-        self.children(&root, |p, section| {
-            let kind = match section.start.name().as_ref() {
-                b"event-types" => Some(Kind::Event),
-                b"object-types" => Some(Kind::Object),
-                b"events" | b"objects" => None,
-                _ => return p.unknown(&section, "log"),
-            };
-            if let Some(kind) = kind {
-                p.types[kind as usize] = true;
-                return if p.second {
-                    p.skip(&section)
-                } else {
-                    p.types_section(&section, kind)
-                };
-            }
-            // The second pass reads all records, so do not start again.
-            let read = p.second || (p.types == [true; 2] && !p.deferred);
-            p.deferred |= !p.second && !read;
-            if !read {
-                return p.skip(&section);
-            }
-            if section.start.name().as_ref() == b"events" {
-                p.children(&section, |p, e| match e.start.name().as_ref() {
-                    b"event" => p.event(&e),
-                    _ => p.unknown(&e, "events"),
-                })
-            } else {
-                p.children(&section, |p, o| match o.start.name().as_ref() {
-                    b"object" => p.object(&o),
-                    _ => p.unknown(&o, "objects"),
-                })
-            }
+        self.children(&root, |p, section| match section.start.name().as_ref() {
+            b"event-types" => p.types(&section, Kind::Event),
+            b"object-types" => p.types(&section, Kind::Object),
+            b"events" => p.records(&section, "events", b"event", Self::event),
+            b"objects" => p.records(&section, "objects", b"object", Self::object),
+            _ => p.unknown(&section, "log"),
         })?;
         self.end()
     }
 
+    /// Reads a section of records with `read`, which gets one `element`.
+    fn records(
+        &mut self,
+        section: &Element<'a>,
+        within: &str,
+        element: &[u8],
+        read: fn(&mut Self, &Element<'a>) -> Result,
+    ) -> Result {
+        if !self.sections.read_records() {
+            return self.skip(section);
+        }
+        self.children(section, |p, record| {
+            if record.start.name().as_ref() != element {
+                return p.unknown(&record, within);
+            }
+            read(p, &record)
+        })
+    }
+
     /// Reads the declarations of one kind and their nested attribute types.
-    fn types_section(&mut self, section: &Element<'a>, kind: Kind) -> Result {
+    fn types(&mut self, section: &Element<'a>, kind: Kind) -> Result {
+        if !self.sections.read_types(kind) {
+            return self.skip(section);
+        }
         let element: &[u8] = match kind {
             Kind::Event => b"event-type",
             Kind::Object => b"object-type",
@@ -178,7 +155,7 @@ impl<'a> Pass<'a, '_> {
                 return p.unknown(&t, "types");
             }
             let name = p.required(&t, "name")?;
-            p.rules.declare_type(kind, &name)?;
+            p.loader.add(Statement::Type { kind, name: &name })?;
             p.children(&t, |p, attributes| {
                 if attributes.start.name().as_ref() != b"attributes" {
                     return p.unknown(&attributes, "type");
@@ -189,8 +166,12 @@ impl<'a> Pass<'a, '_> {
                     }
                     let attribute = p.required(&a, "name")?;
                     let data_type = p.required(&a, "type")?;
-                    p.rules
-                        .declare_attribute(kind, &name, &attribute, &data_type)?;
+                    p.loader.add(Statement::Attribute {
+                        kind,
+                        owner: &name,
+                        name: &attribute,
+                        data_type: &data_type,
+                    })?;
                     p.skip(&a)
                 })
             })
@@ -202,7 +183,11 @@ impl<'a> Pass<'a, '_> {
         let id = self.required(e, "id")?;
         let activity = self.required(e, "type")?;
         let time = self.required(e, "time")?;
-        self.rules.event(&id, &activity, &time)?;
+        self.loader.add(Statement::Event {
+            id: &id,
+            activity: &activity,
+            time: &time,
+        })?;
         self.children(e, |p, part| match part.start.name().as_ref() {
             b"attributes" => p.children(&part, |p, a| {
                 if a.start.name().as_ref() != b"attribute" {
@@ -210,11 +195,19 @@ impl<'a> Pass<'a, '_> {
                 }
                 let name = p.required(&a, "name")?;
                 p.text(&a)?;
-                p.rules
-                    .event_value(&id, &activity, &name, Raw::Text(&p.text))
+                p.loader.add(Statement::EventValue {
+                    event: &id,
+                    activity: &activity,
+                    name: &name,
+                    value: Raw::Text(&p.text),
+                })
             }),
-            b"objects" => p.relationships(&part, |rules, object, qualifier| {
-                rules.link(&id, object, qualifier)
+            b"objects" => p.relationships(&part, |loader, object, qualifier| {
+                loader.add(Statement::Link {
+                    event: &id,
+                    object,
+                    qualifier,
+                })
             }),
             _ => p.unknown(&part, "event"),
         })
@@ -224,7 +217,10 @@ impl<'a> Pass<'a, '_> {
     fn object(&mut self, o: &Element<'a>) -> Result {
         let id = self.required(o, "id")?;
         let otype = self.required(o, "type")?;
-        self.rules.object(&id, &otype)?;
+        self.loader.add(Statement::Object {
+            id: &id,
+            otype: &otype,
+        })?;
         self.children(o, |p, part| match part.start.name().as_ref() {
             b"attributes" => p.children(&part, |p, a| {
                 if a.start.name().as_ref() != b"attribute" {
@@ -233,22 +229,31 @@ impl<'a> Pass<'a, '_> {
                 let name = p.required(&a, "name")?;
                 let time = p.attribute(&a, "time")?;
                 p.text(&a)?;
-                let value = Raw::Text(&p.text);
-                p.rules
-                    .object_value(&id, &otype, &name, time.as_deref(), value)
+                p.loader.add(Statement::ObjectValue {
+                    object: &id,
+                    otype: &otype,
+                    name: &name,
+                    time: time.as_deref(),
+                    value: Raw::Text(&p.text),
+                })
             }),
-            b"objects" => p.relationships(&part, |rules, target, qualifier| {
-                rules.relation(&id, target, qualifier)
+            b"objects" => p.relationships(&part, |loader, target, qualifier| {
+                loader.add(Statement::Relation {
+                    source: &id,
+                    target,
+                    qualifier,
+                })
             }),
             _ => p.unknown(&part, "object"),
         })
     }
 
-    /// The `<objects>` of an event or object: its relationships.
+    /// The `<objects>` of an event or object: its relationships. `add` gets
+    /// the other end and the qualifier of each.
     fn relationships(
         &mut self,
         list: &Element<'a>,
-        mut f: impl FnMut(&mut Rules, &str, Option<&str>) -> Result,
+        mut add: impl FnMut(&mut Loader, &str, Option<&str>) -> Result,
     ) -> Result {
         self.children(list, |p, r| {
             if !matches!(r.start.name().as_ref(), b"relationship" | b"object") {
@@ -256,7 +261,7 @@ impl<'a> Pass<'a, '_> {
             }
             let object = p.required(&r, "object-id")?;
             let qualifier = p.attribute(&r, "qualifier")?;
-            f(p.rules, &object, qualifier.as_deref())?;
+            add(p.loader, &object, qualifier.as_deref())?;
             p.skip(&r)
         })
     }
