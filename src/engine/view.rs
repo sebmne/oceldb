@@ -112,6 +112,12 @@ impl<'a> View<'a> {
         }
     }
 
+    /// The objects of a type, which are next to each other.
+    pub(super) fn objects(self, code: u32) -> Range<u32> {
+        let objects = self.store.objects.by_otype.get(Row::at(code));
+        objects.start.pos()..objects.end.pos()
+    }
+
     /// The events of an activity or the objects of a type.
     pub(super) fn members(self, kind: Kind, code: u32) -> Rows<'a, u32> {
         match kind {
@@ -119,10 +125,7 @@ impl<'a> View<'a> {
                 let events = self.store.events.by_activity.get(Row::at(code));
                 Rows::from(cast_slice::<_, u32>(events))
             }
-            Kind::Object => {
-                let objects = self.store.objects.by_otype.get(Row::at(code));
-                Rows::from(objects.start.pos()..objects.end.pos())
-            }
+            Kind::Object => Rows::from(self.objects(code)),
             _ => unreachable!("qualifiers have no list of their records"),
         }
     }
@@ -183,6 +186,11 @@ impl<'a> Groups<'a> {
             None => self.others(places).iter().any(|&y| test(y)),
             Some(left) => self.others_left(places, left).any(test),
         }
+    }
+
+    /// The number of links or relations of all records in this range.
+    pub(super) fn of_all(self, records: Range<u32>) -> usize {
+        (self.offsets[records.end as usize] - self.offsets[records.start as usize]) as usize
     }
 
     /// The average size of a group.

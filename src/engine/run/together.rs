@@ -56,13 +56,16 @@ impl<'a> Route<'a> {
             let mut probe = Probe::new(start.records / size(from) as f64);
             for (place, end) in (i..).zip(&flows).skip(from - i + 1) {
                 let step = &self.moves[place - 1];
-                probe = probe.behind(step, size(place), view);
+                let before = probe;
+                probe = before.behind(step, size(place), None, view);
                 if matches!(step, Move::Keep(_)) {
                     continue;
                 }
-                let group = self.group_at(place).and_then(|next| next.size(view));
-                let starts = group.unwrap_or_else(|| size(place));
-                let saved = end.work - start.work - probe.from(starts as f64);
+                let group = self.group_at(place);
+                let starts = group.and_then(|next| next.size(view));
+                let starts = starts.unwrap_or_else(|| size(place)) as f64;
+                let search = before.behind(step, size(place), group, view);
+                let saved = end.work - start.work - search.from(starts);
                 if saved > most {
                     (most, best) = (saved, (from == i).then_some(place));
                 }

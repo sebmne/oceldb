@@ -40,6 +40,10 @@ const TEST: f64 = 3.0;
 /// known about it.
 const UNKNOWN: f64 = 0.5;
 
+/// How much of a list a search reads beyond the expected hit, the less likely
+/// a hit is. The averages do not know which records never occur together.
+const IN_VAIN: f64 = 0.05;
+
 /// How many times more records a repeated route reaches than a single one.
 const REPEATED: f64 = 8.0;
 
@@ -104,7 +108,8 @@ impl Probe {
     /// The search that first follows a move to this many records, and goes
     /// on from each of them as before.
     fn after(self, fan: f64) -> Self {
-        let tries = fan.min(1.0 / self.chance);
+        let first = fan.min(1.0 / self.chance);
+        let tries = first + IN_VAIN * (1.0 - self.chance) * (fan - first);
         let visit = if self.work > LOOK { VISIT } else { 0.0 };
         Self {
             work: LIST + tries * (visit + self.work),
@@ -134,9 +139,17 @@ impl Probe {
         self.with(step, step.fan(view), size, view)
     }
 
-    /// The search that first follows this move back from a table of this size.
-    pub(super) fn behind(self, step: &Move<'_>, size: usize, view: View<'_>) -> Self {
-        self.with(step, step.fan_back(view), size, view)
+    /// The search that first follows this move back from a table of this size,
+    /// or only from its records in a group.
+    pub(super) fn behind(
+        self,
+        step: &Move<'_>,
+        size: usize,
+        group: Option<&Condition<'_>>,
+        view: View<'_>,
+    ) -> Self {
+        let fan = group.and_then(|group| step.fan_back_from(group, view));
+        self.with(step, fan.unwrap_or_else(|| step.fan_back(view)), size, view)
     }
 
     fn not(self) -> Self {
@@ -175,6 +188,24 @@ impl Move<'_> {
                 REPEATED * fans.product::<f64>()
             }
         }
+    }
+
+    /// The average number of records that lead to one of a group, if the log
+    /// knows it.
+    fn fan_back_from(&self, group: &Condition<'_>, view: View<'_>) -> Option<f64> {
+        let links = match self {
+            Self::To(end) => view.groups(*end),
+            Self::Hop(from, _) => view.groups(from.opposite()),
+            _ => return None,
+        };
+        let Check::Compare(Comparison::Has(0, Kind::Object, codes), true) = &group.check else {
+            return None;
+        };
+        let all = codes.iter().map(|&code| view.objects(code));
+        let (count, reached) = all.fold((0, 0), |(count, reached), objects| {
+            (count + objects.len(), reached + links.of_all(objects))
+        });
+        (count > 0).then(|| reached as f64 / count as f64)
     }
 }
 
