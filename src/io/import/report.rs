@@ -256,12 +256,13 @@ impl ImportError {
     /// ```
     /// # #[cfg(feature = "json")]
     /// # {
-    /// use oceldb::io::import::{Importer, Issue};
+    /// use oceldb::OCEL;
+    /// use oceldb::io::import::Issue;
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = dir.path().join("broken.json");
     /// std::fs::write(&path, "{")?;
-    /// let error = Importer::new().import(&path).expect_err("incomplete JSON");
+    /// let error = OCEL::importer().import(&path).expect_err("incomplete JSON");
     /// assert_eq!(error.issue(), Some(Issue::Syntax));
     /// # }
     /// # Ok::<(), std::io::Error>(())

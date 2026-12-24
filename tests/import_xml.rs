@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use oceldb::io::import::{ImportError, Importer, Issue, Report};
+use oceldb::io::import::{ImportError, Issue, Report};
 use oceldb::{EffectiveTime, OCEL, Value};
 use tempfile::TempDir;
 
@@ -17,7 +17,7 @@ fn file(xml: &str) -> (TempDir, PathBuf) {
 
 fn import(xml: &str) -> Result<(OCEL, Report), ImportError> {
     let (_dir, path) = file(xml);
-    Importer::new().import(&path)
+    OCEL::importer().import(&path)
 }
 
 fn rejected(xml: &str) -> Issue {

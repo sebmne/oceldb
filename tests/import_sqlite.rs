@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use oceldb::io::import::{ImportError, Importer, Issue, Report};
+use oceldb::io::import::{ImportError, Issue, Report};
 use oceldb::{DataType, EffectiveTime, OCEL, Value};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -43,7 +43,7 @@ fn database(sql: &str) -> (TempDir, PathBuf) {
 
 fn import(sql: &str) -> Result<(OCEL, Report), ImportError> {
     let (_dir, path) = database(sql);
-    Importer::new().import(&path)
+    OCEL::importer().import(&path)
 }
 
 fn rejected(sql: &str) -> Issue {
@@ -118,7 +118,7 @@ fn structural_problems_are_syntax_errors() {
     let dir = tempfile::tempdir().unwrap();
     let not_a_database = dir.path().join("log.sqlite");
     std::fs::write(&not_a_database, "hello").unwrap();
-    let result = Importer::new().import(&not_a_database);
+    let result = OCEL::importer().import(&not_a_database);
     assert_eq!(result.err().and_then(|e| e.issue()), Some(Issue::Syntax));
 }
 

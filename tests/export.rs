@@ -121,7 +121,7 @@ fn every_format_gives_the_same_store() {
         let path = dir.path().join(format!("a.{format}"));
         export(&ocel, &path).unwrap();
         let store = dir.path().join(format!("store-{format}"));
-        Importer::new().import_to(&path, &store).unwrap();
+        OCEL::importer().import_to(&path, &store).unwrap();
         stores.push(store);
     }
     let files = walk(&stores[0]);
@@ -197,7 +197,7 @@ fn control_characters_survive_json_and_sqlite_but_not_xml() {
     for format in ["json", "sqlite"] {
         let path = dir.path().join(format!("a.{format}"));
         export(&ocel, &path).unwrap();
-        let (again, _) = Importer::new().import(&path).unwrap();
+        let (again, _) = OCEL::importer().import(&path).unwrap();
         let value = again.event("e1").unwrap().value("s").unwrap();
         assert_eq!(value, Some(Value::String(s)), "{format}");
     }
@@ -219,7 +219,7 @@ fn negative_zero_survives_json_and_xml_but_not_sqlite() {
     for format in FORMATS {
         let path = dir.path().join(format!("a.{format}"));
         export(&ocel, &path).unwrap();
-        let (again, _) = Importer::new().import(&path).unwrap();
+        let (again, _) = OCEL::importer().import(&path).unwrap();
         let x = again.event("e1").unwrap().value("x").unwrap();
         let Some(Value::Float(x)) = x else {
             panic!("{x:?}")
@@ -249,11 +249,11 @@ fn a_value_at_the_epoch_comes_back_initial() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            history(Importer::new()),
+            history(OCEL::importer()),
             [EffectiveTime::Initial],
             "{format}"
         );
-        let kept = history(Importer::new().epoch_is_initial(false));
+        let kept = history(OCEL::importer().epoch_is_initial(false));
         assert_eq!(kept, [EffectiveTime::At(t(0))], "{format}");
     }
 }

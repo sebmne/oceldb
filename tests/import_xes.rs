@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use oceldb::io::import::{ImportError, Importer, Issue, Report};
+use oceldb::io::import::{ImportError, Issue, Report};
 use oceldb::{DataType, EffectiveTime, OCEL, Value};
 
 fn import(content: &str) -> Result<(OCEL, Report), ImportError> {
@@ -12,7 +12,7 @@ fn import(content: &str) -> Result<(OCEL, Report), ImportError> {
     let path = dir.path().join("log.XES");
     let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<log>{content}</log>\n");
     fs::write(&path, xml).unwrap();
-    Importer::new().import(&path)
+    OCEL::importer().import(&path)
 }
 
 fn rejected(content: &str) -> Issue {
@@ -297,14 +297,17 @@ fn the_case_type_can_be_named() {
     let log = trace("7", &ana) + "<trace/>";
     fs::write(&path, format!("<log>{log}</log>")).unwrap();
 
-    let (ocel, _) = Importer::new().case_type("loan").import(&path).unwrap();
+    let (ocel, _) = OCEL::importer().case_type("loan").import(&path).unwrap();
     let types: Vec<_> = ocel.otypes().map(|t| t.name()).collect();
     assert_eq!(types, ["loan", "resource"]);
     assert_eq!(links(&ocel, "a_1")[0], ("7", "loan", Some("loan")));
     assert!(ocel.object("loan:2").is_some());
 
     // A type that the log has anyway is shared.
-    let (ocel, report) = Importer::new().case_type("resource").import(&path).unwrap();
+    let (ocel, report) = OCEL::importer()
+        .case_type("resource")
+        .import(&path)
+        .unwrap();
     assert_eq!(ocel.otype("resource").unwrap().objects().len(), 3);
     assert!(report.count(Issue::DuplicateDeclaration) > 0);
 }

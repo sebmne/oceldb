@@ -17,7 +17,7 @@ fn file(json: &str) -> (TempDir, PathBuf) {
 
 fn import(json: &str) -> Result<(OCEL, Report), ImportError> {
     let (_dir, path) = file(json);
-    Importer::new().import(&path)
+    OCEL::importer().import(&path)
 }
 
 fn rejected(json: &str) -> Issue {
@@ -127,7 +127,7 @@ fn records_before_types_give_the_same_store() {
     for (i, json) in [reordered, ordered].into_iter().enumerate() {
         let (_dir, path) = file(json);
         let dir = out.path().join(i.to_string());
-        let (_, report) = Importer::new().import_to(&path, &dir).unwrap();
+        let (_, report) = OCEL::importer().import_to(&path, &dir).unwrap();
         assert_eq!(report.warnings(), []);
         stores.push(dir);
     }
@@ -289,10 +289,10 @@ fn the_epoch_rule_can_be_turned_off() {
         o1.history("s").unwrap().map(|(at, _)| at).collect()
     };
     let initial = EffectiveTime::Initial;
-    assert_eq!(at(Importer::new()), [initial, initial]);
+    assert_eq!(at(OCEL::importer()), [initial, initial]);
     let epoch = EffectiveTime::At(Timestamp::from_unix_micros(0));
     assert_eq!(
-        at(Importer::new().epoch_is_initial(false)),
+        at(OCEL::importer().epoch_is_initial(false)),
         [initial, epoch]
     );
 }
@@ -302,7 +302,7 @@ fn unknown_extensions_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("log.csv");
     fs::write(&path, "").unwrap();
-    let result = Importer::new().import(&path);
+    let result = OCEL::importer().import(&path);
     assert!(matches!(result, Err(ImportError::UnknownFormat(_))));
     assert!(matches!(
         OCEL::read(&path),
@@ -325,7 +325,7 @@ fn a_rejected_log_writes_nothing() {
     let (_dir, path) = file(&with_events(r#"{ "id": "e1", "type": "A", "time": "x" }"#));
     let out = tempfile::tempdir().unwrap();
     let target = out.path().join("store");
-    assert!(Importer::new().import_to(&path, &target).is_err());
+    assert!(OCEL::importer().import_to(&path, &target).is_err());
     assert!(!target.exists());
 }
 
@@ -346,11 +346,11 @@ fn a_small_memory_limit_gives_the_same_store() {
     assert!(fs::metadata(&path).unwrap().len() > 3 << 20);
     let out = tempfile::tempdir().unwrap();
     let (small, large) = (out.path().join("small"), out.path().join("large"));
-    Importer::new()
+    OCEL::importer()
         .memory_limit(1 << 20)
         .import_to(&path, &small)
         .unwrap();
-    Importer::new().import_to(&path, &large).unwrap();
+    OCEL::importer().import_to(&path, &large).unwrap();
     for entry in walk(&small) {
         let other = large.join(entry.strip_prefix(&small).unwrap());
         assert_eq!(

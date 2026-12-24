@@ -118,17 +118,9 @@ pub struct Importer {
     case_type: String,
 }
 
-impl Default for Importer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Importer {
-    /// Returns an importer with the default settings.
-    ///
-    /// Equivalent to [`Self::default`].
-    pub fn new() -> Self {
+    /// An importer with the default settings, for [`OCEL::importer`].
+    pub(crate) fn new() -> Self {
         Self {
             memory: None,
             epoch_is_initial: true,
