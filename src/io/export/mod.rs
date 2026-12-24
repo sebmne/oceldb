@@ -80,7 +80,13 @@ pub fn export(ocel: &OCEL, path: impl AsRef<Path>) -> io::Result<()> {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
-    let file = tempfile::NamedTempFile::new_in(dir)?;
+    let mut staging = tempfile::Builder::new();
+    staging.prefix(".oceldb-export-");
+    // Temporary files are private, but this one becomes the export. The umask
+    // applies to it like to any new file.
+    #[cfg(unix)]
+    staging.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let file = staging.tempfile_in(dir)?;
     let file = match writer {
         Writer::Text(write) => {
             let mut out = BufWriter::new(file);

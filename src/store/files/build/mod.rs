@@ -48,9 +48,13 @@ impl Input {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
-        let temp = tempfile::Builder::new()
-            .prefix(".oceldb-write-")
-            .tempdir_in(parent)?;
+        let mut staging = tempfile::Builder::new();
+        staging.prefix(".oceldb-write-");
+        // Temporary directories are private, but this one becomes the store.
+        // The umask applies to it like to any new directory.
+        #[cfg(unix)]
+        staging.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o777));
+        let temp = staging.tempdir_in(parent)?;
         let findings = write::write(self, temp.path())?;
         fs::rename(temp.path(), dir)?;
         // Renamed away: nothing left for `temp` to remove.

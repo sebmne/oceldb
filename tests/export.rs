@@ -269,3 +269,26 @@ fn unknown_formats_and_failed_writes_leave_no_file() {
     assert!(export(&ocel, dir.path().join("missing/log.json")).is_err());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+/// Others can read an export or a store as far as they can read any new file.
+#[test]
+#[cfg(unix)]
+fn files_get_the_usual_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode();
+    let (file, folder) = (dir.path().join("file"), dir.path().join("folder"));
+    fs::write(&file, "").unwrap();
+    fs::create_dir(&folder).unwrap();
+
+    for format in FORMATS {
+        let path = dir.path().join("log").with_extension(format);
+        sample().export(&path).unwrap();
+        assert_eq!(mode(&path), mode(&file), "{format}");
+    }
+    let store = dir.path().join("store");
+    OCEL::builder().write(&store).unwrap();
+    assert_eq!(mode(&store), mode(&folder));
+    assert_eq!(mode(&store.join("manifest")), mode(&file));
+}
