@@ -74,7 +74,8 @@ pub(crate) use crate::store::Findings;
 /// ```
 #[derive(Default)]
 pub struct OCELBuilder {
-    input: Input,
+    // Every call moves the builder, so it has to be small.
+    input: Box<Input>,
     /// The first collection error, returned when the builder is finalized.
     error: Option<BuildError>,
 }
@@ -333,7 +334,7 @@ impl OCELBuilder {
     fn finish(self) -> Result<Input, BuildError> {
         match self.error {
             Some(error) => Err(error),
-            None => Ok(self.input),
+            None => Ok(*self.input),
         }
     }
 }

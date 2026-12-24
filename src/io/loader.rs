@@ -8,17 +8,18 @@
 //! dangling references. Both end up in one [`Report`].
 
 use std::collections::HashMap;
-use std::mem;
 use std::path::Path;
 
 use super::report::{ImportError, Issue, Report, Result};
 use super::statement::{Kind, Raw, Statement};
 use super::time;
+use crate::builder::Findings;
 use crate::{DataType, EffectiveTime, OCEL, OCELBuilder, Timestamp, Value};
 
 /// Turns statements into a log.
 pub(super) struct Loader {
-    builder: OCELBuilder,
+    /// Only missing while one of its methods runs.
+    builder: Option<OCELBuilder>,
     report: Report,
     event_types: Types,
     object_types: Types,
@@ -35,7 +36,7 @@ type Types = HashMap<String, HashMap<String, DataType>>;
 impl Loader {
     pub(super) fn new(builder: OCELBuilder, epoch_is_initial: bool) -> Self {
         Self {
-            builder,
+            builder: Some(builder),
             report: Report::default(),
             event_types: Types::default(),
             object_types: Types::default(),
@@ -115,22 +116,28 @@ impl Loader {
     }
 
     /// Builds a temporary log.
-    pub(super) fn finish(mut self) -> Result<(OCEL, Report)> {
-        let (ocel, findings) = self.builder.build_reporting()?;
-        self.report.add_findings(findings);
-        Ok((ocel, self.report))
+    pub(super) fn finish(self) -> Result<(OCEL, Report)> {
+        self.finish_with(|builder| Ok(builder.build_reporting()?))
     }
 
     /// Builds a log in the new directory `dir`.
-    pub(super) fn finish_in(mut self, dir: &Path) -> Result<(OCEL, Report)> {
-        let (ocel, findings) = self.builder.write_reporting(dir)?;
+    pub(super) fn finish_in(self, dir: &Path) -> Result<(OCEL, Report)> {
+        self.finish_with(|builder| Ok(builder.write_reporting(dir)?))
+    }
+
+    fn finish_with(
+        mut self,
+        build: impl FnOnce(OCELBuilder) -> Result<(OCEL, Findings)>,
+    ) -> Result<(OCEL, Report)> {
+        let builder = self.builder.expect("no method of the builder is running");
+        let (ocel, findings) = build(builder)?;
         self.report.add_findings(findings);
         Ok((ocel, self.report))
     }
 
     /// Calls the builder, whose methods consume it and return it.
     fn build(&mut self, step: impl FnOnce(OCELBuilder) -> OCELBuilder) {
-        self.builder = step(mem::take(&mut self.builder));
+        self.builder = self.builder.take().map(step);
     }
 }
 

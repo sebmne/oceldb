@@ -37,3 +37,9 @@ fn a_log_is_send_and_sync() {
     check::<oceldb::Event<'_>>();
     check::<oceldb::Object<'_>>();
 }
+
+/// Every call of a method moves the builder.
+#[test]
+fn a_builder_is_small() {
+    assert!(size_of::<oceldb::OCELBuilder>() <= 128);
+}
