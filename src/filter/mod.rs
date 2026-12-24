@@ -187,7 +187,12 @@ impl<'a> Filter<'a> {
     }
 
     fn then<S>(&self, is_kept: bool, records: impl FnOnce(&Left) -> Steps<Left, S>) -> Self {
-        let path = records(&Left(())).path;
+        self.rule(is_kept, records(&Left(())).path)
+    }
+
+    /// Adds a rule whose path starts at the events or objects that are left.
+    #[doc(hidden)]
+    pub fn rule(&self, is_kept: bool, path: language::Path) -> Self {
         let mut filter = self.clone();
         filter.rules.push(Rule { is_kept, path });
         filter
@@ -201,7 +206,7 @@ impl<'a> Filter<'a> {
     /// # Errors
     ///
     /// Returns [`FilterError::Plan`] if a condition does not fit the log,
-    /// whether or not any record is left. [`PlanError`](crate::PlanError) lists the reasons.
+    /// whether or not any record is left. [`PlanError`] lists the reasons.
     /// Returns [`FilterError::Build`] if the store cannot be written.
     ///
     /// # Examples

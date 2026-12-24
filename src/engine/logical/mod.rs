@@ -106,8 +106,8 @@ pub(super) enum Side<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Table {
     Records(Kind),
-    /// The values of an object attribute, inside `any`.
-    Values,
+    /// The values of an object attribute of this type, inside `any`.
+    Values(DataType),
 }
 
 /// The declaration of one attribute for each activity or object type.

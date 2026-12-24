@@ -30,7 +30,7 @@ pub(in crate::engine) fn read<'v>(
         &Side::Property(depth, Table::Records(kind), of) => {
             property(kind, of, at(env, depth), store)
         }
-        &Side::Property(depth, Table::Values, _) => {
+        &Side::Property(depth, Table::Values(_), _) => {
             let change: ChangeRow = at(env, depth);
             Some(store.changed_value(change, store.changes.field.get(change)))
         }

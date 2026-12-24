@@ -194,7 +194,13 @@ impl<S> Steps<Log<'_>, S> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn collect(&self) -> Result<RecordBatch, QueryError> {
-        let store = &self.origin.ocel.store;
-        output::batch(&engine::answer(&self.path, store)?, store)
+        collect(&self.path, self.origin.ocel)
     }
+}
+
+/// Runs a path that starts at all events or all objects of the log.
+#[doc(hidden)]
+pub fn collect(path: &Path, ocel: &OCEL) -> Result<RecordBatch, QueryError> {
+    let store = &ocel.store;
+    output::batch(&engine::answer(path, store)?, store)
 }

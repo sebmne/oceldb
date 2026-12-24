@@ -43,7 +43,7 @@ impl fmt::Display for PlanError {
             Self::UnknownField(name) => write!(f, "unknown field {name:?}"),
             Self::AmbiguousField(name) => write!(
                 f,
-                "field {name:?} has several types, choose one as in `field::float({name:?})`"
+                "field {name:?} has several types, choose one with a selector such as `float`"
             ),
             Self::FieldTypeMismatch { name, expected } => {
                 write!(f, "field {name:?} has no declaration of type {expected}")

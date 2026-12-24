@@ -41,11 +41,13 @@ use crate::Timestamp;
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct Condition {
-    pub(crate) test: Test,
+    #[doc(hidden)]
+    pub test: Test,
 }
 
 impl Condition {
-    pub(crate) fn new(test: Test) -> Self {
+    #[doc(hidden)]
+    pub fn new(test: Test) -> Self {
         Self { test }
     }
 

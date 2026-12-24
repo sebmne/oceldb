@@ -2,6 +2,9 @@
 //!
 //! Names stay text until the engine looks them up in a log.
 
+// Public for `oceldb::plain`, which the documentation leaves out.
+#![allow(missing_docs)]
+
 use std::fmt;
 use std::sync::Arc;
 
@@ -12,14 +15,14 @@ use crate::{DataType, Timestamp};
 /// It says what to find and never how. The direction and the order of the
 /// work are decided by the plan.
 #[derive(Clone, Debug)]
-pub(crate) struct Path {
-    pub(crate) start: Kind,
-    pub(crate) steps: Vec<Step>,
+pub struct Path {
+    pub start: Kind,
+    pub steps: Vec<Step>,
 }
 
 /// A kind of record.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Event,
     Object,
     Link,
@@ -28,7 +31,7 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// The columns that every record of this kind has.
-    pub(crate) fn columns(self) -> &'static [&'static str] {
+    pub fn columns(self) -> &'static [&'static str] {
         match self {
             Self::Event => &["id", "activity", "time"],
             Self::Object => &["id", "otype"],
@@ -51,7 +54,7 @@ impl fmt::Display for Kind {
 
 /// One step of a path.
 #[derive(Clone, Debug)]
-pub(crate) enum Step {
+pub enum Step {
     /// From records to the links or relations that belong to them.
     Preimage(End),
     /// From links or relations to the records at one end.
@@ -65,18 +68,18 @@ pub(crate) enum Step {
 
 /// A path from object to object that is followed again and again.
 #[derive(Clone, Debug)]
-pub(crate) struct Repeat {
+pub struct Repeat {
     /// The object that each repetition starts at.
-    pub(crate) start: Scope,
+    pub start: Scope,
     /// The record that the path starts at. It has to be the same one.
-    pub(crate) origin: Scope,
-    pub(crate) path: Path,
-    pub(crate) max_depth: usize,
+    pub origin: Scope,
+    pub path: Path,
+    pub max_depth: usize,
 }
 
 /// The function from a link or relation to the record at one end.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum End {
+pub enum End {
     /// `L → E`
     Event,
     /// `L → O`
@@ -89,7 +92,7 @@ pub(crate) enum End {
 
 impl End {
     /// The kind of record at this end.
-    pub(crate) fn kind(self) -> Kind {
+    pub fn kind(self) -> Kind {
         match self {
             Self::Event => Kind::Event,
             Self::Object | Self::Source | Self::Target => Kind::Object,
@@ -97,7 +100,7 @@ impl End {
     }
 
     /// The kind of record that has this end.
-    pub(crate) fn edge(self) -> Kind {
+    pub fn edge(self) -> Kind {
         match self {
             Self::Event | Self::Object => Kind::Link,
             Self::Source | Self::Target => Kind::Relation,
@@ -105,7 +108,7 @@ impl End {
     }
 
     /// The other end of the same link or relation.
-    pub(crate) fn opposite(self) -> Self {
+    pub fn opposite(self) -> Self {
         match self {
             Self::Event => Self::Object,
             Self::Object => Self::Event,
@@ -116,20 +119,20 @@ impl End {
 }
 
 impl Path {
-    pub(crate) fn new(start: Kind) -> Self {
+    pub fn new(start: Kind) -> Self {
         let steps = Vec::new();
         Self { start, steps }
     }
 
     /// This path with one more step.
-    pub(crate) fn then(&self, step: Step) -> Self {
+    pub fn then(&self, step: Step) -> Self {
         let mut path = self.clone();
         path.steps.push(step);
         path
     }
 
     /// The kind of record at the end.
-    pub(crate) fn end(&self) -> Kind {
+    pub fn end(&self) -> Kind {
         self.steps
             .iter()
             .rev()
@@ -140,7 +143,7 @@ impl Path {
 
 impl Step {
     /// The kind of record this step leads to, unless it stays the same.
-    pub(crate) fn end(&self) -> Option<Kind> {
+    pub fn end(&self) -> Option<Kind> {
         match self {
             Self::Preimage(end) => Some(end.edge()),
             Self::Image(end) => Some(end.kind()),
@@ -158,7 +161,9 @@ impl Step {
 pub struct Scope(Arc<()>);
 
 impl Scope {
-    pub(crate) fn new() -> Self {
+    // Each scope is a new one, which `default()` would hide.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
         Self(Arc::new(()))
     }
 }
@@ -171,7 +176,7 @@ impl PartialEq for Scope {
 
 /// What a condition says about a record.
 #[derive(Clone, Debug)]
-pub(crate) enum Test {
+pub enum Test {
     /// The value equals one of the others.
     In(Operand, Vec<Operand>),
     /// The first value comes before the second.
@@ -190,14 +195,14 @@ pub(crate) enum Test {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Connective {
+pub enum Connective {
     And,
     Or,
 }
 
 /// One side of a comparison.
 #[derive(Clone, Debug)]
-pub(crate) enum Operand {
+pub enum Operand {
     Literal(Literal),
     Property(Owner, Property),
     /// An attribute of an event.
@@ -209,7 +214,7 @@ pub(crate) enum Operand {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Literal {
+pub enum Literal {
     Integer(i64),
     Float(f64),
     Boolean(bool),
@@ -219,7 +224,7 @@ pub(crate) enum Literal {
 
 /// The record whose property is read.
 #[derive(Clone, Debug)]
-pub(crate) enum Owner {
+pub enum Owner {
     /// The record under test in this scope.
     Tested(Scope),
     /// The records that a path has reached. They have no single value.
@@ -229,7 +234,7 @@ pub(crate) enum Owner {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Property {
+pub enum Property {
     Id,
     Activity,
     OType,
@@ -241,25 +246,25 @@ pub(crate) enum Property {
 
 /// An attribute, by name and type.
 #[derive(Clone, Debug)]
-pub(crate) struct Field {
-    pub(crate) name: String,
+pub struct Field {
+    pub name: String,
     /// `None` accepts any type, if all declarations share it.
-    pub(crate) data_type: Option<DataType>,
+    pub data_type: Option<DataType>,
     /// Whether to skip declarations of other types instead of reporting them.
-    pub(crate) typed: bool,
+    pub typed: bool,
 }
 
 /// A name for the current record, and what to include in the result.
 #[derive(Clone, Debug)]
-pub(crate) struct Bound {
-    pub(crate) name: String,
-    pub(crate) included: Vec<Included>,
+pub struct Bound {
+    pub name: String,
+    pub included: Vec<Included>,
 }
 
 /// An attribute of a bound record as a column.
 #[derive(Clone, Debug)]
-pub(crate) struct Included {
-    pub(crate) field: Field,
+pub struct Included {
+    pub field: Field,
     /// The point in time, for an attribute of an object.
-    pub(crate) time: Option<Operand>,
+    pub time: Option<Operand>,
 }

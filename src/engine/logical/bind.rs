@@ -5,12 +5,12 @@
 
 use super::rules::{cheap_first, split_and};
 use super::{Chain, Column, Comparison, Declarations, Part, Plan, Side, Step, Table, Test};
-use crate::Value;
 use crate::engine::PlanError;
 use crate::expr::language::{
     self, Field, Included, Kind, Literal, Operand, Path, Property, Scope, Step as Written,
 };
 use crate::store::{EventFieldRow, Fields, ObjectFieldRow, Row, Rows, Store};
+use crate::{DataType, Value};
 
 /// The most records that a condition can choose from.
 const MAX_DEPTH: usize = 64;
@@ -117,7 +117,7 @@ impl<'a> Context<'a> {
                 }
                 Some(time) => {
                     let fields = self.object_fields(field)?;
-                    let time = Box::new(self.side(time)?);
+                    let time = Box::new(self.time(time)?);
                     (fields.data_type, Side::Object(0, fields, time))
                 }
             };
@@ -153,12 +153,34 @@ impl<'a> Context<'a> {
                 Side::Event(depth, self.event_fields(field)?)
             }
             Operand::ValueAt(owner, field, time) => {
-                let (depth, time) = (self.owner(owner)?, self.side(time)?);
+                let (depth, time) = (self.owner(owner)?, self.time(time)?);
                 let fields = self.object_fields(field)?;
                 Side::Object(depth, fields, Box::new(time))
             }
-            Operand::Shifted(time, by) => Side::Shifted(Box::new(self.side(time)?), *by),
+            Operand::Shifted(time, by) => Side::Shifted(Box::new(self.time(time)?), *by),
         })
+    }
+
+    fn time(&self, operand: &'a Operand) -> Result<Side<'a>, PlanError> {
+        let side = self.side(operand)?;
+        match side.data_type() {
+            DataType::Time => Ok(side),
+            other => {
+                let reason = format!("a time is needed here, not a value of type {other}");
+                Err(PlanError::Invalid(reason))
+            }
+        }
+    }
+
+    /// Two values that have an order.
+    fn ordered(&self, a: &'a Operand, b: &'a Operand) -> Result<(Side<'a>, Side<'a>), PlanError> {
+        let (mut a, mut b) = (self.side(a)?, self.side(b)?);
+        let data_type = a.unify(&mut b)?;
+        if matches!(data_type, DataType::Boolean | DataType::String) {
+            let reason = format!("values of type {data_type} have no order");
+            return Err(PlanError::Invalid(reason));
+        }
+        Ok((a, b))
     }
 
     /// How many records further out the owner of a property is.
@@ -230,7 +252,8 @@ impl<'a> Context<'a> {
             }
             language::Test::Any(owner, field, scope, test) => {
                 let (depth, fields) = (self.owner(owner)?, self.object_fields(field)?);
-                let test = self.within(scope, Table::Values)?.test(test)?;
+                let table = Table::Values(fields.data_type);
+                let test = self.within(scope, table)?.test(test)?;
                 Test::Any(depth, fields, Box::new(test))
             }
             language::Test::Count(scope, path, min, max) => Test::Count {
@@ -241,10 +264,12 @@ impl<'a> Context<'a> {
             },
             language::Test::In(value, others) => Test::Compare(self.one_of(value, others)?),
             language::Test::Less(a, b) => {
-                Test::Compare(Comparison::Less(self.side(a)?, self.side(b)?))
+                let (a, b) = self.ordered(a, b)?;
+                Test::Compare(Comparison::Less(a, b))
             }
             language::Test::LessOrEqual(a, b) => {
-                Test::Compare(Comparison::LessOrEqual(self.side(a)?, self.side(b)?))
+                let (a, b) = self.ordered(a, b)?;
+                Test::Compare(Comparison::LessOrEqual(a, b))
             }
             language::Test::IsNull(value) => Test::Compare(Comparison::IsNull(self.side(value)?)),
         })
@@ -255,9 +280,12 @@ impl<'a> Context<'a> {
         value: &'a Operand,
         others: &'a [Operand],
     ) -> Result<Comparison<'a>, PlanError> {
-        let value = self.side(value)?;
+        let mut value = self.side(value)?;
         let others = others.iter().map(|other| self.side(other));
-        let others = others.collect::<Result<Vec<_>, _>>()?;
+        let mut others = others.collect::<Result<Vec<_>, _>>()?;
+        for other in &mut others {
+            value.unify(other)?;
+        }
         if others.is_empty() {
             return Ok(Comparison::Always(false));
         }
@@ -312,6 +340,47 @@ impl<'a> Context<'a> {
 
     fn object_fields(&self, field: &Field) -> Result<Declarations<ObjectFieldRow>, PlanError> {
         find(field, self.store.otypes.rows(), &self.store.object_fields)
+    }
+}
+
+// Rust cannot compare values of different types, but Python can write it.
+impl Side<'_> {
+    fn data_type(&self) -> DataType {
+        match self {
+            Self::Value(Value::Integer(_)) => DataType::Integer,
+            Self::Value(Value::Float(_)) => DataType::Float,
+            Self::Value(Value::Boolean(_)) => DataType::Boolean,
+            Self::Value(Value::String(_)) => DataType::String,
+            Self::Value(Value::Time(_)) => DataType::Time,
+            Self::Property(_, _, Property::Time) | Self::Shifted(..) => DataType::Time,
+            Self::Property(_, Table::Values(data_type), _) => *data_type,
+            Self::Property(..) => DataType::String,
+            Self::Event(_, fields) => fields.data_type,
+            Self::Object(_, fields, _) => fields.data_type,
+        }
+    }
+
+    /// Finds the type that both sides have. An integer that was written next
+    /// to a float means the float.
+    fn unify(&mut self, other: &mut Self) -> Result<DataType, PlanError> {
+        self.widen(other.data_type());
+        other.widen(self.data_type());
+        let (a, b) = (self.data_type(), other.data_type());
+        if a != b {
+            let reason = format!("a value of type {a} is compared with one of type {b}");
+            return Err(PlanError::Invalid(reason));
+        }
+        Ok(a)
+    }
+
+    /// Integers that a float cannot hold exactly stay as they are.
+    fn widen(&mut self, to: DataType) {
+        if let (Self::Value(Value::Integer(value)), DataType::Float) = (&*self, to) {
+            let float = *value as f64;
+            if float as i128 == i128::from(*value) {
+                *self = Self::Value(Value::Float(float));
+            }
+        }
     }
 }
 

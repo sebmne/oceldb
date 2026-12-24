@@ -159,3 +159,10 @@ struct ApiExamples;
 #[cfg(doctest)]
 #[doc = include_str!("../docs/storage.md")]
 struct StorageExamples;
+
+/// Paths as plain data, for the Python package. This is no public API.
+#[doc(hidden)]
+pub mod plain {
+    pub use crate::expr::language::*;
+    pub use crate::query::collect;
+}
