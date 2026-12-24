@@ -19,6 +19,15 @@ impl<'a> Match<'a> {
         (min..=max).contains(&count) == self.wanted
     }
 
+    /// How many ends decide the answer, so that more do not matter.
+    pub(super) fn enough(&self) -> usize {
+        match self.goal {
+            Goal::Any | Goal::Nearest(..) => 1,
+            Goal::Count(min, usize::MAX) => min,
+            Goal::Count(_, max) => max + 1,
+        }
+    }
+
     /// Whether it is true for the record at its depth.
     pub(super) fn holds(&self, env: &mut Vec<u32>, view: View<'a>) -> bool {
         let route = &self.route;
@@ -40,9 +49,8 @@ impl<'a> Match<'a> {
             Goal::Count(..) => {
                 let outer = env.clone();
                 let load = |env: &mut Vec<u32>, _| env.extend(&outer);
-                let mut count = 0;
-                route.follow(vec![(0, x)], &load, view, &mut |ends| count += ends.len());
-                return self.is_in_range(count);
+                let counts = route.count(vec![(0, x)], &load, view, self.enough());
+                return self.is_in_range(counts[0]);
             }
         };
         answer == self.wanted
@@ -166,6 +174,49 @@ impl<'s, 'a> Search<'s, 'a> {
         // one that fits is the earliest.
         let between = &self.route.moves[i + 1..place];
         bound.is_later || between.iter().any(|step| !matches!(step, Move::Keep(_)))
+    }
+}
+
+/// Collects distinct ends of a route until there are enough.
+pub(super) struct Collector<'s, 'a> {
+    route: &'s Route<'a>,
+    view: View<'a>,
+    enough: usize,
+    seen: Seen,
+    pub(super) found: Vec<u32>,
+}
+
+impl<'s, 'a> Collector<'s, 'a> {
+    pub(super) fn new(route: &'s Route<'a>, view: View<'a>, enough: usize) -> Self {
+        Self {
+            route,
+            view,
+            enough,
+            seen: Seen::default(),
+            found: Vec::new(),
+        }
+    }
+
+    /// Goes on from a record at a move. Returns whether there are enough ends
+    /// now.
+    pub(super) fn search(&mut self, i: usize, x: u32, env: &mut Vec<u32>) -> bool {
+        let (step, view) = (self.route.moves.get(i), self.view);
+        if let Some(Move::Keep(condition)) = step {
+            return condition.on(x, env, view) && self.search(i + 1, x, env);
+        }
+        if !self.seen.insert((i as u32, x)) {
+            return false;
+        }
+        let Some(step) = step else {
+            self.found.push(x);
+            return self.found.len() >= self.enough;
+        };
+        let mut is_enough = false;
+        step.next(x, env, view, |y, env| {
+            is_enough = self.search(i + 1, y, env);
+            is_enough
+        });
+        is_enough
     }
 }
 

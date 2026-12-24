@@ -348,3 +348,35 @@ fn the_largest_numbers_are_allowed() {
         Err(QueryError::Plan(PlanError::UnknownOType(_)))
     ));
 }
+
+/// Every event shares its object with all others. To look at all of them for
+/// each event would take minutes.
+#[test]
+fn counting_stops_when_the_answer_is_certain() {
+    const N: usize = 100_000;
+    let mut log = OCEL::builder().object("hub", "x");
+    for i in 0..N {
+        let id = format!("e{i}");
+        log = log.event(&id, "a", Timestamp::from_unix_micros(i as i64));
+        log = log.link(&id, "hub", None);
+    }
+    let ocel = log.build().unwrap();
+    let events = Query::new(&ocel).events();
+    let count = |found: Steps<Log<'_>, EventVar>| found.collect().unwrap().num_rows();
+
+    assert_eq!(
+        count(events.filter(|e| e.objects().events().at_least(2))),
+        N
+    );
+    assert_eq!(count(events.filter(|e| e.objects().events().at_most(5))), 0);
+    assert_eq!(count(events.filter(|e| e.objects().events().exactly(3))), 0);
+    // The object is reached again from every event.
+    let again = events.filter(|e| e.objects().events().objects().events().at_least(4));
+    assert_eq!(count(again), N);
+    // Inside another condition, each event is tested on its own.
+    let either = events.filter(|e| {
+        let is_last = e.id().eq(format!("e{}", N - 1));
+        is_last.or(e.objects().events().at_most(5))
+    });
+    assert_eq!(count(either), 1);
+}

@@ -221,10 +221,7 @@ impl<'a> Match<'a> {
         for block in records.to_vec().chunks(BLOCK) {
             let starts = (0..).zip(block.iter().copied()).collect();
             let load = |env: &mut Vec<u32>, row: u32| env.push(block[row as usize]);
-            let mut counts = vec![0; block.len()];
-            self.route.follow(starts, &load, view, &mut |pairs| {
-                pairs.iter().for_each(|&(row, _)| counts[row as usize] += 1);
-            });
+            let counts = self.route.count(starts, &load, view, self.enough());
             let is_kept = |&(_, count): &(_, _)| self.is_in_range(count);
             found.extend(block.iter().zip(counts).filter(is_kept).map(|(&x, _)| x));
         }

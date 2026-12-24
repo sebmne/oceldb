@@ -2,6 +2,7 @@
 
 use rapidhash::RapidHashSet;
 
+use super::search::Collector;
 use crate::engine::physical::{Move, Route};
 use crate::engine::view::View;
 
@@ -14,6 +15,16 @@ pub(super) const BLOCK: usize = 1024;
 /// About how many pairs are in memory for each move. A few rows can lead to
 /// millions of records, and are then followed one after the other.
 const MOST_PAIRS: usize = 1 << 16;
+
+/// If a move leads from a row to more than this many times the ends that it
+/// needs, it is better to look for them one after the other. This takes longer
+/// for each record, but stops as soon as there are enough. The logs of the
+/// tests are too small for that, so there it is done earlier.
+const SURPLUS: usize = if cfg!(test) { 1 } else { 4 };
+
+/// If more than one of this many rows does not have enough ends, it is faster
+/// to follow the others together after all.
+const IN_VAIN: usize = 8;
 
 /// Adds the records that lead to a row, from the outermost to the innermost.
 type Load<'l> = &'l dyn Fn(&mut Vec<u32>, u32);
@@ -28,7 +39,22 @@ impl<'a> Route<'a> {
         view: View<'a>,
         found: &mut dyn FnMut(Pairs),
     ) {
-        self.follow_from(0, starts, load, view, found);
+        self.follow_from(0, starts, load, view, usize::MAX, found);
+    }
+
+    /// Counts the distinct ends for each row, but may stop at `enough`.
+    pub(super) fn count(
+        &self,
+        starts: Pairs,
+        load: Load<'_>,
+        view: View<'a>,
+        enough: usize,
+    ) -> Vec<usize> {
+        let mut counts = vec![0; starts.len()];
+        self.follow_from(0, starts, load, view, enough, &mut |pairs| {
+            pairs.iter().for_each(|&(row, _)| counts[row as usize] += 1);
+        });
+        counts
     }
 
     fn follow_from(
@@ -37,19 +63,52 @@ impl<'a> Route<'a> {
         mut pairs: Pairs,
         load: Load<'_>,
         view: View<'a>,
+        enough: usize,
         found: &mut dyn FnMut(Pairs),
     ) {
         for (i, step) in self.moves.iter().enumerate().skip(first) {
-            if step.count(&pairs, view) > MOST_PAIRS
+            let count = step.count(&pairs, view);
+            let few = enough.saturating_mul(SURPLUS);
+            if count > few && count / few > rows(&pairs).count() {
+                return self.search_from(i, &pairs, load, view, enough, found);
+            }
+            if count > MOST_PAIRS
                 && let Some(middle) = middle(&pairs)
             {
                 let rest = pairs.split_off(middle);
-                self.follow_from(i, pairs, load, view, found);
-                return self.follow_from(i, rest, load, view, found);
+                self.follow_from(i, pairs, load, view, enough, found);
+                return self.follow_from(i, rest, load, view, enough, found);
             }
             pairs = step.follow(pairs, load, view);
         }
         found(pairs);
+    }
+
+    /// The same for one row after the other, each until it has enough ends.
+    fn search_from(
+        &self,
+        first: usize,
+        pairs: &Pairs,
+        load: Load<'_>,
+        view: View<'a>,
+        enough: usize,
+        found: &mut dyn FnMut(Pairs),
+    ) {
+        let (mut env, mut done, mut in_vain) = (Vec::new(), 0, 0);
+        for (i, starts) in rows(pairs).enumerate() {
+            if in_vain > 2 + i / IN_VAIN {
+                let rest = pairs[done..].to_vec();
+                return self.follow_from(first, rest, load, view, usize::MAX, found);
+            }
+            let row = starts[0].0;
+            env.clear();
+            load(&mut env, row);
+            let mut ends = Collector::new(self, view, enough);
+            let is_enough = starts.iter().any(|&(_, x)| ends.search(first, x, &mut env));
+            found(ends.found.iter().map(|&y| (row, y)).collect());
+            done += starts.len();
+            in_vain += usize::from(!is_enough);
+        }
     }
 
     /// What 1 to `max` repetitions of the route reach from any of these.
@@ -86,6 +145,11 @@ impl<'a> Route<'a> {
         }
         found
     }
+}
+
+/// The pairs of each row.
+fn rows(pairs: &Pairs) -> impl Iterator<Item = &[(u32, u32)]> {
+    pairs.chunk_by(|a, b| a.0 == b.0)
 }
 
 /// Where to divide the pairs in two, unless all belong to one row.
