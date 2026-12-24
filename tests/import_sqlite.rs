@@ -122,6 +122,29 @@ fn structural_problems_are_syntax_errors() {
     assert_eq!(result.err().and_then(|e| e.issue()), Some(Issue::Syntax));
 }
 
+/// A row that belongs to no record is found, also if a NULL stands beside it.
+#[test]
+fn rows_without_a_record_are_syntax_errors() {
+    let extra_event = "INSERT INTO event_CreatePurchaseOrder VALUES
+        ('e9', '2022-01-09 15:00', NULL, NULL, NULL, NULL);";
+    let extra_object = "INSERT INTO object_Invoice VALUES ('R9', '2022-01-09 15:00', NULL);";
+    let cases = [
+        extra_event.to_owned(),
+        extra_object.to_owned(),
+        extra_event.replace("'e9'", "NULL"),
+        extra_object.replace("'R9'", "NULL"),
+        format!("{extra_event} INSERT INTO event VALUES (NULL, 'Create Purchase Order');"),
+        format!("{extra_object} INSERT INTO object VALUES (NULL, 'Invoice');"),
+    ];
+    for sql in &cases {
+        assert_eq!(
+            rejected(&format!("{EXAMPLE} {sql}")),
+            Issue::Syntax,
+            "{sql}"
+        );
+    }
+}
+
 #[test]
 fn unknown_tables_warn() {
     let sql = format!("{EXAMPLE} CREATE TABLE notes (x TEXT);");

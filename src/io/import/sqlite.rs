@@ -196,9 +196,12 @@ impl Reader<'_, '_> {
     /// its type in the base table (`event` or `object`).
     fn check_rows(&self, base: &str, t: &Type) -> Result {
         let table = quote(&t.table);
+        // SQLite collects the IDs of the subquery once. `NOT EXISTS` would scan
+        // the base table again for every row if the file has no index on its IDs.
+        // Without the checks for NULL, one NULL would hide all extra rows.
         let extra = format!(
-            "SELECT count(*) FROM {table} t WHERE NOT EXISTS \
-             (SELECT 1 FROM {base} b WHERE b.ocel_id = t.ocel_id AND b.ocel_type = ?1)"
+            "SELECT count(*) FROM {table} WHERE ocel_id IS NULL OR ocel_id NOT IN \
+             (SELECT ocel_id FROM {base} WHERE ocel_type = ?1 AND ocel_id IS NOT NULL)"
         );
         if self.count(&extra, &t.name)? > 0 {
             let detail = format!(
