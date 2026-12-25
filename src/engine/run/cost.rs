@@ -208,7 +208,7 @@ impl Move<'_> {
         let (count, reached) = all.fold((0, 0), |(count, reached), objects| {
             (count + objects.len(), reached + links.of_all(objects))
         });
-        (count > 0).then(|| reached as f64 / count as f64)
+        (count > 0).then_some(reached as f64 / count as f64)
     }
 }
 
