@@ -141,7 +141,7 @@ def test_short_forms_filter(query):
     events, objects = query.events(), query.objects()
     assert ids(events.with_activities(["count", "weigh"])) == ["c1", "w1"]
     assert ids(events.with_ids(id for id in ("p1", "p2", "x"))) == ["p1", "p2"]
-    assert ids(events.between(at(6), at(8))) == ["s1", "s2"]
+    assert ids(events.during(at(6), at(8))) == ["s1", "s2"]
     assert ids(events.before(at(6)).after(at(0))) == ["p1"]
     assert ids(objects.with_otypes([])) == []
 
@@ -154,7 +154,7 @@ def test_reachable_repeats_a_path(query):
 
 def test_traces_lead_to_events_and_pairs(query):
     orders = query.objects().with_otype("order")
-    traces = orders.trace()
+    traces = orders.traces()
     assert (ids(traces.first()), ids(traces.last())) == (["p1", "s2"], ["p2", "s1"])
     assert (ids(traces.nth(1)), ids(traces.nth(2))) == (["p2", "s1"], [])
     pairs = traces.pairs()
@@ -179,22 +179,26 @@ def test_traces_lead_to_events_and_pairs(query):
     # A pair leads back to its own object, and its event to all of them.
     assert (ids(shared.objects()), ids(shared.targets().objects())) == (["o1"], ["i1", "o1"])
     open_ = pairs.filter(lambda p: p.object().value_at("status", p.source().time()) == "open")
-    assert ids(open_.objects().trace().last()) == ["s1"]
+    assert ids(open_.objects().traces().last()) == ["s1"]
 
 
 def test_a_filtered_trace_only_has_the_events_that_are_left(query):
-    trace = query.objects().with_id("i1").trace()
+    trace = query.objects().with_id("i1").traces()
     left = trace.filter(lambda e: e.activity() != "count")
     assert (ids(left.first()), ids(left.nth(1)), ids(left.last())) == (["s1"], ["w1"], ["w1"])
     assert (ids(left.pairs().sources()), ids(left.pairs().targets())) == (["s1"], ["w1"])
     slow = left.pairs().filter(lambda p: p.target().time() > p.source().time() + timedelta(hours=3))
     assert ids(slow.targets()) == ["w1"]
+    # The object of a tested link has a single trace as well.
+    links = query.events().with_id("s1").links()
+    counted = links.filter(lambda l: l.object().trace().last().with_id("w1").exists())
+    assert ids(counted.objects()) == ["i1"]
     # Every filter leaves less, and the trace before it stays the same.
     assert ids(left.filter(lambda e: e.time() < at(10)).last()) == ["s1"]
     assert ids(trace.last()) == ["w1"]
     # The condition can read the records around it.
     before = query.events().with_(
-        lambda e: e.objects().trace().filter(lambda f: f.time() < e.time()).last().with_id("c1")
+        lambda e: e.objects().traces().filter(lambda f: f.time() < e.time()).last().with_id("c1")
     )
     assert ids(before) == ["w1"]
     with pytest.raises(TypeError, match=r"must return Condition.*exists\(\)"):
@@ -202,15 +206,15 @@ def test_a_filtered_trace_only_has_the_events_that_are_left(query):
 
 
 def test_a_trace_can_be_cut_at_a_time(query):
-    trace = query.objects().with_id("i1").trace()
+    trace = query.objects().with_id("i1").traces()
     batch = polars.DataFrame(query.events().collect())
     time = dict(batch.select("id", "time").iter_rows())
     assert ids(trace.before(time["w1"]).last()) == ["c1"]
     assert ids(trace.after(time["s1"]).first()) == ["c1"]
-    between = trace.between(time["s1"], time["w1"])
-    assert (ids(between.first()), ids(between.last())) == (["s1"], ["c1"])
+    during = trace.during(time["s1"], time["w1"])
+    assert (ids(during.first()), ids(during.last())) == (["s1"], ["c1"])
     before = query.events().with_(
-        lambda e: e.objects().trace().before(e.time()).last().with_id("c1")
+        lambda e: e.objects().traces().before(e.time()).last().with_id("c1")
     )
     assert ids(before) == ["w1"]
 
@@ -293,12 +297,12 @@ def test_what_does_not_fit_the_log_is_a_value_error(query):
     with pytest.raises(ValueError, match="time zone"):
         events.before(datetime(2024, 1, 1))
     with pytest.raises(ValueError, match=r"Use last\(\)"):
-        objects.trace().nth(-1)
+        objects.traces().nth(-1)
 
 
 def test_what_the_rust_compiler_rejects_is_a_type_error(query):
     events, objects = query.events(), query.objects()
-    relations, pairs = objects.relations(Direction.Outgoing), objects.trace().pairs()
+    relations, pairs = objects.relations(Direction.Outgoing), objects.traces().pairs()
     for write, reason in [
         (lambda: events.filter(lambda e: e.activity() == "pay" and e.time() < at(1)), "Use `&`"),
         (lambda: events.filter(lambda e: at(0) < e.time() < at(1)), "Use `&`"),
@@ -312,6 +316,9 @@ def test_what_the_rust_compiler_rejects_is_a_type_error(query):
         (lambda: relations.filter(lambda r: r.targets().exists()), r"relation.*target\(\)"),
         (lambda: pairs.filter(lambda p: p.sources().exists()), r"single pair.*source\(\)"),
         (lambda: pairs.target(), r"only a filter.*single pair.*targets\(\)"),
+        (lambda: objects.with_(lambda o: o.traces().last()), r"single object.*trace\(\)"),
+        (lambda: objects.trace(), r"only a filter.*single object.*traces\(\)"),
+        (lambda: events.with_(lambda e: e.objects().trace().last()), r"Use traces\(\)"),
         (lambda: events.filter(lambda e: e.value("amount") == None), "is_null"),  # noqa: E711
         (lambda: events.filter(lambda e: e.activity() == ["pay"]), "a value of type list"),
         (lambda: events.with_activities("pay"), "several values"),
@@ -321,7 +328,7 @@ def test_what_the_rust_compiler_rejects_is_a_type_error(query):
         (lambda: events.bind(binding.object("a")), "kind event, not object"),
         (lambda: objects.excluding(binding.event("a")), "kind object, not event"),
         (lambda: objects.reachable(2, lambda o: o.events()), "must return ObjectSteps"),
-        (lambda: objects.trace().pairs().bind(binding.event("a")), "kind pair, not event"),
+        (lambda: objects.traces().pairs().bind(binding.event("a")), "kind pair, not event"),
     ]:
         with pytest.raises(TypeError, match=reason):
             write()

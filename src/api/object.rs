@@ -90,7 +90,7 @@ impl<'a> Object<'a> {
     /// that are next to each other follow each other directly for this object.
     /// Events with the same time keep the order in which they were added.
     ///
-    /// [`Steps::trace`](crate::expr::Steps::trace) leads to the traces of many
+    /// [`Steps::traces`](crate::expr::Steps::traces) leads to the traces of many
     /// objects in a query, and [`OCEL::directly_follows_graph`] counts what
     /// follows what in all of them.
     ///

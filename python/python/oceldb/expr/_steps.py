@@ -72,7 +72,7 @@ class Steps(Record, Generic[O, V, B]):
         )
 
     def _is_tested(self) -> bool:
-        return isinstance(self._origin, Scope) and self._path.is_start()
+        return isinstance(self._origin, Scope) and self._path.owner(self._origin) is not None
 
     def _one(self, name: str, step: Path) -> Path:
         """The step to the one record that a tested one has there."""
@@ -242,7 +242,7 @@ class EventSteps(IdentifiedSteps[O, "EventSteps[Scope]", EventBinding], EventRec
         """Keep the events after this time, which is excluded."""
         return self.filter(lambda e: e.time() > time)
 
-    def between(self, start: Time, end: Time) -> Self:
+    def during(self, start: Time, end: Time) -> Self:
         """Keep the events from ``start`` on and before ``end``."""
         return self.filter(lambda e: (e.time() >= start) & (e.time() < end))
 
@@ -269,13 +269,17 @@ class ObjectSteps(IdentifiedSteps[O, "ObjectSteps[Scope]", ObjectBinding], Objec
         end = "source" if direction == Direction.Outgoing else "target"
         return RelationSteps(self._origin, self._path.preimage(end))
 
-    def trace(self) -> Traces[O]:
-        """Turn to the traces of these objects.
+    def traces(self) -> Traces[O]:
+        """Turn to the traces of these objects, one for each of them.
 
         The trace of an object is the sequence of its events in the order of
         the log. Each event occurs once, however many links it has to the object.
         """
-        return Traces(self._origin, self._path, Trace())
+        return Traces(self._origin, self._several("trace", self._path), Trace())
+
+    def trace(self: ObjectSteps[Scope]) -> Traces[Scope]:
+        """The trace of the tested object, see :meth:`traces`."""
+        return Traces(self._origin, self._one("trace", self._path), Trace())
 
     def reachable(
         self, max_depth: int | None, step: Callable[[ObjectSteps[Scope]], ObjectSteps[Scope]]
@@ -287,7 +291,7 @@ class ObjectSteps(IdentifiedSteps[O, "ObjectSteps[Scope]", ObjectBinding], Objec
             shipments.reachable(None, lambda o: o.targets_via("contains"))
 
         The filters of the path apply to every repetition. A start is only part
-        of the result if a cycle leads back to it.
+        of the result if a cycle leads back to it, or if another start reaches it.
         """
         start = Scope()
         reached = expect(ObjectSteps, step(ObjectSteps(start, Path("object"))))
@@ -411,7 +415,7 @@ class Traces(Generic[O]):
         All steps then only see the events that are left. These are the waits
         from each arrival to the start that comes next, whatever is between::
 
-            orders.trace().filter(
+            orders.traces().filter(
                 lambda e: e.activity().is_in(["arrive", "start"])
             ).pairs().filter(
                 lambda p: (p.source().activity() == "arrive")
@@ -427,7 +431,7 @@ class Traces(Generic[O]):
 
         This is the last event of each order before a payment::
 
-            payments.with_(lambda e: e.objects().trace().before(e.time()).last())
+            payments.with_(lambda e: e.objects().traces().before(e.time()).last())
         """
         return self.filter(lambda e: e.time() < time)
 
@@ -435,7 +439,7 @@ class Traces(Generic[O]):
         """Keep the events of each trace after this time, which is excluded."""
         return self.filter(lambda e: e.time() > time)
 
-    def between(self, start: Time, end: Time) -> Self:
+    def during(self, start: Time, end: Time) -> Self:
         """Keep the events of each trace from ``start`` on and before ``end``."""
         return self.filter(lambda e: (e.time() >= start) & (e.time() < end))
 
@@ -462,7 +466,7 @@ class Traces(Generic[O]):
         The same two events are a pair for each object that goes from one to
         the other::
 
-            orders.trace().pairs().filter(
+            orders.traces().pairs().filter(
                 lambda p: p.target().time() > p.source().time() + timedelta(days=2)
             )
         """

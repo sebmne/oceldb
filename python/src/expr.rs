@@ -126,10 +126,6 @@ impl Path {
         Ok(Self(plain::Path::new(kind(start)?)))
     }
 
-    fn is_start(&self) -> bool {
-        self.0.steps.is_empty()
-    }
-
     fn preimage(&self, of: &str) -> PyResult<Self> {
         Ok(Self(self.0.then(Step::Preimage(end(of)?))))
     }

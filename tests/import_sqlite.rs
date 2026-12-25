@@ -204,6 +204,26 @@ fn object_values_without_a_time_are_initial_with_a_warning() {
 }
 
 #[test]
+fn a_type_that_is_listed_twice_is_read_once() {
+    let sql = EXAMPLE.to_owned()
+        + "INSERT INTO object_map_type VALUES ('Purchase Order', 'purchaseorder');
+           INSERT INTO event_map_type VALUES ('Create Purchase Order', 'CreatePurchaseOrder');";
+    let (expected, _) = import(EXAMPLE).unwrap();
+    let (ocel, report) = import(&sql).unwrap();
+    assert_eq!(counts(&report), [(Issue::DuplicateDeclaration, 2)]);
+    for name in ["po_product", "po_quantity"] {
+        let history = |ocel: &OCEL| {
+            let history = ocel.object("PO1").unwrap().history(name).unwrap();
+            history
+                .map(|(t, v)| format!("{t:?} {v:?}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(history(&ocel), history(&expected));
+    }
+    assert_eq!(ocel.events().len(), 1);
+}
+
+#[test]
 fn an_event_needs_a_time() {
     let null = EXAMPLE.replace("('e1', '2022-01-09 15:00'", "('e1', NULL");
     let column = EXAMPLE

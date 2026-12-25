@@ -13,7 +13,7 @@ is `true`. A published version can never be replaced, only yanked.
 3. Optional: run the workflow **Publish** by hand on `master`. It builds and
    tests all packages without uploading them.
 4. Publish a GitHub release from `master` with the tag `v` and the version,
-   such as `v0.11.0`.
+   such as `v0.12.0`.
 
 If only one upload fails, run the failed jobs again. Files that were already
 uploaded are skipped.

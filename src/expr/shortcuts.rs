@@ -4,8 +4,10 @@
 //! To add a filter, write a method that calls `filter`. To add a step,
 //! write a method that chains existing ones.
 
+use std::ops::{Bound, RangeBounds};
+
 use super::binding::Binding;
-use super::language::Turn;
+use super::language::{Connective, Test, Turn};
 use super::origin::{Origin, Tested};
 use super::property::{Identified, Qualified};
 use super::{Condition, EventVar, ObjectVar, Scalar, Scope, Steps, Traces};
@@ -186,19 +188,17 @@ impl<O: Origin> Steps<O, EventVar> {
         self.filter(|event| event.time().gt(time.into()))
     }
 
-    /// Keeps the events from `start` on and before `end`.
+    /// Keeps the events in a range of time.
     ///
-    /// Events at exactly `start` are included, those at exactly `end` are not.
-    /// Intervals that follow each other so share no event.
-    pub fn between(
-        &self,
-        start: impl Into<Scalar<Timestamp>>,
-        end: impl Into<Scalar<Timestamp>>,
-    ) -> Steps<O::Next, EventVar> {
-        self.filter(|event| {
-            let time = event.time();
-            time.ge(start.into()).and(time.lt(end.into()))
-        })
+    /// `start..end` excludes the end and `start..=end` includes it. A range
+    /// without a start or an end is open on that side. Both ends are a
+    /// [`Timestamp`] or the time of another event, as in
+    /// `payment.time()..payment.time() + day`.
+    pub fn during<T>(&self, range: impl RangeBounds<T>) -> Steps<O::Next, EventVar>
+    where
+        T: Into<Scalar<Timestamp>> + Clone,
+    {
+        self.filter(|event| is_within(&event.time(), range))
     }
 }
 
@@ -349,7 +349,7 @@ impl<O: Origin> Traces<O> {
     /// Keeps the events of each trace before this time.
     ///
     /// Events at exactly this time are excluded. Pass a [`Timestamp`] or the
-    /// time of another event. Like [`Self::after`] and [`Self::between`], this
+    /// time of another event. Like [`Self::after`] and [`Self::during`], this
     /// finds the place of the time without a look at every event.
     ///
     /// # Examples
@@ -370,13 +370,13 @@ impl<O: Origin> Traces<O> {
     ///
     /// // The last thing that had happened to each order at this time.
     /// let orders = Query::new(&ocel).objects().with_otype("order");
-    /// let latest = orders.trace().before(t(25)).last();
+    /// let latest = orders.traces().before(t(25)).last();
     /// assert_eq!(latest.with_activity("check").collect()?.num_rows(), 1);
     ///
     /// // Payments of orders whose last event before was a check.
     /// let payments = Query::new(&ocel).events().with_activity("pay");
     /// let checked = payments.with(|e| {
-    ///     let before = e.objects().trace().before(e.time()).last();
+    ///     let before = e.objects().traces().before(e.time()).last();
     ///     before.with_activity("check")
     /// });
     /// assert_eq!(checked.collect()?.num_rows(), 1);
@@ -393,19 +393,65 @@ impl<O: Origin> Traces<O> {
         self.filter(|event| event.time().gt(time.into()))
     }
 
-    /// Keeps the events of each trace from `start` on and before `end`.
+    /// Keeps the events of each trace in a range of time.
     ///
-    /// Events at exactly `start` are included, those at exactly `end` are not.
-    /// Intervals that follow each other so share no event. See
-    /// [`Self::before`].
-    pub fn between(
-        &self,
-        start: impl Into<Scalar<Timestamp>>,
-        end: impl Into<Scalar<Timestamp>>,
-    ) -> Self {
-        self.filter(|event| {
-            let time = event.time();
-            time.ge(start.into()).and(time.lt(end.into()))
-        })
+    /// `start..end` excludes the end and `start..=end` includes it. A range
+    /// without a start or an end is open on that side. See [`Self::before`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use oceldb::{OCEL, Query, Timestamp};
+    ///
+    /// let t = Timestamp::from_unix_micros;
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .event("e1", "pay", t(10))
+    ///     .event("e2", "check", t(20))
+    ///     .event("e3", "ship", t(30))
+    ///     .link("e1", "o1", None)
+    ///     .link("e2", "o1", None)
+    ///     .link("e3", "o1", None)
+    ///     .build()?;
+    ///
+    /// let orders = Query::new(&ocel).objects().with_otype("order");
+    /// let pairs = orders.traces().during(t(10)..=t(30)).pairs();
+    /// assert_eq!(pairs.collect()?.num_rows(), 2);
+    ///
+    /// // Payments with a check in the 15 microseconds from then on.
+    /// let payments = Query::new(&ocel).events().with_activity("pay");
+    /// let checked = payments.with(|e| {
+    ///     let end = e.time() + Duration::from_micros(15);
+    ///     let soon = e.objects().traces().during(e.time()..end);
+    ///     soon.last().with_activity("check")
+    /// });
+    /// assert_eq!(checked.collect()?.num_rows(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn during<T>(&self, range: impl RangeBounds<T>) -> Self
+    where
+        T: Into<Scalar<Timestamp>> + Clone,
+    {
+        self.filter(|event| is_within(&event.time(), range))
     }
+}
+
+/// Requires that a time is in a range. An open side requires nothing.
+fn is_within<T>(time: &Scalar<Timestamp>, range: impl RangeBounds<T>) -> Condition
+where
+    T: Into<Scalar<Timestamp>> + Clone,
+{
+    let start = match range.start_bound() {
+        Bound::Included(start) => Some(time.ge(start.clone().into())),
+        Bound::Excluded(start) => Some(time.gt(start.clone().into())),
+        Bound::Unbounded => None,
+    };
+    let end = match range.end_bound() {
+        Bound::Included(end) => Some(time.le(end.clone().into())),
+        Bound::Excluded(end) => Some(time.lt(end.clone().into())),
+        Bound::Unbounded => None,
+    };
+    let sides = start.into_iter().chain(end).map(|side| side.test);
+    Condition::new(Test::Combine(Connective::And, sides.collect()))
 }

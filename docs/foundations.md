@@ -694,17 +694,17 @@ can therefore also run through $D$.
 
 | Method | Path |
 |---|---|
-| `trace().pairs()` of objects | $\mathsf{object_D}^{-1}$ |
+| `traces().pairs()` of objects | $\mathsf{object_D}^{-1}$ |
 | `objects()`, `sources()`, `targets()` of pairs | $\mathsf{object_D}$, $\mathsf{source_D}$, $\mathsf{target_D}$ |
-| `trace().first()`, `trace().last()` of objects | $o \mapsto \lbrace \min E_o \rbrace$ and $o \mapsto \lbrace \max E_o \rbrace$, or $\emptyset$ if $E_o$ is empty |
-| `trace().nth(n)` of objects | $o \mapsto \lbrace e \in E_o \mid n = \lvert \lbrace g \in E_o \mid g <_E e \rbrace \rvert \rbrace$ |
+| `traces().first()`, `traces().last()` of objects | $o \mapsto \lbrace \min E_o \rbrace$ and $o \mapsto \lbrace \max E_o \rbrace$, or $\emptyset$ if $E_o$ is empty |
+| `traces().nth(n)` of objects | $o \mapsto \lbrace e \in E_o \mid n = \lvert \lbrace g \in E_o \mid g <_E e \rbrace \rvert \rbrace$ |
 
 A filter of a trace restricts it before the next step. For a condition $\varphi$ on
 events, let $E_o^\varphi$ be the set of all $e \in E_o$ for which $\varphi$ is true.
-The steps after `trace().filter(φ)` are those of the table with $E_o^\varphi$ in place
+The steps after `traces().filter(φ)` are those of the table with $E_o^\varphi$ in place
 of $E_o$, and $D^\varphi$ is defined by it in the same way as $D$. If another filter
 $\psi$ follows, they use $E_o^{\varphi \wedge \psi}$, so the order of the filters does
-not matter. The filters `before(t)`, `after(t)` and `between(s, t)` have the conditions
+not matter. The filters `before(t)`, `after(t)` and `during(s..t)` have the conditions
 $\mathsf{time}(e) < t$, $\mathsf{time}(e) > t$ and $s \le \mathsf{time}(e) < t$. Since
 $<_E$ refines the order of time, each of them leaves consecutive elements of $\tau(o)$.
 

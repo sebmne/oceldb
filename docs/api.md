@@ -1,6 +1,6 @@
 # Rust API
 
-This document describes the public API of the `oceldb` crate, version 0.11:
+This document describes the public API of the `oceldb` crate, version 0.12:
 how to create a log, read its records, query it, reduce it, and exchange it
 with other tools. For the signature of every item, run
 `cargo doc --all-features --no-deps --open`.
@@ -391,7 +391,7 @@ leaves the old ones unchanged, so several queries can share a beginning.
 | Links | `events()`, `objects()` | The events or objects at their ends |
 | Relations | `sources()`, `targets()` | The objects at their ends |
 | Objects | `reachable(max_depth, step)` | See [Repeated steps](#repeated-steps) |
-| Objects | `trace()` | See [Traces](#traces) |
+| Objects | `traces()` | See [Traces](#traces) |
 | Any | `filter(condition)` | Those for which the condition is true |
 
 The result of a step is a set. A record that several others lead to occurs
@@ -423,9 +423,11 @@ single record, so its properties follow directly, as in
 | Link | `event()`, `object()` | The event or object at this end |
 | Relation | `source()`, `target()` | The object at this end |
 | Pair | `object()`, `source()`, `target()` | The object, the first or the second event, see [Traces](#traces) |
+| Object | `trace()` | Its trace, see [Traces](#traces) |
 
 The names tell one record from several. A tested link has an `object()`, while
-`links()` lead to `objects()`. The other form does not compile.
+`links()` lead to `objects()`. In the same way, a tested object has a `trace()` and
+`objects()` have `traces()`. The other form does not compile.
 
 The other side of a comparison is a value or another property. A
 `std::time::Duration` can be added to a time or subtracted from it, as in
@@ -471,7 +473,7 @@ qualifier. Add `.or(link.qualifier().is_null())` to keep them.
 | `event.value(field)` | The value of the event |
 | `object.value_at(field, time)` | The value of the object at a time, which can be that of an event |
 | `object.values(field).any(condition)` | True if the condition is true for one value the object ever had |
-| `object.values(field).all(condition)` | True if the condition is true for each value the object ever had, or if it has none |
+| `object.values(field).all(condition)` | True if the condition is true for each value the object ever had, or if it has none. Unknown if its type does not declare the field |
 
 `field` is a name or a selector from the module `oceldb::expr::field`. A name
 refers to the declarations of all activities or of all object types. If they
@@ -608,7 +610,8 @@ assert_eq!(contents.with_otype("item").collect()?.num_rows(), 1);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-- A start is part of the result only if a cycle leads back to it.
+- A start is part of the result only if a cycle leads back to it, or if another
+  start reaches it.
 - A filter inside the step applies to every repetition. With
   `|o| o.targets_via("contains").with_otype("item")` the search above would end
   before the box and find nothing.
@@ -630,8 +633,9 @@ The trace of an object is the sequence of its events in the order of
 `ocel.events()`. Each event occurs once, however many links it has to the
 object. Two events that are next to each other in the trace follow each other
 directly for this object. `object.trace()` iterates over the trace of a single
-object, from either end. In a query, `objects.trace()` stands for the traces of all of them, and
-these steps start there.
+object, from either end. In a query, `objects.traces()` stands for the traces of
+all objects, one for each. A tested object `o` has a single `o.trace()`. The same
+steps start at both.
 
 | Method | Leads to |
 |---|---|
@@ -651,7 +655,7 @@ without a look at every event. The trace of a single object has them as well.
 |---|---|
 | `before(time)` | Before this time, which is excluded |
 | `after(time)` | After this time, which is excluded |
-| `between(start, end)` | From `start` on and before `end`. Intervals that follow each other share no event |
+| `during(range)` | In a Rust range, such as `start..end` without the end or `start..=end` with it |
 
 A pair consists of an object and two events. `objects()`, `sources()` and
 `targets()` lead from pairs to the object, the first and the second event. The
@@ -688,21 +692,21 @@ assert_eq!(eventually.collect()?.num_rows(), 2);
 
 // Orders that had to wait for more than a day after the confirmation.
 let day = Duration::from_secs(24 * 60 * 60);
-let pairs = orders.trace().pairs();
+let pairs = orders.traces().pairs();
 let slow = pairs.filter(|p| p.target().time().gt(p.source().time() + day));
 let confirmed = slow.filter(|p| p.source().activity().eq("confirm"));
 assert_eq!(confirmed.objects().collect()?.num_rows(), 1);
 
 // The last event of each order is a payment.
-let ends = orders.trace().last();
+let ends = orders.traces().last();
 assert_eq!(ends.with_activity("pay").collect()?.num_rows(), 2);
 
 // From each confirmation to the payment that comes next, without the reminders.
-let payments = orders.trace().filter(|e| e.activity().is_in(["confirm", "pay"]));
+let payments = orders.traces().filter(|e| e.activity().is_in(["confirm", "pay"]));
 assert_eq!(payments.pairs().collect()?.num_rows(), 2);
 
 // The last event of each order before hour 51.
-let latest = orders.trace().before(hour(51)).last();
+let latest = orders.traces().before(hour(51)).last();
 assert_eq!(latest.with_activity("remind").collect()?.num_rows(), 1);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
@@ -713,7 +717,7 @@ assert_eq!(latest.with_activity("remind").collect()?.num_rows(), 1);
 - `pairs.objects()` leads only to the object whose trace contains the pair, while
   `pairs.targets().objects()` leads to all objects of the second event.
 - The condition or time of a trace can come from the records around it, as in
-  every other path. `e.objects().trace().before(e.time()).last()` leads from a
+  every other path. `e.objects().traces().before(e.time()).last()` leads from a
   tested event `e` to the last event of each object at an earlier time.
 - A pair belongs to one object. If two objects go from one event to the same
   next event, there are two pairs.
@@ -849,7 +853,7 @@ paths. `v` is the tested record.
 | Links, relations | `with_qualifier(q)`, `with_qualifiers(qs)` | `filter(\|v\| v.qualifier().eq(q))`, `is_in(qs)` |
 | Links, relations | `without_qualifier()` | `filter(\|v\| v.qualifier().is_null())` |
 | Events | `before(time)`, `after(time)` | `filter(\|v\| v.time().lt(time))`, `gt(time)` |
-| Events | `between(start, end)` | `filter(\|v\| v.time().ge(start).and(v.time().lt(end)))` |
+| Events | `during(range)` | Comparisons with both ends of a Rust range, such as `start..end` |
 | Events | `objects()`, `objects_via(q)` | `links().objects()`, `links().with_qualifier(q).objects()` |
 | Objects | `events()`, `events_via(q)` | `links().events()`, `links().with_qualifier(q).events()` |
 | Objects | `targets()`, `targets_via(q)` | `relations(Direction::Outgoing).targets()`, with qualifier `q` |
@@ -938,7 +942,7 @@ forms. `log.events()` and `log.objects()` start at what is left of the log.
 
 | To select | Write |
 |---|---|
-| Events in a range of time | `log.events().between(start, end)` |
+| Events in a range of time | `log.events().during(start..end)` |
 | Objects by their events | `log.objects().with(\|o\| o.events().with_activity("pay"))` |
 | Events of selected objects | `log.objects().with_otype("order").events()` |
 | Links | `log.events().links().with_qualifier("payer")` |

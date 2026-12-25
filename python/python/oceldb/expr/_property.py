@@ -89,5 +89,8 @@ class Values:
         return _oceldb.any(self._whose, self._field, scope, test)
 
     def all(self, condition: Callable[[Scalar], Condition]) -> Condition:
-        """Require that the condition is true for every value, if there are any."""
+        """Require that the condition is true for every value, if there are any.
+
+        It is neither true nor false if the type does not declare the field.
+        """
         return ~self.any(lambda value: ~expect(Condition, condition(value)))

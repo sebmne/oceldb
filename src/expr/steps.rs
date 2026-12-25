@@ -224,16 +224,6 @@ impl<O: Origin> Steps<O, ObjectVar> {
         }))
     }
 
-    /// Turns to the traces of these objects.
-    ///
-    /// See [`Traces`] for the steps that start there.
-    pub fn trace(&self) -> Traces<O> {
-        Traces {
-            objects: self.clone(),
-            events: Trace::default(),
-        }
-    }
-
     /// Leads to the objects that 1 to `max_depth` repetitions of `step` reach.
     ///
     /// A step is any path from an object to objects, such as
@@ -241,8 +231,9 @@ impl<O: Origin> Steps<O, ObjectVar> {
     /// its filters apply to every repetition. To cross an object without having
     /// it in the result, filter after `reachable` and not inside the step.
     ///
-    /// A start is only part of the result if a cycle leads back to it. A
-    /// `max_depth` of zero reaches nothing and [`usize::MAX`] has no limit.
+    /// A start is only part of the result if a cycle leads back to it, or if
+    /// another start reaches it. A `max_depth` of zero reaches nothing and
+    /// [`usize::MAX`] has no limit.
     ///
     /// # Examples
     ///
@@ -288,8 +279,9 @@ impl<O: Origin> Steps<O, ObjectVar> {
 ///
 /// The trace of an object is the sequence of its events in the order of
 /// [`OCEL::events`](crate::OCEL::events). Each event occurs once, however many
-/// links it has to the object. Obtain the traces from [`Steps::trace`], and the
-/// trace of a single object from [`Object::trace`](crate::Object::trace).
+/// links it has to the object. Obtain them from [`Steps::traces`]. The
+/// trace of a tested object is its [`Steps::trace`], and that of a handle is
+/// [`Object::trace`](crate::Object::trace).
 ///
 /// # Examples
 ///
@@ -317,7 +309,7 @@ impl<O: Origin> Steps<O, ObjectVar> {
 /// assert_eq!(paid.collect()?.num_rows(), 2);
 ///
 /// // Orders that had to wait for more than 50 microseconds between two events.
-/// let slow = orders.trace().pairs().filter(|pair| {
+/// let slow = orders.traces().pairs().filter(|pair| {
 ///     let end = pair.source().time() + Duration::from_micros(50);
 ///     pair.target().time().gt(end)
 /// });
@@ -332,7 +324,34 @@ pub struct Traces<O> {
     events: Trace,
 }
 
+impl<O: Set> Steps<O, ObjectVar> {
+    /// Turns to the traces of these objects, one for each of them.
+    ///
+    /// See [`Traces`] for the steps that start there. A tested object has a
+    /// single trace, which is its [`trace`](Steps::trace). So this does not
+    /// compile:
+    ///
+    /// ```compile_fail,E0599
+    /// use oceldb::{OCEL, Query};
+    ///
+    /// # let ocel = OCEL::builder().activity("pay").build()?;
+    /// let objects = Query::new(&ocel).objects();
+    /// objects.with(|o| o.traces().last().with_activity("pay")).collect()?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn traces(&self) -> Traces<O> {
+        Traces::new(self.clone())
+    }
+}
+
 impl<O: Origin> Traces<O> {
+    pub(super) fn new(objects: Steps<O, ObjectVar>) -> Self {
+        Self {
+            objects,
+            events: Trace::default(),
+        }
+    }
+
     /// Keeps the events of each trace for which the condition is true.
     ///
     /// All steps then only see the events that are left. [`Self::pairs`] leads
@@ -354,7 +373,7 @@ impl<O: Origin> Traces<O> {
     ///     .link("e2", "o1", None)
     ///     .link("e3", "o1", None)
     ///     .build()?;
-    /// let traces = Query::new(&ocel).objects().trace();
+    /// let traces = Query::new(&ocel).objects().traces();
     ///
     /// // From each arrival to the start that comes next, whatever is between.
     /// let waits = traces

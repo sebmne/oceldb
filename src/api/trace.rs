@@ -1,5 +1,7 @@
 //! The iterator [`Trace`].
 
+use std::ops::{Bound, RangeBounds};
+
 use crate::store::EventRow;
 use crate::{Event, OCEL, Timestamp};
 
@@ -46,7 +48,7 @@ impl<'a> Trace<'a> {
     ///
     /// let before = trace.clone().before(t(30)).last();
     /// assert_eq!(before.unwrap().id(), "e2");
-    /// assert_eq!(trace.between(t(10), t(30)).count(), 2);
+    /// assert_eq!(trace.during(t(10)..t(30)).count(), 2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn before(self, time: Timestamp) -> Self {
@@ -60,10 +62,24 @@ impl<'a> Trace<'a> {
         Self { events, ..self }
     }
 
-    /// Keeps the events from `start` on and before `end`.
-    pub fn between(self, start: Timestamp, end: Timestamp) -> Self {
-        let events = &self.events[self.place(|t| t < start)..];
-        Self { events, ..self }.before(end)
+    /// Keeps the events in a range of time.
+    ///
+    /// `start..end` excludes the end and `start..=end` includes it. A range
+    /// without a start or an end is open on that side.
+    pub fn during(self, range: impl RangeBounds<Timestamp>) -> Self {
+        let start = match range.start_bound() {
+            Bound::Included(&start) => self.place(|t| t < start),
+            Bound::Excluded(&start) => self.place(|t| t <= start),
+            Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            Bound::Included(&end) => self.place(|t| t <= end),
+            Bound::Excluded(&end) => self.place(|t| t < end),
+            Bound::Unbounded => self.events.len(),
+        };
+        // A range can end before it starts.
+        let events = &self.events[start.min(end)..end];
+        Self { events, ..self }
     }
 
     /// The first place whose time is not that early.

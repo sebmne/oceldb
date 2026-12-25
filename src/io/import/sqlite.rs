@@ -175,6 +175,7 @@ impl Reader<'_, '_> {
         let mut stmt = self.db.prepare(&sql).map_err(syntax)?;
         let mut rows = stmt.query([]).map_err(syntax)?;
         let mut types = Vec::new();
+        let mut declared: Vec<(String, String)> = Vec::new();
         while let Some(row) = rows.next().map_err(syntax)? {
             let (name, table) = match both(row) {
                 Ok((name, table)) => (name.to_owned(), format!("{prefix}{table}")),
@@ -184,6 +185,12 @@ impl Reader<'_, '_> {
                 }
             };
             self.loader.add(Statement::Type { kind, name: &name })?;
+            // The rows of a table count once, even if its type is listed twice.
+            let is_same = |(n, t): &(String, String)| *n == name && t.eq_ignore_ascii_case(&table);
+            if declared.iter().any(is_same) {
+                continue;
+            }
+            declared.push((name.clone(), table.clone()));
             let sql = "SELECT name, type FROM pragma_table_info(?1) ORDER BY cid";
             let mut columns = self.db.prepare(sql).map_err(syntax)?;
             let mut cols = columns.query([&table]).map_err(syntax)?;

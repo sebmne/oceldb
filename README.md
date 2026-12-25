@@ -153,8 +153,8 @@ An XES log becomes object-centric on import. Cases, resources, roles and
 groups turn into objects that the events link to. Name the type of the cases
 with `OCEL::importer().case_type("loan")`. The default is `case`.
 
-For JSON and XML, place both type lists before the records. Interleaving
-type lists and records can currently trigger a false duplicate-ID error.
+The lists of a JSON or XML file can have any order. The import is fastest if both
+lists of types come before the records, because it reads the file twice otherwise.
 See the [import and export rules](docs/api.md#import-and-export-files) for validation rules,
 warnings, and how initial values are encoded.
 

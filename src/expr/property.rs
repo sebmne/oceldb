@@ -8,7 +8,7 @@ use super::binding::Binding;
 use super::field::Selector;
 use super::language::{End, Operand, Owner, Place, Property, Step};
 use super::origin::Tested;
-use super::{EventVar, LinkVar, ObjectVar, PairVar, RelationVar, Scalar, Steps, Values};
+use super::{EventVar, LinkVar, ObjectVar, PairVar, RelationVar, Scalar, Steps, Traces, Values};
 use crate::Timestamp;
 
 /// A record with an external ID: an event or an object.
@@ -164,7 +164,7 @@ properties!(Steps<Tested>);
 properties!(Binding<'_>);
 
 // What belongs to a tested link, relation or pair is a single record again, so
-// its properties can be read as well.
+// its properties can be read as well. An object has a single trace.
 
 impl<S> Steps<Tested, S> {
     fn one<T>(&self, step: Step) -> Steps<Tested, T> {
@@ -200,6 +200,24 @@ impl Steps<Tested, LinkVar> {
     /// ```
     pub fn object(&self) -> Steps<Tested, ObjectVar> {
         self.one(Step::Image(End::Object))
+    }
+}
+
+impl Steps<Tested, ObjectVar> {
+    /// Returns the trace of the object.
+    ///
+    /// See [`Traces`] for the steps that start there. A set of objects has
+    /// [`traces`](Steps::traces) instead, so this does not compile:
+    ///
+    /// ```compile_fail,E0599
+    /// use oceldb::{OCEL, Query};
+    ///
+    /// # let ocel = OCEL::builder().build()?;
+    /// Query::new(&ocel).objects().trace().last().collect()?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn trace(&self) -> Traces<Tested> {
+        Traces::new(self.clone())
     }
 }
 

@@ -217,6 +217,31 @@ fn nested_attributes_keep_their_path_and_the_rest_is_reported() {
 }
 
 #[test]
+fn ignored_parts_of_a_trace_do_not_repeat_its_case() {
+    let parts = [
+        (
+            r#"<list key="l"><values/></list>"#,
+            Some(Issue::UnsupportedContent),
+        ),
+        ("<what/>", Some(Issue::UnknownContent)),
+        (r#"<container key="c"/>"#, None),
+    ];
+    for (part, issue) in parts {
+        // Before and after the attributes and events that count.
+        let content = format!(
+            "{part}{}{part}<int key=\"n\" value=\"4\"/>",
+            event("a", 1, "")
+        );
+        let (ocel, report) = import(&trace("1", &content)).unwrap();
+        let expected: Vec<_> = issue.map(|issue| (issue, 2)).into_iter().collect();
+        assert_eq!(warnings(&report), expected, "{part}");
+        assert_eq!((ocel.objects().len(), ocel.events().len()), (1, 1));
+        let n = ocel.object("1").unwrap().history("n").unwrap().next();
+        assert_eq!(n, Some((EffectiveTime::Initial, Value::Integer(4))));
+    }
+}
+
+#[test]
 fn deep_nesting_ends_with_a_warning() {
     let depth = 100_000;
     let deep = "<int key=\"k\" value=\"1\">".repeat(depth) + &"</int>".repeat(depth);

@@ -1,6 +1,7 @@
 //! Traces and what follows directly in them, by handles, queries and filters.
 
 use std::collections::BTreeMap;
+use std::ops::{Bound, RangeBounds};
 use std::time::Duration;
 
 use arrow_array::RecordBatch;
@@ -174,7 +175,7 @@ fn a_time_cuts_off_the_same_events_everywhere() {
     for ocel in (0..30).map(dense) {
         for handle in ocel.objects() {
             let all: Vec<_> = handle.trace().collect();
-            let steps = object(&ocel, handle.id()).trace();
+            let steps = object(&ocel, handle.id()).traces();
             let check = |trace: Trace<'_>, traces: Traces<Log<'_>>, keep: &dyn Fn(i64) -> bool| {
                 let is_kept = |e: &Event<'_>| keep(e.time().as_unix_micros());
                 let expected: Vec<_> = all.iter().copied().filter(is_kept).collect();
@@ -198,9 +199,17 @@ fn a_time_cuts_off_the_same_events_everywhere() {
                 check(handle.trace().before(time), steps.before(time), &|x| x < t);
                 check(handle.trace().after(time), steps.after(time), &|x| x > t);
                 for end in -1..6 {
-                    let (trace, until) = (handle.trace(), at(end));
-                    let traces = steps.between(time, until);
-                    check(trace.between(time, until), traces, &|x| t <= x && x < end);
+                    let until = at(end);
+                    let sides = [
+                        (Bound::Included(time), Bound::Excluded(until)),
+                        (Bound::Excluded(time), Bound::Included(until)),
+                        (Bound::Unbounded, Bound::Included(until)),
+                        (Bound::Included(time), Bound::Unbounded),
+                    ];
+                    for range in sides {
+                        let (trace, traces) = (handle.trace(), steps.during(range));
+                        check(trace.during(range), traces, &|x| range.contains(&at(x)));
+                    }
                 }
             }
         }
@@ -213,17 +222,24 @@ fn the_time_of_a_trace_can_come_from_another_record() {
     let events = Query::new(&ocel).events();
     // The event before e4 is e2 for the order, and there is none for the item.
     let confirmed = events.with(|e| {
-        let before = e.objects().trace().before(e.time());
+        let before = e.objects().traces().before(e.time());
         before.last().with_activity("confirm")
     });
     assert_eq!(ids(&confirmed), ["e4", "e6"]);
     // Within 20 microseconds, another event of an object of the event follows.
     let soon = events.with(|e| {
         let end = e.time() + Duration::from_micros(20);
-        let traces = e.objects().trace();
+        let traces = e.objects().traces();
         traces.after(e.time()).before(end).first()
     });
     assert_eq!(ids(&soon), ["e1", "e3", "e5", "e6"]);
+    // The range has the event itself and those at both of its ends. For the
+    // item, e5 is at the time of e4.
+    let soon = events.with(|e| {
+        let end = e.time() + Duration::from_micros(20);
+        e.objects().traces().during(e.time()..=end).nth(1)
+    });
+    assert_eq!(ids(&soon), ["e1", "e2", "e3", "e4", "e5", "e6"]);
     // In a rule of a filter as well. The other filters of the trace still count.
     let kept = Filter::new(&ocel).keep(|log| {
         log.objects().filter(|o| {
@@ -245,7 +261,7 @@ fn queries_find_the_same_as_the_handles() {
             let found = |event: Steps<Log<'_>, EventVar>| ids(&event).pop();
             let expected = |n: Option<usize>| Some(trace.get(n?)?.id().to_owned());
 
-            let traces = steps.trace();
+            let traces = steps.traces();
             assert_eq!(found(traces.first()), expected(Some(0)));
             assert_eq!(found(traces.last()), expected(trace.len().checked_sub(1)));
             for n in [0, 1, 2, trace.len(), usize::MAX] {
@@ -281,7 +297,7 @@ fn queries_find_the_same_as_the_handles() {
 #[test]
 fn pairs_have_the_columns_of_their_records() {
     let ocel = log();
-    let pairs = object(&ocel, "i1").trace().pairs();
+    let pairs = object(&ocel, "i1").traces().pairs();
     let columns = |batch: &RecordBatch| -> Vec<String> {
         let schema = batch.schema();
         schema.fields().iter().map(|f| f.name().clone()).collect()
@@ -311,14 +327,14 @@ fn pairs_have_the_columns_of_their_records() {
     assert_eq!(columns(&bound)[..8], names);
     assert_eq!(columns(&bound)[8..], ["id", "otype"]);
     assert_eq!(bound.num_rows(), 2);
-    let empty = object(&ocel, "lonely").trace().pairs().collect().unwrap();
+    let empty = object(&ocel, "lonely").traces().pairs().collect().unwrap();
     assert_eq!((empty.num_rows(), empty.num_columns()), (0, 8));
 }
 
 #[test]
 fn a_condition_reads_both_events_of_a_pair() {
     let ocel = log();
-    let pairs = Query::new(&ocel).objects().trace().pairs();
+    let pairs = Query::new(&ocel).objects().traces().pairs();
     let wait = Duration::from_micros(15);
     let slow = pairs.filter(|p| p.target().time().gt(p.source().time() + wait));
     assert_eq!(ids(&slow.sources()), ["e2"]);
@@ -338,13 +354,13 @@ fn a_condition_reads_both_events_of_a_pair() {
 #[test]
 fn a_pair_leads_back_to_its_object() {
     let ocel = log();
-    let pairs = Query::new(&ocel).objects().trace().pairs();
+    let pairs = Query::new(&ocel).objects().traces().pairs();
     // Only the order o2 goes from e5 to e6, although the item takes part in e5.
     let reminded = pairs.filter(|p| p.target().activity().eq("remind"));
     assert_eq!(ids(&reminded.objects()), ["o2"]);
     assert_eq!(ids(&reminded.sources().objects()), ["i1", "o2"]);
     // The query goes on from there.
-    assert_eq!(ids(&reminded.objects().trace().first()), ["e3"]);
+    assert_eq!(ids(&reminded.objects().traces().first()), ["e3"]);
 
     let of_items = pairs.filter(|p| p.object().otype().eq("item"));
     assert_eq!(ids(&of_items.targets()), ["e4"]);
@@ -374,7 +390,7 @@ fn a_condition_reads_the_values_of_the_object_of_a_pair() {
         .link("e2", "i1", None)
         .build()
         .unwrap();
-    let pairs = Query::new(&ocel).objects().trace().pairs();
+    let pairs = Query::new(&ocel).objects().traces().pairs();
     // The status of the object when the pair ends.
     let paid = pairs.filter(|p| p.object().value_at("status", p.target().time()).eq("paid"));
     assert_eq!(ids(&paid.objects()), ["o1"]);
@@ -388,9 +404,9 @@ fn a_filtered_trace_is_the_trace_without_the_other_events() {
     for ocel in (0..30).map(dense) {
         let left = Filter::new(&ocel).remove_activities(["b"]);
         let left = left.collect().unwrap();
-        let traces = Query::new(&ocel).objects().trace();
+        let traces = Query::new(&ocel).objects().traces();
         let traces = traces.filter(|e| !e.activity().eq("b"));
-        let expected = Query::new(&left).objects().trace();
+        let expected = Query::new(&left).objects().traces();
 
         assert_eq!(ids(&traces.first()), ids(&expected.first()));
         assert_eq!(ids(&traces.last()), ids(&expected.last()));
@@ -413,7 +429,7 @@ fn a_filtered_trace_is_the_trace_without_the_other_events() {
 #[test]
 fn a_filtered_trace_skips_events_in_between() {
     let ocel = log();
-    let traces = object(&ocel, "o2").trace();
+    let traces = object(&ocel, "o2").traces();
     let waits = traces.filter(|e| e.activity().is_in(["confirm", "pay"]));
     assert_eq!(ids(&waits.pairs().sources()), ["e5"]);
     assert_eq!(ids(&waits.pairs().targets()), ["e7"]);
@@ -429,7 +445,7 @@ fn a_filtered_trace_skips_events_in_between() {
 fn a_filter_of_a_trace_reads_the_records_around_it() {
     let ocel = log();
     let last_before = |e: &Steps<Tested, EventVar>| {
-        let traces = e.objects().trace();
+        let traces = e.objects().traces();
         traces.filter(|f| f.time().lt(e.time())).last()
     };
     // The event before e4 is e2 for the order, and there is none for the item.
@@ -439,13 +455,13 @@ fn a_filter_of_a_trace_reads_the_records_around_it() {
 
     // So do the pairs of such a trace, in a condition and after a kept record.
     let step_before = |e: &Steps<Tested, EventVar>| {
-        let traces = e.objects().trace();
+        let traces = e.objects().traces();
         let pairs = traces.filter(|f| f.time().lt(e.time())).pairs();
         pairs.filter(|p| p.target().time().ge(at(30)))
     };
     assert_eq!(ids(&events.with(step_before)), ["e6", "e7"]);
     let event = binding::event("event");
-    let traces = events.with_id("e6").bind(event).objects().trace();
+    let traces = events.with_id("e6").bind(event).objects().traces();
     let pairs = traces.filter(|f| f.time().lt(event.time())).pairs();
     let batch = pairs.collect().unwrap();
     assert_eq!(column(&batch, "event.id"), [Some("e6")]);
@@ -490,8 +506,8 @@ fn a_removed_event_closes_the_gap_it_leaves() {
         ["o1", "o2"]
     );
     let ends = Filter::new(&ocel)
-        .remove(|log| log.objects().trace().last())
-        .remove(|log| log.objects().trace().first());
+        .remove(|log| log.objects().traces().last())
+        .remove(|log| log.objects().traces().first());
     // The first rule leaves e5 as the only event of the item.
     let ends = ends.collect().unwrap();
     let left: Vec<_> = ends.events().map(|e| e.id()).collect();
@@ -501,7 +517,7 @@ fn a_removed_event_closes_the_gap_it_leaves() {
 #[test]
 fn what_does_not_fit_is_an_error() {
     let ocel = log();
-    let rule = Filter::new(&ocel).keep(|log| log.objects().trace().pairs());
+    let rule = Filter::new(&ocel).keep(|log| log.objects().traces().pairs());
     let error = rule.collect().unwrap_err();
     assert!(matches!(error, FilterError::Plan(PlanError::Invalid(_))));
     assert!(error.to_string().contains("pairs"), "{error}");
@@ -510,7 +526,7 @@ fn what_does_not_fit_is_an_error() {
     let typo = objects.filter(|o| o.directly_follows("confirm", "payy"));
     let error = typo.collect().unwrap_err();
     assert!(matches!(error, QueryError::Plan(PlanError::UnknownActivity(name)) if name == "payy"));
-    let typo = objects.trace().filter(|e| e.activity().eq("payy"));
+    let typo = objects.traces().filter(|e| e.activity().eq("payy"));
     let error = typo.last().collect().unwrap_err();
     assert!(matches!(error, QueryError::Plan(PlanError::UnknownActivity(name)) if name == "payy"));
 }

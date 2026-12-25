@@ -353,7 +353,8 @@ impl<T> Values<T> {
     /// Requires that the condition is true for every value.
     ///
     /// It is also true for an object without any value. Add [`Self::any`] to
-    /// exclude those.
+    /// exclude those. For an object whose type does not declare the attribute,
+    /// it is neither true nor false.
     pub fn all(&self, condition: impl FnOnce(&Scalar<Option<T>>) -> Condition) -> Condition {
         !self.any(|value| !condition(value))
     }

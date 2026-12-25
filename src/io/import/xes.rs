@@ -62,8 +62,9 @@ struct Attribute {
 
 /// What a pass does with the content of the log.
 trait Sink {
-    /// The attributes of the trace with this number, from 0. They can come
-    /// in several parts, after the events as well.
+    /// The attributes of the trace with this number, from 0. The first call
+    /// has none and adds the case. The attributes can come in several parts,
+    /// after the events as well.
     fn case(&mut self, trace: usize, attributes: &[Attribute]) -> Result;
 
     /// An event, with the number of its trace unless it is outside of one.
@@ -149,6 +150,10 @@ impl<'a, S: Sink> Pass<'a, S> {
             }
             attributes.clear();
             p.attribute_tree(&e, "trace", &mut attributes)?;
+            // An ignored element leaves nothing, and the case was added above.
+            if attributes.is_empty() {
+                return Ok(());
+            }
             p.sink.case(number, &attributes)
         })
     }
