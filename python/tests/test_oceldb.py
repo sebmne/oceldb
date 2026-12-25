@@ -150,6 +150,12 @@ def test_links_and_relations_lead_to_both_ends(ocel):
     assert len(item.relations(Direction.Incoming)) == 1
 
 
+def test_a_trace_has_the_events_of_an_object(ocel):
+    assert [e.id() for e in ocel.object("i1").trace()] == ["e2"]
+    graph = ocel.directly_follows_graph()
+    assert repr(graph) == "RecordBatch(4 rows: otype, source, target, count)"
+
+
 def test_records_are_equal_by_identity(ocel, path):
     pay = ocel.event("e2")
     assert pay == ocel.event("e2") != ocel.event("e1")

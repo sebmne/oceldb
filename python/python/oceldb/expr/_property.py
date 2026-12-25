@@ -5,11 +5,11 @@ from datetime import datetime
 from typing import TypeAlias, TypeVar
 
 from .. import _oceldb
-from .._oceldb import Condition, Scalar, Scope
+from .._oceldb import Condition, Owner, Scalar, Scope
 from .field import Field, _selector
 
 Time: TypeAlias = datetime | Scalar
-Whose: TypeAlias = Scope | tuple[str, str]
+Whose: TypeAlias = Owner | tuple[str, str]
 
 T = TypeVar("T")
 

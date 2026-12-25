@@ -162,10 +162,13 @@ warnings, and how initial values are encoded.
 | Find a declaration | `event.activity()`, `object.otype()` | The declaration exposes its fields and instances. |
 | Iterate over events | `ocel.events()`, `activity.events()` | Events follow time order. Ties preserve insertion order. |
 | Follow event links | `event.links()`, `object.links()` | Each occurrence keeps its qualifier. Repeated links count separately. |
+| Follow the events of an object | `object.trace()` | Each event occurs once, in the order of the log. |
 | Traverse object relations | `object.relations(direction)` | Incoming and outgoing traversals preserve the original source and target. |
 | [Query linked objects](docs/api.md#shortcuts) | `Query::new(&ocel).events().with_activity("ship").objects_via("item")` | Follow links qualified as `item` from shipments to distinct objects. |
 | [Repeat an object path](docs/api.md#repeated-steps) | `orders.reachable(3, \|o\| o.targets_via("contains"))` | Visit distinct objects through one to three containment relations. |
 | [Filter by cardinality](docs/api.md#paths-in-conditions) | `orders.filter(\|o\| o.events().with_activity("pay").exactly(1))` | Keep orders with one distinct payment event. |
+| [Find what follows directly](docs/api.md#traces) | `orders.filter(\|o\| o.directly_follows("confirm", "pay"))` | Keep orders with a payment directly after a confirmation. |
+| [Count what follows directly](docs/api.md#traces) | `ocel.directly_follows_graph()` | Return one Arrow batch with the count for each object type and two activities. |
 | [Keep an earlier record](docs/api.md#keep-earlier-records) | `orders.bind("order").events()` | Return each order with each of its events. Use `binding::object("order")` to read the order in later filters. |
 | [Include attributes in Arrow](docs/api.md#keep-earlier-records) | `.bind(payment.include("amount"))`, `.bind(order.include_at("status", payment.time()))` | Append `payment.amount` and the order's status at payment time as `order.status`. |
 | Read [query results](docs/api.md#results) | `orders.collect()?` | Return one Arrow batch. The rows have no particular order. |

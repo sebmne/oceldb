@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use super::{Check, Condition, Goal, Match, Move, Route, TimeBound};
-use crate::engine::logical::{Chain, Comparison, Side, Step, Table, Test};
+use crate::engine::logical::{Chain, Comparison, Record, Side, Step, Table, Test};
 use crate::expr::language::{Connective, End, Kind, Property};
 
 impl<'a> From<Chain<'a>> for Route<'a> {
@@ -28,6 +28,7 @@ fn moves(chain: Chain<'_>) -> Vec<Move<'_>> {
                 }
                 _ => Move::To(end),
             },
+            Step::Turn(turn) => Move::Turn(turn),
             Step::Keep(test) => Move::Keep(Rc::new(Condition::new(test, true))),
             Step::Repeat(chain, max) => Move::Repeat(Rc::new(chain.into()), max),
         };
@@ -82,8 +83,8 @@ impl<'a> Condition<'a> {
                 }
                 Check::Compare(comparison, wanted)
             }
-            Test::Any(depth, fields, test) => {
-                Check::Any(depth, fields, Rc::new(Self::new(*test, wanted)), wanted)
+            Test::Any(record, fields, test) => {
+                Check::Any(record, fields, Rc::new(Self::new(*test, wanted)), wanted)
             }
             Test::Count {
                 depth,
@@ -159,7 +160,14 @@ impl<'a> TimeBound<'a> {
 /// By how much the time of the event under test is moved, if this is it.
 fn shift(side: &Side<'_>) -> Option<i64> {
     match side {
-        Side::Property(0, Table::Records(Kind::Event), Property::Time) => Some(0),
+        Side::Property(
+            Record {
+                depth: 0,
+                member: None,
+            },
+            Table::Records(Kind::Event),
+            Property::Time,
+        ) => Some(0),
         Side::Shifted(time, by) if shift(time) == Some(0) => Some(*by),
         _ => None,
     }

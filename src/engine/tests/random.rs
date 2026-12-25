@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::expr::language::{
-    Bound, Connective, End, Field, Kind, Literal, Operand, Owner, Path, Property, Repeat, Scope,
-    Step, Test,
+    Bound, Connective, End, Field, Kind, Literal, Operand, Owner, Path, Place, Property, Repeat,
+    Scope, Step, Test, Turn,
 };
 use crate::{DataType, EffectiveTime, OCEL, Timestamp, Value};
 
@@ -90,6 +90,24 @@ pub(super) fn log(r: &mut Random) -> OCEL {
     b.build().unwrap()
 }
 
+const PLACES: [Place; 3] = [Place::Object, Place::Source, Place::Target];
+
+/// The records that belong to the tested one and can be read as well.
+fn members(scope: &Scope, kind: Kind) -> Around {
+    let ends = |ends: [End; 2]| {
+        let owner = |end| (Owner::End(scope.clone(), end), end.kind());
+        ends.map(owner).to_vec()
+    };
+    match kind {
+        Kind::Event | Kind::Object => vec![],
+        Kind::Link => ends([End::Event, End::Object]),
+        Kind::Relation => ends([End::Source, End::Target]),
+        Kind::Pair => PLACES
+            .map(|place| (Owner::At(scope.clone(), place), place.kind()))
+            .to_vec(),
+    }
+}
+
 /// The records that can be read, from the innermost to the outermost.
 pub(super) type Around = Vec<(Owner, Kind)>;
 
@@ -136,6 +154,13 @@ fn test(r: &mut Random, around: &Around, depth: u64) -> Test {
         r.pick(around)
     } else {
         around[0].clone()
+    };
+    let (owner, kind) = match owner {
+        Owner::Tested(scope) if kind == Kind::Pair => r.pick(&members(&scope, kind)),
+        Owner::Tested(scope) if matches!(kind, Kind::Link | Kind::Relation) && r.below(2) == 0 => {
+            r.pick(&members(&scope, kind))
+        }
+        owner => (owner, kind),
     };
     match r.below(if depth == 0 { 6 } else { 14 }) {
         0 | 1 => {
@@ -251,7 +276,10 @@ pub(super) fn path(r: &mut Random, start: Kind, around: &Around, depth: u64, bin
                     name: name.clone(),
                     included: vec![],
                 }));
-                around.insert(0, (Owner::Bound(name, kind), kind));
+                // A pair can be bound, but nothing reads it by its name.
+                if kind != Kind::Pair {
+                    around.insert(0, (Owner::Bound(name, kind), kind));
+                }
                 path = step(r, path, kind);
             }
             3 if kind == Kind::Object && depth > 0 => {
@@ -282,13 +310,18 @@ pub(super) fn path(r: &mut Random, start: Kind, around: &Around, depth: u64, bin
 
 pub(super) fn keep(r: &mut Random, path: Path, around: &Around, depth: u64) -> Path {
     let scope = Scope::new();
-    let mut around = around.clone();
-    around.insert(0, (Owner::Tested(scope.clone()), path.end()));
-    let test = test(r, &around, depth);
+    let mut inside = vec![(Owner::Tested(scope.clone()), path.end())];
+    inside.extend(members(&scope, path.end()));
+    inside.extend_from_slice(around);
+    let test = test(r, &inside, depth);
     path.then(Step::Keep(scope, Arc::new(test)))
 }
 
 fn step(r: &mut Random, path: Path, kind: Kind) -> Path {
+    if kind == Kind::Object && r.below(3) == 0 {
+        let n = r.below(3) as usize;
+        return path.then(r.pick(&[Step::Pairs, Step::Nth(n)]));
+    }
     let (out, to) = match kind {
         Kind::Event => (End::Event, End::Object),
         Kind::Object => r.pick(&[
@@ -297,7 +330,16 @@ fn step(r: &mut Random, path: Path, kind: Kind) -> Path {
             (End::Source, End::Target),
             (End::Target, End::Source),
         ]),
+        Kind::Link if r.below(2) == 0 => {
+            return path.then(Step::Turn(r.pick(&[
+                Turn::Next,
+                Turn::Previous,
+                Turn::Later,
+                Turn::Earlier,
+            ])));
+        }
         Kind::Link => return path.then(Step::Image(r.pick(&[End::Event, End::Object]))),
+        Kind::Pair => return path.then(Step::At(r.pick(&PLACES))),
         Kind::Relation => return path.then(Step::Image(r.pick(&[End::Source, End::Target]))),
     };
     let path = path.then(Step::Preimage(out));

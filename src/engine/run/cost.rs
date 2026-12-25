@@ -10,7 +10,7 @@ use std::rc::Rc;
 use crate::engine::logical::Comparison;
 use crate::engine::physical::{Check, Condition, Goal, Match, Move, Route};
 use crate::engine::view::View;
-use crate::expr::language::Kind;
+use crate::expr::language::{End, Kind, Turn};
 
 /// A set has one bit for each record of a table. It is only worth it if it
 /// holds more than one of this many.
@@ -165,7 +165,8 @@ impl Move<'_> {
     fn fan(&self, view: View<'_>) -> f64 {
         match self {
             Self::Out(end) | Self::Hop(end, _) => view.groups(*end).average(),
-            Self::To(_) | Self::Keep(_) => 1.0,
+            Self::Turn(Turn::Later | Turn::Earlier) => view.groups(End::Object).average() / 2.0,
+            Self::To(_) | Self::Turn(_) | Self::Keep(_) => 1.0,
             Self::Repeat(route, _) => {
                 REPEATED
                     * route
@@ -182,6 +183,7 @@ impl Move<'_> {
         match self {
             Self::To(end) => view.groups(*end).average(),
             Self::Hop(from, _) => view.groups(from.opposite()).average(),
+            Self::Turn(_) => self.fan(view),
             Self::Out(_) | Self::Keep(_) => 1.0,
             Self::Repeat(route, _) => {
                 let fans = route.moves.iter().map(|step| step.fan_back(view));

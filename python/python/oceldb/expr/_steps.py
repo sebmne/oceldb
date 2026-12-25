@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from datetime import datetime
-from typing import Any, ClassVar, Generic, Self, TypeAlias, TypeVar, cast
+from typing import Any, ClassVar, Generic, Literal, Never, Self, TypeAlias, TypeVar, cast
 
 from .. import _oceldb
 from .._oceldb import OCEL, Condition, Direction, Path, RecordBatch, Scope
@@ -43,6 +43,9 @@ V = TypeVar("V")
 B = TypeVar("B", bound=Binding)
 """The names that such records can be bound to."""
 
+_Turn: TypeAlias = Literal["next", "later"]
+_USE_FILTER = ". A condition belongs into filter()"
+
 
 class Steps(Record, Generic[O, V, B]):
     """The records that a path reaches from its start.
@@ -62,12 +65,27 @@ class Steps(Record, Generic[O, V, B]):
         return type(self)(self._origin, path)
 
     def _whose(self) -> Whose:
-        if isinstance(self._origin, Scope) and self._path.is_start():
-            return self._origin
+        if isinstance(self._origin, Scope) and (owner := self._path.owner(self._origin)):
+            return owner
         raise TypeError(
             "only the record that a filter tests has properties, not the several records "
             'at the end of a path. Use a filter there, such as `.with_activity("pay")`'
         )
+
+    def _is_tested(self) -> bool:
+        return isinstance(self._origin, Scope) and self._path.is_start()
+
+    def _one(self, name: str, step: Path) -> Path:
+        """The step to the one record that a tested one has there."""
+        if self._is_tested():
+            return step
+        raise TypeError(f"only a filter tests a single {self._kind}. Use {name}s() for several")
+
+    def _several(self, name: str, step: Path) -> Path:
+        """The step from a set of records to all that they have there."""
+        if not self._is_tested():
+            return step
+        raise TypeError(f"a filter tests a single {self._kind}. Use {name}() for its {name}")
 
     def _named(self, binding: B) -> B:
         if binding._kind != self._kind:
@@ -146,11 +164,11 @@ class Steps(Record, Generic[O, V, B]):
 
     def with_(self, path: Callable[[V], AnyPath]) -> Self:
         """Keep the records from which the path leads to at least one record."""
-        return self.filter(lambda v: expect(Steps, path(v)).exists())
+        return self.filter(lambda v: expect(Steps, path(v), _USE_FILTER).exists())
 
     def without(self, path: Callable[[V], AnyPath]) -> Self:
         """Keep the records from which the path leads nowhere."""
-        return self.filter(lambda v: expect(Steps, path(v)).exactly(0))
+        return self.filter(lambda v: expect(Steps, path(v), _USE_FILTER).exactly(0))
 
 
 AnyPath: TypeAlias = Steps[Scope, Any, Any]
@@ -249,6 +267,14 @@ class ObjectSteps(IdentifiedSteps[O, "ObjectSteps[Scope]", ObjectBinding], Objec
         end = "source" if direction == Direction.Outgoing else "target"
         return RelationSteps(self._origin, self._path.preimage(end))
 
+    def trace(self) -> Traces[O]:
+        """Turn to the traces of these objects.
+
+        The trace of an object is the sequence of its events in the order of
+        the log. Each event occurs once, however many links it has to the object.
+        """
+        return Traces(self._origin, self._path)
+
     def reachable(
         self, max_depth: int | None, step: Callable[[ObjectSteps[Scope]], ObjectSteps[Scope]]
     ) -> Self:
@@ -299,6 +325,27 @@ class ObjectSteps(IdentifiedSteps[O, "ObjectSteps[Scope]", ObjectBinding], Objec
         """Go to the sources of the incoming relations with this qualifier."""
         return self.relations(Direction.Incoming).with_qualifier(qualifier).sources()
 
+    def directly_follows(self, source: str, target: str) -> Condition:
+        """Require an event of activity ``source`` with one of ``target`` directly after it.
+
+        This is a condition, so it belongs into ``filter``::
+
+            orders.filter(lambda o: o.directly_follows("confirm", "pay"))
+        """
+        return self._follows("next", source, target)
+
+    def eventually_follows(self, source: str, target: str) -> Condition:
+        """Require an event of activity ``source`` with one of ``target`` anywhere after it.
+
+        Events with the same time count in the order of the log.
+        """
+        return self._follows("later", source, target)
+
+    def _follows(self, turn: _Turn, source: str, target: str) -> Condition:
+        self._whose()  # Only a single object has one trace.
+        sources = self.links().filter(lambda link: link.event().activity() == source)
+        return sources._turn(turn).events().with_activity(target).exists()
+
 
 class LinkSteps(QualifiedSteps[O, "LinkSteps[Scope]", LinkBinding], LinkRecord):
     """Steps that lead to links between events and objects."""
@@ -307,11 +354,23 @@ class LinkSteps(QualifiedSteps[O, "LinkSteps[Scope]", LinkBinding], LinkRecord):
 
     def events(self) -> EventSteps[O]:
         """Go to the events of these links."""
-        return EventSteps(self._origin, self._path.image("event"))
+        return EventSteps(self._origin, self._several("event", self._path.image("event")))
 
     def objects(self) -> ObjectSteps[O]:
         """Go to the objects of these links."""
-        return ObjectSteps(self._origin, self._path.image("object"))
+        return ObjectSteps(self._origin, self._several("object", self._path.image("object")))
+
+    def event(self: LinkSteps[Scope]) -> EventSteps[Scope]:
+        """The event of the tested link, with its properties."""
+        return EventSteps(self._origin, self._one("event", self._path.image("event")))
+
+    def object(self: LinkSteps[Scope]) -> ObjectSteps[Scope]:
+        """The object of the tested link, with its properties."""
+        return ObjectSteps(self._origin, self._one("object", self._path.image("object")))
+
+    def _turn(self, turn: _Turn) -> Self:
+        """Go to the links of the same objects at the next event, or at all later ones."""
+        return self._then(self._path.turn(turn))
 
 
 class RelationSteps(QualifiedSteps[O, "RelationSteps[Scope]", RelationBinding], RelationRecord):
@@ -321,8 +380,84 @@ class RelationSteps(QualifiedSteps[O, "RelationSteps[Scope]", RelationBinding], 
 
     def sources(self) -> ObjectSteps[O]:
         """Go to the sources of these relations."""
-        return ObjectSteps(self._origin, self._path.image("source"))
+        return ObjectSteps(self._origin, self._several("source", self._path.image("source")))
 
     def targets(self) -> ObjectSteps[O]:
         """Go to the targets of these relations."""
-        return ObjectSteps(self._origin, self._path.image("target"))
+        return ObjectSteps(self._origin, self._several("target", self._path.image("target")))
+
+    def source(self: RelationSteps[Scope]) -> ObjectSteps[Scope]:
+        """The source of the tested relation, with its properties."""
+        return ObjectSteps(self._origin, self._one("source", self._path.image("source")))
+
+    def target(self: RelationSteps[Scope]) -> ObjectSteps[Scope]:
+        """The target of the tested relation, with its properties."""
+        return ObjectSteps(self._origin, self._one("target", self._path.image("target")))
+
+
+class Traces(Generic[O]):
+    """The traces of objects, one for each object."""
+
+    def __init__(self, origin: O, objects: Path) -> None:
+        self._origin: O = origin
+        self._objects = objects
+
+    def first(self) -> EventSteps[O]:
+        """Go to the first event of each trace."""
+        return self.nth(0)
+
+    def last(self) -> EventSteps[O]:
+        """Go to the last event of each trace."""
+        links = LinkSteps(self._origin, self._objects.preimage("object"))
+        return links.without(lambda link: link._turn("next")).events()
+
+    def nth(self, n: int) -> EventSteps[O]:
+        """Go to the event at this place of each trace. The first one is at 0.
+
+        A trace that is too short leads to no event.
+        """
+        if n < 0:
+            raise ValueError("a place in a trace is not negative. Use last() for the last event")
+        return EventSteps(self._origin, self._objects.nth(n))
+
+    def pairs(self) -> PairSteps[O]:
+        """Go to all pairs of events that follow each other directly.
+
+        The same two events are a pair for each object that goes from one to
+        the other::
+
+            orders.trace().pairs().filter(
+                lambda p: p.target().time() > p.source().time() + timedelta(days=2)
+            )
+        """
+        return PairSteps(self._origin, self._objects.pairs())
+
+
+class PairSteps(Steps[O, "PairSteps[Scope]", Never]):
+    """Steps that lead to pairs of events that follow each other directly."""
+
+    _kind = "pair"
+
+    def objects(self) -> ObjectSteps[O]:
+        """Go to the object of each pair, whose trace contains it."""
+        return ObjectSteps(self._origin, self._several("object", self._path.at("object")))
+
+    def sources(self) -> EventSteps[O]:
+        """Go to the first event of each pair."""
+        return EventSteps(self._origin, self._several("source", self._path.at("source")))
+
+    def targets(self) -> EventSteps[O]:
+        """Go to the second event of each pair."""
+        return EventSteps(self._origin, self._several("target", self._path.at("target")))
+
+    def object(self: PairSteps[Scope]) -> ObjectSteps[Scope]:
+        """The object of the tested pair, with its properties."""
+        return ObjectSteps(self._origin, self._one("object", self._path.at("object")))
+
+    def source(self: PairSteps[Scope]) -> EventSteps[Scope]:
+        """The first event of the tested pair, with its properties."""
+        return EventSteps(self._origin, self._one("source", self._path.at("source")))
+
+    def target(self: PairSteps[Scope]) -> EventSteps[Scope]:
+        """The second event of the tested pair, with its properties."""
+        return EventSteps(self._origin, self._one("target", self._path.at("target")))

@@ -19,10 +19,10 @@ use std::cmp::Ordering;
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::logical::{Comparison, Declarations, Side};
+use super::logical::{Comparison, Declarations, Record, Side};
 use super::run::Memo;
 use crate::Timestamp;
-use crate::expr::language::{End, Kind};
+use crate::expr::language::{End, Kind, Turn};
 use crate::store::ObjectFieldRow;
 
 /// The way from records of one kind to others.
@@ -43,6 +43,8 @@ pub(super) enum Move<'a> {
     /// From records at one end of links or relations to those at the other.
     /// Only events within all bounds are reached.
     Hop(End, Vec<Rc<TimeBound<'a>>>),
+    /// From links to those of the same objects at other events.
+    Turn(Turn),
     Keep(Rc<Condition<'a>>),
     /// 1 to a number of repetitions.
     Repeat(Rc<Route<'a>>, usize),
@@ -62,7 +64,12 @@ pub(super) enum Check<'a> {
     Compare(Comparison<'a>, bool),
     /// Whether the condition holds for any value of an attribute, or for all
     /// values if the answer has to be no.
-    Any(usize, Declarations<ObjectFieldRow>, Rc<Condition<'a>>, bool),
+    Any(
+        Record,
+        Declarations<ObjectFieldRow>,
+        Rc<Condition<'a>>,
+        bool,
+    ),
     Match(Match<'a>),
     All(Vec<Rc<Condition<'a>>>),
     Either(Vec<Rc<Condition<'a>>>),
@@ -123,7 +130,7 @@ impl Move<'_> {
     /// The records before the start of the route that it reads.
     fn reads(&self) -> u64 {
         match self {
-            Self::Out(_) | Self::To(_) => 0,
+            Self::Out(_) | Self::To(_) | Self::Turn(_) => 0,
             Self::Hop(_, bounds) => bounds.iter().fold(0, |all, b| all | b.outer.reads()),
             Self::Keep(condition) => condition.reads >> 1,
             Self::Repeat(route, _) => route.reads() >> 1,
@@ -136,6 +143,7 @@ impl Move<'_> {
             Self::Out(end) => Some(end.edge()),
             Self::To(end) => Some(end.kind()),
             Self::Hop(from, _) => Some(from.opposite().kind()),
+            Self::Turn(_) => Some(Kind::Link),
             Self::Keep(_) => None,
             Self::Repeat(..) => Some(Kind::Object),
         }
@@ -174,6 +182,7 @@ impl<'a> Route<'a> {
             Move::Out(end) => Some(Move::To(*end)),
             Move::To(end) => Some(Move::Out(*end)),
             Move::Hop(from, _) => Some(Move::Hop(from.opposite(), Vec::new())),
+            Move::Turn(turn) => Some(Move::Turn(turn.opposite())),
             Move::Keep(condition) => Some(Move::Keep(condition.clone())),
             Move::Repeat(route, max) => Some(Move::Repeat(
                 Rc::new(route.back(0..route.moves.len())?),

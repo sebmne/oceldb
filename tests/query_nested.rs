@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use arrow_array::cast::AsArray;
 use oceldb::expr::field::integer;
-use oceldb::expr::{Condition, EventVar, ObjectVar, Scope, Steps, binding};
+use oceldb::expr::{Condition, EventVar, ObjectVar, Steps, Tested, binding};
 use oceldb::query::Log;
 use oceldb::{
     DataType, Direction, EffectiveTime, Event, OCEL, Object, PlanError, Query, QueryError,
@@ -81,7 +81,7 @@ fn log() -> OCEL {
 /// A condition and what it says about a handle. `None` is neither true nor
 /// false.
 type Case<S, H> = (
-    fn(&Steps<Scope, S>) -> Condition,
+    fn(&Steps<Tested, S>) -> Condition,
     for<'a> fn(H, &'a ()) -> Option<bool>,
 );
 
@@ -522,7 +522,7 @@ fn a_constant_beside_an_outer_record() {
     let ocel = log();
     let objects = Query::new(&ocel).objects();
     let of_an_order =
-        |o: &Steps<Scope, ObjectVar>| o.events().filter(|_| o.otype().eq("order")).exists();
+        |o: &Steps<Tested, ObjectVar>| o.events().filter(|_| o.otype().eq("order")).exists();
     let constant = objects.filter(|o| {
         let events = o.events();
         let events = events.filter(|e| o.otype().eq("order").or(e.id().is_in(NONE)));
@@ -540,7 +540,7 @@ fn a_constant_beside_a_negated_outer_record() {
     let constant = objects.filter(|o| {
         let events = o.events();
         let is_order =
-            |e: &Steps<Scope, EventVar>| o.otype().eq("order").and(e.objects().at_least(0));
+            |e: &Steps<Tested, EventVar>| o.otype().eq("order").and(e.objects().at_least(0));
         events.filter(|e| !is_order(e)).exists()
     });
     let expected = found(&objects.filter(|o| (!o.otype().eq("order")).and(o.events().exists())));

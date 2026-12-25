@@ -16,9 +16,10 @@ functions.
 5. [Images and preimages](#5-images-and-preimages)
 6. [Queries](#6-queries)
 7. [Sublogs and filters](#7-sublogs-and-filters)
-8. [Relation to OCEL 2.0](#8-relation-to-ocel-20)
-9. [Relation to attributed C-sets](#9-relation-to-attributed-c-sets)
-10. [Representation in oceldb](#10-representation-in-oceldb)
+8. [Traces and directly-follows](#8-traces-and-directly-follows)
+9. [Relation to OCEL 2.0](#9-relation-to-ocel-20)
+10. [Relation to attributed C-sets](#10-relation-to-attributed-c-sets)
+11. [Representation in oceldb](#11-representation-in-oceldb)
 
 ## 1. Notation
 
@@ -448,7 +449,10 @@ or unknown. They are combined as in the strong three-valued logic of
 the conjunction is the minimum and the disjunction is the maximum. The negation
 exchanges true and false and leaves unknown as it is.
 
-A condition compares terms. A term is a constant or a property of a record. Its
+A condition compares terms. A term is a constant or a property of a record. The
+functions $\mathsf{event}$, $\mathsf{object}$, $\mathsf{source}$ and $\mathsf{target}$ lead
+from a record to a single one, so the property can also be one of that record, as
+in $\mathsf{otype}(\mathsf{object}(l))$ for a link $l$. A term's
 value lies in $\mathbb W_\bot$, or it is undefined if the record does not declare the
 field.
 
@@ -637,7 +641,131 @@ restricts its input to a family $M$, and rule $i + 1$ to a family $N$, that do n
 depend on the order of the rules. By Proposition 7, both orders lead to the
 restriction to $M \cap N$. ∎
 
-## 8. Relation to OCEL 2.0
+## 8. Traces and directly-follows
+
+Which event of an object comes directly after another one is not recorded in a log.
+It follows from the links and the order of the events. The schema therefore stays as
+it is, and this section only derives a further set from a log.
+
+### 8.1 Traces
+
+For $e, f \in E$ we write $e <_E f$ if $\mathsf{time}(e) < \mathsf{time}(f)$, or if
+$\mathsf{time}(e) = \mathsf{time}(f)$ and $e \prec f$. This strict total order is the
+enumeration of the events in [section 3.1](#31-order).
+
+**Definition 14 (trace).** The events of an object $o$ are
+$E_o = \mathsf{event}[\mathsf{object}^{-1}(o)]$. The trace of $o$ is
+$\tau(o) = (E_o, <_E)$, with the order restricted to $E_o$.
+
+The trace is a finite sequence without repetitions. Several links between the same
+event and object give one element, since $E_o$ is an image. Unless $E_o$ is empty,
+it has a first event $\min E_o$ and a last event $\max E_o$.
+
+### 8.2 The directly-follows relation
+
+**Definition 15 (directly-follows).** For an object $o$ and $e, f \in E_o$, the event
+$f$ directly follows $e$, written $e \lessdot_o f$, if $e <_E f$ and no $g \in E_o$
+satisfies $e <_E g <_E f$. The directly-follows relation of a log is
+
+$$
+D = \lbrace (o, e, f) \in O \times E \times E \mid e \lessdot_o f \rbrace.
+$$
+
+Its projections are $\mathsf{object_D} \colon D \to O$ and
+$\mathsf{source_D}, \mathsf{target_D} \colon D \to E$.
+
+In order theory, $\lessdot_o$ is the cover relation of $\tau(o)$. The object is part
+of the relation because an event can have a different successor for each of its
+objects. In the example, $D$ has the elements $(o_1, e_1, e_2)$ and
+$(o_1, e_2, e_3)$. The items have one event each and do not occur in $D$.
+
+**Proposition 10.** Let $e_1 <_E \dots <_E e_n$ be the events of $o$. The elements of
+$D$ with the object $o$ are $(o, e_i, e_{i+1})$ for $1 \le i < n$. In particular, $o$
+and $e$ determine $f$, and $o$ and $f$ determine $e$.
+
+*Proof.* No event of $o$ lies between $e_i$ and $e_{i+1}$. If $e_i <_E e_j$ and
+$j \ne i + 1$, then $e_{i+1}$ lies between them. ∎
+
+The relation can thus be read off in one pass over the links of each object, which
+are ordered by event.
+
+**Paths.** Definitions 8 to 10 use nothing but sets and functions between them. Paths
+can therefore also run through $D$.
+
+| Method | Path |
+|---|---|
+| `trace().pairs()` of objects | $\mathsf{object_D}^{-1}$ |
+| `objects()`, `sources()`, `targets()` of pairs | $\mathsf{object_D}$, $\mathsf{source_D}$, $\mathsf{target_D}$ |
+| `trace().first()`, `trace().last()` of objects | $o \mapsto \lbrace \min E_o \rbrace$ and $o \mapsto \lbrace \max E_o \rbrace$, or $\emptyset$ if $E_o$ is empty |
+| `trace().nth(n)` of objects | $o \mapsto \lbrace e \in E_o \mid n = \lvert \lbrace g \in E_o \mid g <_E e \rbrace \rvert \rbrace$ |
+
+For activities $a$ and $b$, two conditions on an object $o$ use the order of its trace.
+
+| Condition | True if there are $e, f \in E_o$ with $\mathsf{activity}(e) = a$, $\mathsf{activity}(f) = b$ and |
+|---|---|
+| `directly_follows(a, b)` | $e \lessdot_o f$ |
+| `eventually_follows(a, b)` | $e <_E f$ |
+
+The first implies the second. A comparison of times in place of $e <_E f$ would not
+have this property, because it does not order events with the same time.
+
+A sublog has no component $D$, so a rule of a filter can use such a path in its
+condition but cannot select elements of $D$.
+
+### 8.3 Traces in a sublog
+
+**Proposition 11.** Let $Y$ be a sublog of $X$ and let $(o, e, f) \in D_X$. If $e$ and
+$f$ belong to the trace of $o$ in $Y$, then $(o, e, f) \in D_Y$.
+
+*Proof.* The trace of $o$ in $Y$ is a subset of the one in $X$ with the same order. An
+event between $e$ and $f$ in $Y$ would also lie between them in $X$. ∎
+
+The converse does not hold. If $e_2$ is removed from the example, $D$ consists of
+$(o_1, e_1, e_3)$, which was no element before. A filter can thus create elements of
+$D$. A condition in a query does not, since a query leaves the log as it is.
+
+### 8.4 The directly-follows graph
+
+**Definition 16 (directly-follows graph).** For an object type $t$ and activities $a$
+and $b$, let $w(t, a, b)$ be the number of $d \in D$ with
+
+$$
+\mathsf{otype}(\mathsf{object_D}(d)) = t, \qquad
+\mathsf{activity}(\mathsf{source_D}(d)) = a, \qquad
+\mathsf{activity}(\mathsf{target_D}(d)) = b.
+$$
+
+Let $w(t, \bot, a)$ and $w(t, a, \bot)$ be the numbers of objects of type $t$ whose first
+or last event has the activity $a$. The graph has an edge for each
+$(t, x, y)$ with $w(t, x, y) > 0$.
+
+The numbers count steps of objects. If three objects go together from one event to the
+next, this step counts three times.
+
+**Proposition 12.** For all $t$ and $a$,
+
+$$
+\sum_{x \in A_\bot} w(t, x, a) = \sum_{y \in A_\bot} w(t, a, y),
+$$
+
+and both sides are the number of pairs $(o, e)$ with $\mathsf{otype}(o) = t$,
+$e \in E_o$ and $\mathsf{activity}(e) = a$.
+
+*Proof.* By Proposition 10, each such pair is either the first event of $o$ or the
+target of exactly one element of $D$ with the object $o$. It is also either the last
+event of $o$ or the source of exactly one such element. ∎
+
+**Matrices.** Let $P_o$ be the Boolean matrix of $<_E$ on $E_o$, and let $M_o$ be the
+matrix with one row for each event of $o$, one column for each activity, and a 1 where
+the event has the activity. Over the Booleans, $P_o^2$ marks the pairs with an event
+between them, so $D_o = P_o \wedge \neg P_o^2$ is the matrix of $\lessdot_o$. With 0
+and 1 read as numbers, the counts for $a, b \in A$ are
+
+$$
+w(t, \cdot, \cdot) = \sum_{\mathsf{otype}(o) = t} M_o^\top D_o M_o.
+$$
+
+## 9. Relation to OCEL 2.0
 
 The [OCEL 2.0 specification](#references) defines a log in its Definition 2 as a
 tuple
@@ -702,7 +830,7 @@ $$
 If several values of an object have the same field and time, $\mathsf{oaval}$ takes
 the last one under $\prec$.
 
-**Proposition 10.** Under the assumptions above, $\pi(\iota(M)) = M$, whatever
+**Proposition 13.** Under the assumptions above, $\pi(\iota(M)) = M$, whatever
 orders $\iota$ chooses.
 
 *Proof.* The map $\iota$ takes the components of $M$ as sets and functions, and
@@ -719,7 +847,7 @@ take the latest assignment that is not later than the given time.
 The [API document](api.md#import-and-export-files) describes how the importer and
 the exporter treat files that do not satisfy these assumptions.
 
-## 9. Relation to attributed C-sets
+## 10. Relation to attributed C-sets
 
 A functor from a small category $\mathcal C$ to sets is called a C-set. Graphs are
 the best-known example. [Patterson, Lynch and Fairbanks](#references) extend C-sets
@@ -733,7 +861,7 @@ the attribute types. In Definition 6, an acset with a typing map
 $K \colon \mathcal S_1 \to \mathbf{Set}$ is a functor
 $\mathcal S \to \mathbf{Set}$ that agrees with $K$ on $\mathcal S_1$.
 
-**Proposition 11.** Let $\mathcal S$ consist of $\mathcal C$, the discrete category
+**Proposition 14.** Let $\mathcal S$ consist of $\mathcal C$, the discrete category
 with the objects $\mathbb S$, $\mathbb S_\bot$, $\mathbb I$, $\mathbb I_{-}$,
 $\mathbb D$ and $\mathbb W$, and one generating arrow for each function in part 2 of Definition 2. Let $K$ map each of the six objects to the
 data domain of this name. Then parts 1 and 2 of a log are the same as a finite acset
@@ -758,7 +886,7 @@ A log is more than an acset in two respects.
 Isomorphisms of logs are the isomorphisms of acsets that preserve $\prec$, since
 both leave data values unchanged. Sublogs are the subfunctors of the record part.
 
-## 10. Representation in oceldb
+## 11. Representation in oceldb
 
 The tables in [`src/store`](../src/store/mod.rs) hold the sets and functions of a log,
 and [`src/engine`](../src/engine/mod.rs) evaluates paths, conditions and filters on them.
@@ -773,6 +901,7 @@ and [`src/engine`](../src/engine/mod.rs) evaluates paths, conditions and filters
 | $f[S]$ and $f^{-1}[U]$ | `Step::To(f)` and `Step::Out(f)` in a logical plan |
 | $S \cap U$, $S \cup U$ and $X \setminus S$ | `s & &u`, `s \| &u` and `!s` for a `Set` |
 | A condition with three truth values | `Option<bool>`, where `None` is unknown |
+| $(o, e, f) \in D$ | Not stored. Paths use the first link between $o$ and $e$ in its place |
 | A sublog | `Sublog`, given by subsets of $E$, $O$, $L$ and $R$ |
 
 The elements of each set are numbered in the order of section 3.1. The implementation

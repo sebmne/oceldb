@@ -13,7 +13,7 @@ mod constants;
 mod rules;
 
 use self::constants::Constants;
-use crate::expr::language::{Connective, End, Kind, Property};
+use crate::expr::language::{Connective, End, Kind, Place, Property, Turn};
 use crate::store::{EventFieldRow, ObjectFieldRow, Row};
 use crate::{DataType, Value};
 
@@ -54,6 +54,8 @@ pub(super) enum Step<'a> {
     Out(End),
     /// From links or relations to the records at one end.
     To(End),
+    /// From links to those of the same objects at other events.
+    Turn(Turn),
     Keep(Test<'a>),
     /// 1 to a number of repetitions.
     Repeat(Chain<'a>, usize),
@@ -67,7 +69,7 @@ pub(super) enum Step<'a> {
 pub(super) enum Test<'a> {
     Compare(Comparison<'a>),
     /// Whether the condition holds for any value of an attribute.
-    Any(usize, Declarations<ObjectFieldRow>, Box<Test<'a>>),
+    Any(Record, Declarations<ObjectFieldRow>, Box<Test<'a>>),
     /// Whether the path from a record leads to a number of distinct records.
     Count {
         depth: usize,
@@ -82,6 +84,11 @@ pub(super) enum Test<'a> {
 /// A test that only reads values. A missing value makes the answer unknown.
 pub(super) enum Comparison<'a> {
     Always(bool),
+    /// Whether the event of a link is at this place in the trace of its object.
+    Nth(usize),
+    /// Whether a link stands for a pair. Of the links between an object and an
+    /// event, only the first does, and only if the object has a next event.
+    BeginsPair,
     /// Whether a record is one of these.
     Is(usize, Vec<u32>),
     /// Whether the activity, type or qualifier is one of these.
@@ -97,13 +104,57 @@ pub(super) enum Comparison<'a> {
 #[derive(Clone)]
 pub(super) enum Side<'a> {
     Value(Value<'a>),
-    Property(usize, Table, Property),
+    Property(Record, Table, Property),
     /// An attribute of an event.
-    Event(usize, Declarations<EventFieldRow>),
+    Event(Record, Declarations<EventFieldRow>),
     /// An attribute of an object at a time.
-    Object(usize, Declarations<ObjectFieldRow>, Box<Side<'a>>),
+    Object(Record, Declarations<ObjectFieldRow>, Box<Side<'a>>),
     /// A time moved by a number of microseconds.
     Shifted(Box<Side<'a>>, i64),
+}
+
+/// The record whose value a condition reads.
+#[derive(Clone, Copy)]
+pub(super) struct Record {
+    pub(super) depth: usize,
+    /// If it only belongs to the record at this depth, which one it is.
+    pub(super) member: Option<Member>,
+}
+
+/// The one record that a link, a relation or a pair has in this role. A pair
+/// is represented by the link of its first event.
+#[derive(Clone, Copy)]
+pub(super) enum Member {
+    End(End),
+    /// The second event of a pair.
+    NextEvent,
+}
+
+impl Member {
+    /// The kind of record that has it.
+    fn owner(self) -> Kind {
+        match self {
+            Self::End(end) => end.edge(),
+            Self::NextEvent => Kind::Link,
+        }
+    }
+
+    fn kind(self) -> Kind {
+        match self {
+            Self::End(end) => end.kind(),
+            Self::NextEvent => Kind::Event,
+        }
+    }
+}
+
+impl From<Place> for Member {
+    fn from(place: Place) -> Self {
+        match place {
+            Place::Object => Self::End(End::Object),
+            Place::Source => Self::End(End::Event),
+            Place::Target => Self::NextEvent,
+        }
+    }
 }
 
 /// What a condition tests.
@@ -136,7 +187,7 @@ impl<F: Row> Declarations<F> {
 impl Chain<'_> {
     pub(super) fn reads(&self) -> u64 {
         let reads = self.steps.iter().map(|step| match step {
-            Step::Out(_) | Step::To(_) => 0,
+            Step::Out(_) | Step::To(_) | Step::Turn(_) => 0,
             Step::Keep(test) => test.reads() >> 1,
             Step::Repeat(chain, _) => chain.reads() >> 1,
         });
@@ -148,7 +199,7 @@ impl Test<'_> {
     pub(super) fn reads(&self) -> u64 {
         match self {
             Self::Compare(comparison) => comparison.reads(),
-            Self::Any(depth, _, test) => 1 << depth | test.reads() >> 1,
+            Self::Any(record, _, test) => record.reads() | test.reads() >> 1,
             Self::Count { depth, chain, .. } => 1 << depth | chain.reads(),
             Self::Combine(_, parts) => parts.iter().fold(0, |all, part| all | part.reads()),
             Self::Not(test) => test.reads(),
@@ -160,6 +211,7 @@ impl Comparison<'_> {
     pub(super) fn reads(&self) -> u64 {
         match self {
             Self::Always(_) => 0,
+            Self::Nth(_) | Self::BeginsPair => 1,
             Self::Is(depth, _) | Self::Has(depth, ..) => 1 << depth,
             Self::In(value, _, others) => {
                 others.iter().fold(value.reads(), |all, o| all | o.reads())
@@ -170,12 +222,24 @@ impl Comparison<'_> {
     }
 }
 
+impl Record {
+    fn reads(self) -> u64 {
+        1 << self.depth
+    }
+
+    /// The same record, seen from one level further out.
+    fn outside(self) -> Option<Self> {
+        let depth = self.depth.checked_sub(1)?;
+        Some(Self { depth, ..self })
+    }
+}
+
 impl Side<'_> {
     pub(super) fn reads(&self) -> u64 {
         match self {
             Self::Value(_) => 0,
-            Self::Property(depth, ..) | Self::Event(depth, _) => 1 << depth,
-            Self::Object(depth, _, time) => 1 << depth | time.reads(),
+            Self::Property(record, ..) | Self::Event(record, _) => record.reads(),
+            Self::Object(record, _, time) => record.reads() | time.reads(),
             Self::Shifted(time, _) => time.reads(),
         }
     }
@@ -185,11 +249,11 @@ impl Side<'_> {
     pub(super) fn outside(&self) -> Option<Self> {
         Some(match self {
             Self::Value(value) => Self::Value(*value),
-            Self::Property(depth, table, of) => Self::Property(depth.checked_sub(1)?, *table, *of),
-            Self::Event(depth, fields) => Self::Event(depth.checked_sub(1)?, fields.clone()),
-            Self::Object(depth, fields, time) => {
-                let (depth, time) = (depth.checked_sub(1)?, time.outside()?);
-                Self::Object(depth, fields.clone(), Box::new(time))
+            Self::Property(record, table, of) => Self::Property(record.outside()?, *table, *of),
+            Self::Event(record, fields) => Self::Event(record.outside()?, fields.clone()),
+            Self::Object(record, fields, time) => {
+                let (record, time) = (record.outside()?, time.outside()?);
+                Self::Object(record, fields.clone(), Box::new(time))
             }
             Self::Shifted(time, by) => Self::Shifted(Box::new(time.outside()?), *by),
         })

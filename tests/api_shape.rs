@@ -20,6 +20,7 @@ fn navigation(ocel: &OCEL) {
         let _: Vec<(EffectiveTime, Value)> =
             object.history("status").into_iter().flatten().collect();
         let _: Vec<DataType> = object.otype().fields().map(|f| f.data_type()).collect();
+        let _: Vec<&str> = object.trace().map(|e| e.activity().name()).collect();
         for relation in object.relations(Direction::Outgoing) {
             let _ = relation.target().id();
         }
@@ -27,6 +28,7 @@ fn navigation(ocel: &OCEL) {
 
     let _ = ocel.activity("ship").map(|a| a.events().count());
     let _ = ocel.otype("order").and_then(|t| t.field("status"));
+    let _: usize = ocel.directly_follows_graph().num_rows();
 }
 
 /// The docs promise that a log can be shared across threads.

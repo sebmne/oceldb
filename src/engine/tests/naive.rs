@@ -4,11 +4,11 @@
 //! and shares no decision with the engine.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::view::View;
 use crate::expr::language::{
-    Connective, Kind, Literal, Operand, Owner, Path, Property, Step, Test,
+    Connective, End, Kind, Literal, Operand, Owner, Path, Place, Property, Step, Test, Turn,
 };
 use crate::store::{EventRow, ObjectRow, Row, Rows};
 use crate::{Timestamp, Value};
@@ -84,6 +84,31 @@ fn after(step: &Step, kind: Kind, x: u32, known: &Known, view: View<'_>) -> BTre
             edges.map(|(l, _)| l).filter(is_left).collect()
         }
         Step::Image(end) => BTreeSet::from([view.ends(*end)[x as usize]]),
+        Step::Nth(n) => links_by_event(x, view)
+            .keys()
+            .nth(*n)
+            .copied()
+            .into_iter()
+            .collect(),
+        Step::Pairs => {
+            let links = links_by_event(x, view);
+            let sources = links.values().take(links.len().saturating_sub(1));
+            sources.map(|links| links[0]).collect()
+        }
+        Step::At(place) => BTreeSet::from([record_at(*place, x, view)]),
+        Step::Turn(turn) => {
+            let event = view.ends(End::Event)[x as usize];
+            let links = links_by_event(view.ends(End::Object)[x as usize], view);
+            let mut before: Vec<_> = links.range(..event).map(|(_, links)| links).collect();
+            let mut after = links.range(event + 1..).map(|(_, links)| links);
+            let events: Vec<_> = match turn {
+                Turn::Next => after.next().into_iter().collect(),
+                Turn::Previous => before.pop().into_iter().collect(),
+                Turn::Later => after.collect(),
+                Turn::Earlier => before,
+            };
+            events.into_iter().flatten().copied().collect()
+        }
         Step::Keep(scope, test) => {
             let mut known = known.clone();
             known.push((Owner::Tested(scope.clone()), kind, x));
@@ -109,6 +134,30 @@ fn after(step: &Step, kind: Kind, x: u32, known: &Known, view: View<'_>) -> BTre
     }
 }
 
+/// The trace of an object, with its links at each event.
+fn links_by_event(object: u32, view: View<'_>) -> BTreeMap<u32, Vec<u32>> {
+    let mut links: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let ends = view.ends(End::Event).iter().zip(view.ends(End::Object));
+    for (link, (&event, &o)) in (0..).zip(ends) {
+        if o == object && view.left(End::Event).is_none_or(|left| left.contains(link)) {
+            links.entry(event).or_default().push(link);
+        }
+    }
+    links
+}
+
+/// A record of the pair that a link stands for.
+fn record_at(place: Place, link: u32, view: View<'_>) -> u32 {
+    let event = view.ends(End::Event)[link as usize];
+    let object = view.ends(End::Object)[link as usize];
+    let links = links_by_event(object, view);
+    match place {
+        Place::Object => object,
+        Place::Source => event,
+        Place::Target => *links.range(event + 1..).next().expect("a next event").0,
+    }
+}
+
 /// `None` if the answer is unknown.
 fn answer<'v>(test: &'v Test, known: &Known, view: View<'v>) -> Option<bool> {
     let value = |of: &'v Operand| read(of, known, view);
@@ -129,13 +178,13 @@ fn answer<'v>(test: &'v Test, known: &Known, view: View<'v>) -> Option<bool> {
         Test::LessOrEqual(a, b) => Some(order(a, b)?.is_le()),
         Test::IsNull(of) => can_have(of, known, view).then(|| value(of).is_none()),
         Test::Count(scope, path, min, max) => {
-            let (_, x) = find(&Owner::Tested(scope.clone()), known);
+            let (_, x) = find(&Owner::Tested(scope.clone()), known, view);
             let count = ends(path, x, known, view).len();
             Some((*min..=*max).contains(&count))
         }
         Test::Any(owner, field, scope, test) => {
             let store = view.store;
-            let object = ObjectRow::at(find(owner, known).1);
+            let object = ObjectRow::at(find(owner, known, view).1);
             let field = store
                 .object_fields
                 .find(store.objects.otype.get(object), &field.name)?;
@@ -162,7 +211,15 @@ fn any(answers: impl Iterator<Item = Option<bool>>) -> Option<bool> {
     }
 }
 
-fn find(owner: &Owner, known: &Known) -> (Kind, u32) {
+fn find(owner: &Owner, known: &Known, view: View<'_>) -> (Kind, u32) {
+    if let Owner::At(scope, place) = owner {
+        let (_, link) = find(&Owner::Tested(scope.clone()), known, view);
+        return (place.kind(), record_at(*place, link, view));
+    }
+    if let Owner::End(scope, end) = owner {
+        let (_, x) = find(&Owner::Tested(scope.clone()), known, view);
+        return (end.kind(), view.ends(*end)[x as usize]);
+    }
     let is_it = |other: &Owner| match (owner, other) {
         (Owner::Tested(a), Owner::Tested(b)) => a == b,
         (Owner::Bound(a, _), Owner::Bound(b, _)) => a == b,
@@ -189,11 +246,14 @@ fn can_have(of: &Operand, known: &Known, view: View<'_>) -> bool {
             let activity = store
                 .events
                 .activity
-                .get(EventRow::at(find(owner, known).1));
+                .get(EventRow::at(find(owner, known, view).1));
             store.event_fields.find(activity, &field.name).is_some()
         }
         Operand::ValueAt(owner, field, _) => {
-            let otype = store.objects.otype.get(ObjectRow::at(find(owner, known).1));
+            let otype = store
+                .objects
+                .otype
+                .get(ObjectRow::at(find(owner, known, view).1));
             store.object_fields.find(otype, &field.name).is_some()
         }
         _ => true,
@@ -214,21 +274,21 @@ fn read<'v>(of: &'v Operand, known: &Known, view: View<'v>) -> Option<Value<'v>>
             Some(Value::Time(Timestamp::from_unix_micros(moved + by)))
         }
         Operand::Value(owner, field) => {
-            let event = EventRow::at(find(owner, known).1);
+            let event = EventRow::at(find(owner, known, view).1);
             let field = store
                 .event_fields
                 .find(events.activity.get(event), &field.name)?;
             store.event_value(event, field)
         }
         Operand::ValueAt(owner, field, at) => {
-            let object = ObjectRow::at(find(owner, known).1);
+            let object = ObjectRow::at(find(owner, known, view).1);
             let field = store
                 .object_fields
                 .find(objects.otype.get(object), &field.name)?;
             store.value_at(object, field, time(at, known, view))
         }
         Operand::Property(owner, property) => {
-            let (kind, x) = find(owner, known);
+            let (kind, x) = find(owner, known, view);
             Some(match (property, kind) {
                 (Property::Value, _) => {
                     let change = Row::at(x);

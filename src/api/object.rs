@@ -3,8 +3,8 @@
 use crate::api::field::resolve;
 use crate::store::{ObjectRow, Row, Rows};
 use crate::{
-    Direction, FieldError, FieldKey, History, Links, OCEL, OType, Relations, Timestamp, Value,
-    Values,
+    Direction, FieldError, FieldKey, History, Links, OCEL, OType, Relations, Timestamp, Trace,
+    Value, Values,
 };
 
 /// An entity whose attributes can change over time, such as an order.
@@ -81,6 +81,49 @@ impl<'a> Object<'a> {
             ocel: self.ocel,
             links: self.ocel.store.links.of_object(self.row),
         }
+    }
+
+    /// Returns the trace of this object: its events in the order of
+    /// [`OCEL::events`].
+    ///
+    /// Each event occurs once, even if several links lead to it. Two events
+    /// that are next to each other follow each other directly for this object.
+    /// Events with the same time keep the order in which they were added.
+    ///
+    /// [`Steps::trace`](crate::expr::Steps::trace) leads to the traces of many
+    /// objects in a query, and [`OCEL::directly_follows_graph`] counts what
+    /// follows what in all of them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::{OCEL, Timestamp};
+    ///
+    /// let t = Timestamp::from_unix_micros;
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .event("e1", "pay", t(20))
+    ///     .event("e2", "place", t(10))
+    ///     .event("e3", "ship", t(50))
+    ///     .link("e1", "o1", Some("payer"))
+    ///     .link("e1", "o1", Some("receiver"))
+    ///     .link("e2", "o1", None)
+    ///     .link("e3", "o1", None)
+    ///     .build()?;
+    ///
+    /// let o1 = ocel.object("o1").unwrap();
+    /// let activities: Vec<_> = o1.trace().map(|e| e.activity().name()).collect();
+    /// assert_eq!(activities, ["place", "pay", "ship"]);
+    ///
+    /// // The longest wait between two events.
+    /// let pairs = o1.trace().zip(o1.trace().skip(1));
+    /// let waits = pairs.map(|(a, b)| b.time().as_unix_micros() - a.time().as_unix_micros());
+    /// assert_eq!(waits.max(), Some(30));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[inline]
+    pub fn trace(self) -> Trace<'a> {
+        Trace::new(self.links())
     }
 
     /// Returns the object's relations to other objects (O2O) in one

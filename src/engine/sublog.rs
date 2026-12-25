@@ -45,6 +45,7 @@ impl Sublog {
             }
             Kind::Link => self.links = self.links & records,
             Kind::Relation => self.relations = self.relations & records,
+            Kind::Pair => unreachable!("no rule selects pairs"),
         }
         self
     }

@@ -125,6 +125,12 @@ impl Object {
         Ok(links.map(|link| Link::new(&self.ocel, link)).collect())
     }
 
+    /// The trace of the object: its events in the order of the log, each once.
+    fn trace(&self) -> PyResult<Vec<Event>> {
+        let events = self.handle()?.trace();
+        Ok(events.map(|event| Event::new(&self.ocel, event)).collect())
+    }
+
     /// The relations that start at the object, or that end there.
     fn relations(&self, direction: Direction) -> PyResult<Vec<Relation>> {
         let relations = self.handle()?.relations(match direction {

@@ -27,6 +27,26 @@ pub enum Kind {
     Object,
     Link,
     Relation,
+    /// Two events that follow each other directly in the trace of an object.
+    /// The log does not record it.
+    Pair,
+}
+
+/// A record that belongs to a pair: its object, its first or its second event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Object,
+    Source,
+    Target,
+}
+
+impl Place {
+    pub fn kind(self) -> Kind {
+        match self {
+            Self::Object => Kind::Object,
+            Self::Source | Self::Target => Kind::Event,
+        }
+    }
 }
 
 impl Kind {
@@ -37,6 +57,16 @@ impl Kind {
             Self::Object => &["id", "otype"],
             Self::Link => &["event", "object", "qualifier"],
             Self::Relation => &["source", "target", "qualifier"],
+            Self::Pair => &[
+                "object.id",
+                "object.otype",
+                "source.id",
+                "source.activity",
+                "source.time",
+                "target.id",
+                "target.activity",
+                "target.time",
+            ],
         }
     }
 }
@@ -48,6 +78,7 @@ impl fmt::Display for Kind {
             Self::Object => "object",
             Self::Link => "link",
             Self::Relation => "relation",
+            Self::Pair => "pair",
         })
     }
 }
@@ -59,6 +90,14 @@ pub enum Step {
     Preimage(End),
     /// From links or relations to the records at one end.
     Image(End),
+    /// From links to those of the same objects at other events.
+    Turn(Turn),
+    /// From objects to the event at this place of their traces, from zero on.
+    Nth(usize),
+    /// From objects to the pairs of their traces.
+    Pairs,
+    /// From pairs to their objects, or to one of their events.
+    At(Place),
     /// Only the records for which the condition is true.
     Keep(Scope, Arc<Test>),
     Repeat(Arc<Repeat>),
@@ -75,6 +114,31 @@ pub struct Repeat {
     pub origin: Scope,
     pub path: Path,
     pub max_depth: usize,
+}
+
+/// The other events of an object that a turn leads to, seen from one of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    /// The one directly after it.
+    Next,
+    /// The one directly before it.
+    Previous,
+    /// All after it.
+    Later,
+    /// All before it.
+    Earlier,
+}
+
+impl Turn {
+    /// The way back.
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Next => Self::Previous,
+            Self::Previous => Self::Next,
+            Self::Later => Self::Earlier,
+            Self::Earlier => Self::Later,
+        }
+    }
 }
 
 /// The function from a link or relation to the record at one end.
@@ -139,6 +203,17 @@ impl Path {
             .find_map(Step::end)
             .unwrap_or(self.start)
     }
+
+    /// The record at the end, if the path starts at the one under test and
+    /// still leads to a single record.
+    pub fn owner(&self, scope: Scope) -> Option<Owner> {
+        match self.steps[..] {
+            [] => Some(Owner::Tested(scope)),
+            [Step::Image(end)] => Some(Owner::End(scope, end)),
+            [Step::At(place)] => Some(Owner::At(scope, place)),
+            _ => None,
+        }
+    }
 }
 
 impl Step {
@@ -147,6 +222,10 @@ impl Step {
         match self {
             Self::Preimage(end) => Some(end.edge()),
             Self::Image(end) => Some(end.kind()),
+            Self::Turn(_) => Some(Kind::Link),
+            Self::Pairs => Some(Kind::Pair),
+            Self::Nth(_) => Some(Kind::Event),
+            Self::At(place) => Some(place.kind()),
             Self::Repeat(_) => Some(Kind::Object),
             Self::Keep(..) | Self::Bind(_) => None,
         }
@@ -227,8 +306,10 @@ pub enum Literal {
 pub enum Owner {
     /// The record under test in this scope.
     Tested(Scope),
-    /// The records that a path has reached. They have no single value.
-    Reached,
+    /// The record at one end of the link or relation under test in this scope.
+    End(Scope, End),
+    /// A record of the pair under test in this scope.
+    At(Scope, Place),
     /// The record of this kind that `bind` kept under this name.
     Bound(String, Kind),
 }

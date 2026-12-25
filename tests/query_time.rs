@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use arrow_array::cast::AsArray;
 use oceldb::expr::field::time;
-use oceldb::expr::{Condition, EventVar, ObjectVar, Scalar, Scope, Steps, binding};
+use oceldb::expr::{Condition, EventVar, ObjectVar, Scalar, Scope, Steps, Tested, binding};
 use oceldb::query::Log;
 use oceldb::{DataType, Direction, Event, OCEL, Object, Query, Timestamp, Value};
 
@@ -47,7 +47,7 @@ fn log() -> OCEL {
 }
 
 type Path = (
-    fn(&Steps<Scope, EventVar>) -> Steps<Scope, EventVar>,
+    fn(&Steps<Tested, EventVar>) -> Steps<Scope, EventVar>,
     for<'a> fn(Event<'a>) -> HashSet<Event<'a>>,
 );
 
@@ -117,7 +117,7 @@ fn due(event: Event<'_>) -> Option<Timestamp> {
 #[track_caller]
 fn check(
     ocel: &OCEL,
-    condition: impl Fn(&Steps<Scope, EventVar>) -> Condition,
+    condition: impl Fn(&Steps<Tested, EventVar>) -> Condition,
     expected: impl Fn(Event<'_>) -> bool,
 ) -> usize {
     let query = Query::new(ocel).events().filter(condition);
@@ -136,8 +136,9 @@ fn whether_a_path_leads_to_an_earlier_or_later_event() {
     let mut hits = 0;
     for (path, reached) in PATHS {
         for (compare, holds) in COMPARISONS {
-            let with_time =
-                |e: &Steps<Scope, EventVar>| path(e).filter(|f| compare(f.time(), e.time().into()));
+            let with_time = |e: &Steps<Tested, EventVar>| {
+                path(e).filter(|f| compare(f.time(), e.time().into()))
+            };
             let any = |e: Event<'_>| {
                 reached(e)
                     .into_iter()
@@ -148,7 +149,7 @@ fn whether_a_path_leads_to_an_earlier_or_later_event() {
             hits += check(&ocel, |e| with_time(e).at_most(0), |e| !any(e));
 
             // The same comparison from the other side.
-            let swapped = |e: &Steps<Scope, EventVar>| {
+            let swapped = |e: &Steps<Tested, EventVar>| {
                 path(e)
                     .filter(|f| compare(e.time(), f.time().into()))
                     .exists()
@@ -158,7 +159,7 @@ fn whether_a_path_leads_to_an_earlier_or_later_event() {
             });
 
             // More conditions before, next to and after the comparison.
-            let more = |e: &Steps<Scope, EventVar>| {
+            let more = |e: &Steps<Tested, EventVar>| {
                 path(e)
                     .without(|f| f.objects().targets())
                     .filter(|f| {
@@ -179,7 +180,7 @@ fn whether_a_path_leads_to_an_earlier_or_later_event() {
             });
 
             // A time that can be missing, or that no event of the activity has.
-            let missing = |e: &Steps<Scope, EventVar>| {
+            let missing = |e: &Steps<Tested, EventVar>| {
                 path(e)
                     .filter(|f| compare(f.time(), e.value(time("due"))))
                     .exists()
@@ -362,7 +363,7 @@ fn times_can_be_moved_on_both_sides() {
     let mut hits = 0;
     for (path, reached) in PATHS {
         for (compare, holds) in COMPARISONS {
-            let outer = |e: &Steps<Scope, EventVar>| {
+            let outer = |e: &Steps<Tested, EventVar>| {
                 let earlier = e.time() - micros(7);
                 path(e)
                     .filter(|f| compare(f.time(), earlier.into()))
@@ -373,8 +374,8 @@ fn times_can_be_moved_on_both_sides() {
                     .into_iter()
                     .any(|f| holds(f.time(), moved(e, -7)))
             });
-            let inner = |e: &Steps<Scope, EventVar>| {
-                let later = |f: &Steps<Scope, EventVar>| f.time() + micros(9) - micros(4);
+            let inner = |e: &Steps<Tested, EventVar>| {
+                let later = |f: &Steps<Tested, EventVar>| f.time() + micros(9) - micros(4);
                 path(e)
                     .filter(|f| compare(later(f), e.time().into()))
                     .exists()
@@ -383,7 +384,7 @@ fn times_can_be_moved_on_both_sides() {
                 reached(e).into_iter().any(|f| holds(moved(f, 5), e.time()))
             });
             // The same for each pair, and for a time that can be missing.
-            let counted = |e: &Steps<Scope, EventVar>| {
+            let counted = |e: &Steps<Tested, EventVar>| {
                 let due = e.value(time("due")) + micros(3);
                 path(e)
                     .filter(|f| compare(f.time() - micros(2), due))
@@ -423,7 +424,7 @@ fn times_can_be_moved_on_both_sides() {
 fn moved_times_reach_the_ends_and_drop_what_is_finer() {
     let ocel = log();
     let all = ocel.events().len();
-    let count = |condition: fn(&Steps<Scope, EventVar>) -> Condition| {
+    let count = |condition: fn(&Steps<Tested, EventVar>) -> Condition| {
         let found = Query::new(&ocel).events().filter(condition).collect();
         found.unwrap().num_rows()
     };
@@ -562,7 +563,7 @@ fn counting_events_after_a_record_further_out() {
     let hits = check(
         &ocel,
         |e| {
-            let busy = |o: &Steps<Scope, ObjectVar>| o.events().after(e.time()).at_least(3);
+            let busy = |o: &Steps<Tested, ObjectVar>| o.events().after(e.time()).at_least(3);
             e.objects().filter(busy).exists()
         },
         |e| {

@@ -211,13 +211,14 @@ directory for the sorted runs, in addition to the store itself.
 | `activity.field(name)`, `otype.field(name)` | `Option<Field>` |
 | `event.links()` | The links of an event in insertion order |
 | `object.links()` | The links of an object by the time of the event |
+| `object.trace()` | The events of an object by time, each of them once |
 | `object.relations(direction)` | The relations of an object as `Direction::Outgoing` or `Direction::Incoming` |
 
 Ties keep the order in which the records were added. This holds for events
 with the same time and for objects of the same type. Incoming relations are
 ordered by their source as in `ocel.objects()`, then by insertion.
 
-All iterators know their length. `events()` and `objects()` also skip in
+All iterators except `trace()` know their length. `events()` and `objects()` also skip in
 constant time with `nth(n)`. `event.index()` and `object.index()` return the
 position of a record in these two sequences.
 
@@ -371,9 +372,11 @@ assert_eq!(items.num_rows(), 2);
 
 The steps are values of the type `Steps<O, S>` from the module
 `oceldb::expr`. `O` is where the steps start: `query::Log` for a query,
-`filter::Left` for a rule of a filter and `expr::Scope` for a path inside a condition. `S` is the kind of record they
-lead to: `EventVar`, `ObjectVar`, `LinkVar` or `RelationVar`. The compiler
-rejects a step that the kind does not have. Each method returns new steps and
+`filter::Left` for a rule of a filter, `expr::Tested` for the record that a filter
+tests and `expr::Scope` for the sets that a path from there leads to. `S` is the
+kind of record they lead to: `EventVar`, `ObjectVar`, `LinkVar`, `RelationVar` or
+`PairVar`. The compiler rejects a step that the kind does not have, and a
+property of anything but a tested record. Each method returns new steps and
 leaves the old ones unchanged, so several queries can share a beginning.
 
 ### Steps
@@ -387,6 +390,7 @@ leaves the old ones unchanged, so several queries can share a beginning.
 | Links | `events()`, `objects()` | The events or objects at their ends |
 | Relations | `sources()`, `targets()` | The objects at their ends |
 | Objects | `reachable(max_depth, step)` | See [Repeated steps](#repeated-steps) |
+| Objects | `trace()` | See [Traces](#traces) |
 | Any | `filter(condition)` | Those for which the condition is true |
 
 The result of a step is a set. A record that several others lead to occurs
@@ -408,6 +412,19 @@ once.
 | Link, relation | `qualifier()` | `eq`, `is_in`, `is_null`, `is_not_null` |
 | Event | `value(field)` | By type, see [Fields in conditions](#fields-in-conditions) |
 | Object | `value_at(field, time)`, `values(field)` | By type, see [Fields in conditions](#fields-in-conditions) |
+
+A link, a relation and a pair also have records of their own. Each of these is a
+single record, so its properties follow directly, as in
+`link.object().otype().eq("item")`.
+
+| Record | Property | Result |
+|---|---|---|
+| Link | `event()`, `object()` | The event or object at this end |
+| Relation | `source()`, `target()` | The object at this end |
+| Pair | `object()`, `source()`, `target()` | The object, the first or the second event, see [Traces](#traces) |
+
+The names tell one record from several. A tested link has an `object()`, while
+`links()` lead to `objects()`. The other form does not compile.
 
 The other side of a comparison is a value or another property. A
 `std::time::Duration` can be added to a time or subtracted from it, as in
@@ -558,9 +575,10 @@ assert_eq!(shipments.collect()?.num_rows(), 1);
 A condition can read the records of the filters around it, such as `ship` in
 the example. Two rules apply.
 
-- Only the tested record itself has properties. To test the records at the end
-  of a path, filter the path. `o.events().activity()` is an error, while
-  `o.events().filter(|e| e.activity().eq("pay")).exists()` is not.
+- Only a single record has properties: the tested one, and those that belong to
+  a tested link, relation or pair. A step leads to a set, which has none. To test
+  its records, filter the path. `o.events().activity()` does not compile, while
+  `o.events().filter(|e| e.activity().eq("pay")).exists()` does.
 - Each path is independent of the others. Conditions on the same record belong
   into one path. `o.events().with_activity("pay").after(t)` asks for a payment
   after `t`. Two paths joined with `and` could find two different events.
@@ -604,6 +622,91 @@ fn invalid(ocel: &OCEL) {
     let _ = Query::new(ocel).objects().reachable(2, |o| o.events());
 }
 ```
+
+### Traces
+
+The trace of an object is the sequence of its events in the order of
+`ocel.events()`. Each event occurs once, however many links it has to the
+object. Two events that are next to each other in the trace follow each other
+directly for this object. `object.trace()` iterates over the trace of a single
+object. In a query, `objects.trace()` stands for the traces of all of them, and
+these steps start there.
+
+| Method | Leads to |
+|---|---|
+| `first()`, `last()` | The first or last event of each trace |
+| `nth(n)` | The event at place `n` of each trace, counted from zero. A shorter trace leads to no event |
+| `pairs()` | All pairs of events that follow each other directly |
+
+A pair consists of an object and two events. `objects()`, `sources()` and
+`targets()` lead from pairs to the object, the first and the second event. The
+query goes on from there as from any other objects or events. In a filter, the
+tested pair has one `object()`, `source()` and `target()`, whose properties a
+condition can compare.
+
+```rust
+use std::time::Duration;
+use oceldb::{OCEL, Query, Timestamp};
+
+let hour = |h: i64| Timestamp::from_unix_micros(h * 3_600_000_000);
+let ocel = OCEL::builder()
+    .object("o1", "order")
+    .object("o2", "order")
+    .event("e1", "confirm", hour(0))
+    .event("e2", "pay", hour(1))
+    .event("e3", "confirm", hour(2))
+    .event("e4", "remind", hour(50))
+    .event("e5", "pay", hour(51))
+    .link("e1", "o1", None)
+    .link("e2", "o1", None)
+    .link("e3", "o2", None)
+    .link("e4", "o2", None)
+    .link("e5", "o2", None)
+    .build()?;
+let orders = Query::new(&ocel).objects().with_otype("order");
+
+// Orders that were paid directly after the confirmation, and at any time after it.
+let directly = orders.filter(|o| o.directly_follows("confirm", "pay"));
+assert_eq!(directly.collect()?.num_rows(), 1);
+let eventually = orders.filter(|o| o.eventually_follows("confirm", "pay"));
+assert_eq!(eventually.collect()?.num_rows(), 2);
+
+// Orders that had to wait for more than a day after the confirmation.
+let day = Duration::from_secs(24 * 60 * 60);
+let pairs = orders.trace().pairs();
+let slow = pairs.filter(|p| p.target().time().gt(p.source().time() + day));
+let confirmed = slow.filter(|p| p.source().activity().eq("confirm"));
+assert_eq!(confirmed.objects().collect()?.num_rows(), 1);
+
+// The last event of each order is a payment.
+let ends = orders.trace().last();
+assert_eq!(ends.with_activity("pay").collect()?.num_rows(), 2);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- Events with the same time follow each other in the order in which they were
+  added. `eventually_follows` uses this order as well, so it is true whenever
+  `directly_follows` is. A comparison of times misses such events.
+- `pairs.objects()` leads only to the object whose trace contains the pair, while
+  `pairs.targets().objects()` leads to all objects of the second event.
+- A pair belongs to one object. If two objects go from one event to the same
+  next event, there are two pairs.
+- A pair is no record of the log, so a rule of a [filter](#reduce-a-log) cannot
+  select pairs. It can select objects or events by them.
+
+`ocel.directly_follows_graph()` counts the pairs of each object type by their
+activities and returns a `RecordBatch`.
+
+| Column | Type | Content |
+|---|---|---|
+| `otype` | `LargeUtf8` | The type of the objects |
+| `source` | `LargeUtf8` | The first activity, or null where traces start |
+| `target` | `LargeUtf8` | The activity directly after it, or null where traces end |
+| `count` | `Int64` | How many times this happens in all traces together |
+
+The rows are sorted by object type, source and target, each in the order of the
+declarations. For the graph of a part of the log, [reduce the
+log](#reduce-a-log) first.
 
 ### Keep earlier records
 
@@ -684,6 +787,7 @@ whole result must fit in memory. Each call runs the query again.
 | Object | `id`, `otype` |
 | Link | `event`, `object`, `qualifier` |
 | Relation | `source`, `target`, `qualifier` |
+| Pair | `object.id`, `object.otype`, `source.id`, `source.activity`, `source.time`, `target.id`, `target.activity`, `target.time` |
 
 `event`, `object`, `source` and `target` contain IDs. The columns of a kept
 record start with its name and a dot, in the order of the `bind` calls. The
@@ -725,6 +829,13 @@ paths. `v` is the tested record.
 | Objects | `targets()`, `targets_via(q)` | `relations(Direction::Outgoing).targets()`, with qualifier `q` |
 | Objects | `sources()`, `sources_via(q)` | `relations(Direction::Incoming).sources()`, with qualifier `q` |
 
+Two conditions on an object `o` are short as well. See [Traces](#traces).
+
+| Condition | True if |
+|---|---|
+| `o.directly_follows(a, b)` | `o.trace().pairs()` contains a pair of the activities `a` and `b` |
+| `o.eventually_follows(a, b)` | An event of `b` comes anywhere after one of `a` in the trace |
+
 `with` and `without` take a path. To pass a count, use `filter`.
 
 ```compile_fail,E0308
@@ -746,7 +857,7 @@ error does not depend on the records in the log. It returns
 | `UnknownField(name)` | No activity or no object type declares the field |
 | `AmbiguousField(name)` | The field has several data types, and no selector chooses one |
 | `FieldTypeMismatch { name, expected }` | The field exists, but never with the requested data type |
-| `Invalid(reason)` | The parts of the query do not fit together. Examples are a name that is bound twice, a property read at the end of a path, and more than 64 nested filters and bound records |
+| `Invalid(reason)` | The parts of the query do not fit together. Examples are a name that is bound twice, a tested record that is read outside its filter, and more than 64 nested filters and bound records |
 
 An unknown ID or qualifier is no error. It matches nothing.
 

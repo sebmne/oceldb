@@ -91,6 +91,30 @@ rows = (
 )
 ```
 
+`trace()` leads to the events of an object in the order of the log. `first()`,
+`last()` and `nth(n)` select one event of each trace, and `pairs()` all events
+that follow each other directly.
+
+```python
+from datetime import timedelta
+
+# Orders that were paid directly after the confirmation, or at any time after it.
+orders.filter(lambda o: o.directly_follows("confirm", "pay"))
+orders.filter(lambda o: o.eventually_follows("confirm", "pay"))
+
+# Steps of an order that took more than two days.
+slow = orders.trace().pairs().filter(
+    lambda p: p.target().time() > p.source().time() + timedelta(days=2)
+)
+polars.DataFrame(slow.collect())       # object.id, …, source.id, …, target.id, …
+slow.objects()                         # the orders, for further steps
+
+# How often one activity directly follows another, for each object type.
+polars.DataFrame(ocel.directly_follows_graph())
+
+[event.id() for event in ocel.object("o1").trace()]
+```
+
 The result is a batch of Arrow columns, which other libraries read directly:
 `polars.DataFrame(rows)`, `pandas.DataFrame.from_arrow(rows)`,
 `pyarrow.table(rows)` or DuckDB. oceldb itself needs none of them.
@@ -150,7 +174,7 @@ Records can be added in any order, also in a loop with one call per line.
 | `Duration` | `timedelta` |
 | `DataType`, `Issue` | Their names as `str`, such as `"float"` |
 | `Values` | A `dict` from field name to value |
-| `Links`, `Relations`, `Fields`, `History` | A `list` |
+| `Links`, `Trace`, `Relations`, `Fields`, `History` | A `list` |
 | `eq`, `ne`, `lt`, `le`, `gt`, `ge` in conditions | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | `and`, `or`, `!` in conditions | `&`, `\|`, `~` |
 | `with` | `with_`, as `with` is a keyword |

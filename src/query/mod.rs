@@ -51,6 +51,7 @@ pub use error::QueryError;
 
 use crate::expr::binding::BindingSpec;
 use crate::expr::language::{Kind, Path, Step};
+use crate::expr::origin::Set;
 use crate::expr::{EventVar, ObjectVar, Steps};
 use crate::{OCEL, engine};
 
@@ -102,6 +103,8 @@ impl<'a> Query<'a> {
 pub struct Log<'a> {
     ocel: &'a OCEL,
 }
+
+impl Set for Log<'_> {}
 
 impl<S> Steps<Log<'_>, S> {
     /// Keeps the current record in the result and for later filters.
@@ -159,6 +162,7 @@ impl<S> Steps<Log<'_>, S> {
     /// | Object | `id`, `otype` |
     /// | Link | `event`, `object`, `qualifier` |
     /// | Relation | `source`, `target`, `qualifier` |
+    /// | Pair | `id` and `otype` of its `object`, then `id`, `activity` and `time` of its `source` and `target`, such as `object.id` |
     ///
     /// The columns of each record kept by [`Self::bind`] come first and start
     /// with its name and a dot, such as `order.id`. The last record follows

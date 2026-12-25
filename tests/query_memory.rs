@@ -5,7 +5,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use oceldb::expr::{Condition, EventVar, Scope, Steps};
+use oceldb::expr::{Condition, EventVar, Steps, Tested};
 use oceldb::{OCEL, Query, Timestamp};
 
 /// Counts the bytes in use and the most there have been.
@@ -31,7 +31,7 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-type Case = (fn(&Steps<Scope, EventVar>) -> Condition, usize);
+type Case = (fn(&Steps<Tested, EventVar>) -> Condition, usize);
 
 #[test]
 fn counting_on_a_shared_object_needs_little_memory() {

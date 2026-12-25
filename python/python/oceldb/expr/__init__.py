@@ -7,17 +7,19 @@ runs once at that time, and never while the query runs.
 from .._oceldb import Condition, Scalar, Scope
 from . import binding, field
 from ._property import Values
-from ._steps import EventSteps, LinkSteps, ObjectSteps, RelationSteps, Steps
+from ._steps import EventSteps, LinkSteps, ObjectSteps, PairSteps, RelationSteps, Steps, Traces
 
 __all__ = [
     "Condition",
     "EventSteps",
     "LinkSteps",
     "ObjectSteps",
+    "PairSteps",
     "RelationSteps",
     "Scalar",
     "Scope",
     "Steps",
+    "Traces",
     "Values",
     "binding",
     "field",

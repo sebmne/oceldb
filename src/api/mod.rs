@@ -13,6 +13,7 @@
 //! | `link.rs`     | `links`                         | `Link`, `Links`         |
 //! | `relation.rs` | `relations`                     | `Relation`, `Relations` |
 //! | `values.rs`   | `changes`                       | `Values`, `History`     |
+//! | `trace.rs`    | `links`                         | `Trace`                 |
 //!
 //! `traits.rs` gives the handles `Debug`, and equality
 //! and hashing by identity. `crate::display` prints the sequences
@@ -25,6 +26,7 @@ mod link;
 mod object;
 mod otype;
 mod relation;
+mod trace;
 mod traits;
 mod values;
 
@@ -35,4 +37,5 @@ pub use link::{Link, Links};
 pub use object::{Object, Objects};
 pub use otype::{OType, OTypes};
 pub use relation::{Direction, Relation, Relations};
+pub use trace::Trace;
 pub use values::{History, Values};

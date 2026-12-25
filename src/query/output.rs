@@ -19,7 +19,14 @@ pub(super) fn batch(answer: &Answer<'_>, store: &Store) -> Result<RecordBatch, Q
             Some(prefix) => format!("{prefix}.{name}"),
             None => name.to_owned(),
         };
-        let arrays = arrays(store, part.kind, answer.records(i));
+        let arrays = match part.kind {
+            Kind::Pair => {
+                let records = answer.pairs(i);
+                let arrays = records.map(|(kind, records)| arrays(store, kind, &records));
+                arrays.concat()
+            }
+            kind => arrays(store, kind, answer.records(i)),
+        };
         for (&name, array) in part.kind.columns().iter().zip(arrays) {
             columns.push((full(name), array, name == "qualifier"));
         }
@@ -62,6 +69,7 @@ fn arrays(store: &Store, kind: Kind, records: &[u32]) -> Vec<ArrayRef> {
             text(records, |l| objects.id.get(links.object.get(l))),
             labels(rows(records).map(|l| Some(qualifiers.get(links.qualifier.get(l)?)))),
         ],
+        Kind::Pair => unreachable!("a pair has the columns of its records"),
         Kind::Relation => vec![
             text(records, |r| objects.id.get(relations.source.get(r))),
             text(records, |r| objects.id.get(relations.target.get(r))),

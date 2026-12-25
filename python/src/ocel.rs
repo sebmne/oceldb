@@ -6,6 +6,7 @@ use pyo3::prelude::*;
 
 use crate::builder::Builder;
 use crate::convert::{html, text};
+use crate::expr::RecordBatch;
 use crate::io::{Importer, import_error};
 use crate::records::{Event, Object};
 use crate::sequences::{Activities, Events, OTypes, Objects};
@@ -96,6 +97,16 @@ impl Ocel {
     /// The object type with this name, or ``None``.
     fn otype(&self, name: &str) -> Option<OType> {
         self.0.otype(name).map(|t| OType::new(&self.0, t))
+    }
+
+    /// Count how many times one activity directly follows another, for each
+    /// object type.
+    ///
+    /// The columns are ``otype``, ``source``, ``target`` and ``count``. A missing
+    /// source means that traces start at the target, and a missing target that
+    /// they end at the source.
+    fn directly_follows_graph(&self, py: Python<'_>) -> RecordBatch {
+        RecordBatch(py.detach(|| self.0.directly_follows_graph()))
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {

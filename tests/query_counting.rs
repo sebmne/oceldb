@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 
 use arrow_array::cast::AsArray;
-use oceldb::expr::{Condition, EventVar, LinkVar, ObjectVar, RelationVar, Scope, Steps};
+use oceldb::expr::{Condition, EventVar, LinkVar, ObjectVar, RelationVar, Scope, Steps, Tested};
 use oceldb::query::Log;
 use oceldb::{
     Direction, Event, Link, OCEL, Object, PlanError, Query, QueryError, Relation, Timestamp,
@@ -69,6 +69,46 @@ trait Walk: Sized {
     fn walk(&self, steps: &[usize], count: &dyn Count) -> Option<Condition>;
     /// Follows the same steps with the handles.
     fn handles(records: Self::Records, steps: &[usize]) -> usize;
+}
+
+/// The first step, which starts at the record under test.
+trait Start {
+    fn start(&self, steps: &[usize], count: &dyn Count) -> Option<Condition>;
+    /// Any condition at all.
+    fn condition(&self) -> Condition;
+}
+
+impl Start for Steps<Tested, EventVar> {
+    fn start(&self, steps: &[usize], count: &dyn Count) -> Option<Condition> {
+        let (step, rest) = steps.split_first()?;
+        match step {
+            0 => self.links().walk(rest, count),
+            1 => self.with_activity("ship").walk(rest, count),
+            _ => None,
+        }
+    }
+
+    fn condition(&self) -> Condition {
+        self.id().eq("")
+    }
+}
+
+impl Start for Steps<Tested, ObjectVar> {
+    fn start(&self, steps: &[usize], count: &dyn Count) -> Option<Condition> {
+        let (step, rest) = steps.split_first()?;
+        match step {
+            0 => self.links().walk(rest, count),
+            1 => self.relations(Direction::Outgoing).walk(rest, count),
+            2 => self.relations(Direction::Incoming).walk(rest, count),
+            3 => self.with_otype("order").walk(rest, count),
+            4 => self.reachable(2, |o| o.targets()).walk(rest, count),
+            _ => None,
+        }
+    }
+
+    fn condition(&self) -> Condition {
+        self.id().eq("")
+    }
 }
 
 trait Count {
@@ -270,16 +310,16 @@ fn check<S>(
     numbers: impl Fn(&[usize]) -> Vec<(&'static str, usize)>,
 ) -> usize
 where
-    Of<S>: Walk,
+    Steps<Tested, S>: Start,
 {
     let mut checked = 0;
     for path in paths() {
         let exists = Cell::new(true);
         let filtered = |count: &dyn Count| {
             all.filter(|x| {
-                let condition = x.walk(&path, count);
+                let condition = x.start(&path, count);
                 exists.set(condition.is_some());
-                condition.unwrap_or_else(|| x.exists())
+                condition.unwrap_or_else(|| x.condition())
             })
         };
         // Building alone shows whether the path exists.
@@ -319,7 +359,7 @@ fn every_short_path_counts_the_same_records_as_the_handles() {
         let number = |o: Object<'static>| (o.id(), Of::<ObjectVar>::handles([o].into(), path));
         ocel.objects().map(number).collect()
     });
-    assert_eq!((events, objects), (23, 99));
+    assert_eq!((events, objects), (22, 98));
 }
 
 #[test]
@@ -327,7 +367,7 @@ fn the_largest_numbers_are_allowed() {
     let ocel = log();
     let events = Query::new(&ocel).events();
     let all = 4 * COPIES;
-    let count = |test: fn(&Of<EventVar>) -> Condition| events.filter(test).collect();
+    let count = |test: fn(&Steps<Tested, EventVar>) -> Condition| events.filter(test).collect();
     assert_eq!(
         count(|e| e.links().at_least(usize::MAX))
             .unwrap()

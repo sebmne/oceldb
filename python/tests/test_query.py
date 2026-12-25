@@ -152,6 +152,56 @@ def test_reachable_repeats_a_path(query):
     assert ids(order.reachable(None, lambda o: o.targets_via("contains"))) == ["i1", "i2"]
 
 
+def test_traces_lead_to_events_and_pairs(query):
+    orders = query.objects().with_otype("order")
+    traces = orders.trace()
+    assert (ids(traces.first()), ids(traces.last())) == (["p1", "s2"], ["p2", "s1"])
+    assert (ids(traces.nth(1)), ids(traces.nth(2))) == (["p2", "s1"], [])
+    pairs = traces.pairs()
+    assert (ids(pairs.sources()), ids(pairs.targets())) == (["p1", "s2"], ["p2", "s1"])
+    slow = pairs.filter(lambda p: p.target().time() > p.source().time() + timedelta(hours=2))
+    (row,) = polars.DataFrame(slow.bind("step").collect()).to_dicts()
+    assert row == {
+        "step.object.id": "o1",
+        "step.object.otype": "order",
+        "step.source.id": "p1",
+        "step.source.activity": "pay",
+        "step.source.time": at(1),
+        "step.target.id": "s1",
+        "step.target.activity": "ship",
+        "step.target.time": at(6),
+    }
+    # The events of a pair have all properties and steps of an event.
+    cheap = pairs.filter(lambda p: p.target().value("amount") < 100)
+    assert ids(cheap.targets()) == ["p2"]
+    shared = pairs.filter(lambda p: p.target().objects().exactly(2))
+    assert ids(shared.targets()) == ["s1"]
+    # A pair leads back to its own object, and its event to all of them.
+    assert (ids(shared.objects()), ids(shared.targets().objects())) == (["o1"], ["i1", "o1"])
+    open_ = pairs.filter(lambda p: p.object().value_at("status", p.source().time()) == "open")
+    assert ids(open_.objects().trace().last()) == ["s1"]
+
+
+def test_a_tested_link_or_relation_has_records_of_its_own(query):
+    links = query.events().links()
+    of_items = links.filter(lambda l: l.object().otype() == "item")
+    assert ids(of_items.events()) == ids(query.objects().with_otype("item").events())
+    paid = links.filter(lambda l: l.event().activity() == "pay")
+    assert ids(paid.objects()) == ids(query.events().with_activity("pay").objects())
+    relations = query.objects().relations(Direction.Outgoing)
+    contents = relations.filter(
+        lambda r: (r.source().id() == "o1") & (r.target().otype() == "item")
+    )
+    assert ids(contents.targets()) == ["i1"]
+
+
+def test_activities_follow_each_other(query):
+    objects = query.objects()
+    assert ids(objects.filter(lambda o: o.directly_follows("pay", "ship"))) == ["o1"]
+    assert ids(objects.filter(lambda o: o.directly_follows("ship", "weigh"))) == []
+    assert ids(objects.filter(lambda o: o.eventually_follows("ship", "weigh"))) == ["i1"]
+
+
 def test_bound_records_are_columns_and_can_be_read(query):
     payment, order = binding.event("payment"), binding.object("order")
     rows = (
@@ -203,23 +253,32 @@ def test_what_does_not_fit_the_log_is_a_value_error(query):
         (objects.filter(lambda o: o.value_at("status", o.id()) == "open"), "a time is needed"),
         (events.bind("a").objects().bind("a"), 'two records are bound as "a"'),
         (events.after(binding.event("a").time()), 'no event was bound as "a"'),
+        (objects.filter(lambda o: o.directly_follows("pay", "shp")), 'unknown activity "shp"'),
     ]:
         with pytest.raises(ValueError, match=reason):
             steps.collect()
     with pytest.raises(ValueError, match="time zone"):
         events.before(datetime(2024, 1, 1))
+    with pytest.raises(ValueError, match=r"Use last\(\)"):
+        objects.trace().nth(-1)
 
 
 def test_what_the_rust_compiler_rejects_is_a_type_error(query):
     events, objects = query.events(), query.objects()
+    relations, pairs = objects.relations(Direction.Outgoing), objects.trace().pairs()
     for write, reason in [
         (lambda: events.filter(lambda e: e.activity() == "pay" and e.time() < at(1)), "Use `&`"),
         (lambda: events.filter(lambda e: at(0) < e.time() < at(1)), "Use `&`"),
         (lambda: events.filter(lambda e: e.objects()), r"must return Condition.*exists\(\)"),
         (lambda: events.filter(lambda e: True), "must return Condition, not bool"),
-        (lambda: events.with_(lambda e: e.objects().exists()), "must return Steps, not Condition"),
+        (lambda: events.with_(lambda e: e.objects().exists()), "not Condition.*filter"),
         (lambda: events.filter(lambda e: e.objects().otype() == "x"), "only the record that a filter"),
         (lambda: events.filter(lambda e: events.time() < at(1)), "only the record that a filter"),
+        (lambda: events.links().filter(lambda l: l.objects().exists()), r"single link.*object\(\)"),
+        (lambda: events.links().object(), r"only a filter.*single link.*objects\(\)"),
+        (lambda: relations.filter(lambda r: r.targets().exists()), r"relation.*target\(\)"),
+        (lambda: pairs.filter(lambda p: p.sources().exists()), r"single pair.*source\(\)"),
+        (lambda: pairs.target(), r"only a filter.*single pair.*targets\(\)"),
         (lambda: events.filter(lambda e: e.value("amount") == None), "is_null"),  # noqa: E711
         (lambda: events.filter(lambda e: e.activity() == ["pay"]), "a value of type list"),
         (lambda: events.with_activities("pay"), "several values"),
@@ -229,6 +288,7 @@ def test_what_the_rust_compiler_rejects_is_a_type_error(query):
         (lambda: events.bind(binding.object("a")), "kind event, not object"),
         (lambda: objects.excluding(binding.event("a")), "kind object, not event"),
         (lambda: objects.reachable(2, lambda o: o.events()), "must return ObjectSteps"),
+        (lambda: objects.trace().pairs().bind(binding.event("a")), "kind pair, not event"),
     ]:
         with pytest.raises(TypeError, match=reason):
             write()

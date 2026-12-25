@@ -41,7 +41,7 @@ impl<'a> Match<'a> {
                 let search = Search::new(route, Some((*i, bound)), view);
                 let event = search.event(search.run(x, env));
                 event.is_some_and(|event| {
-                    let outer = time(&bound.outer, env, view.store);
+                    let outer = time(&bound.outer, env, view);
                     let event = view.store.events.time.get(Row::at(event));
                     outer.is_some_and(|outer| bound.holds(event, outer))
                 })
@@ -268,7 +268,7 @@ impl<'a> Move<'a> {
                 let links = view.groups(*from);
                 let mut places = links.places(x);
                 for bound in bounds {
-                    let Some(outer) = time(&bound.outer, env, view.store) else {
+                    let Some(outer) = time(&bound.outer, env, view) else {
                         return;
                     };
                     places = within(places, links, bound, |event| {
@@ -279,6 +279,9 @@ impl<'a> Move<'a> {
                     None => links.others(places).iter().any(|&y| visit(y, env)),
                     Some(left) => links.others_left(places, left).any(|y| visit(y, env)),
                 };
+            }
+            Self::Turn(turn) => {
+                view.beside(*turn, x).any(|y| visit(y, env));
             }
             Self::Keep(_) => unreachable!("a condition leads nowhere"),
             Self::Repeat(route, max) => {

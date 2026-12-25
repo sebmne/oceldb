@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arrow_array::RecordBatchIterator;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use oceldb::QueryError;
-use oceldb::plain::{self, End, Field, Included, Kind, Literal, Operand, Owner, Step, Test};
+use oceldb::plain::{self, End, Field, Included, Kind, Literal, Operand, Place, Step, Test, Turn};
 use pyo3::basic::CompareOp;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
@@ -22,6 +22,16 @@ fn kind(name: &str) -> PyResult<Kind> {
         "object" => Kind::Object,
         "link" => Kind::Link,
         "relation" => Kind::Relation,
+        "pair" => Kind::Pair,
+        _ => return Err(PyValueError::new_err(name.to_owned())),
+    })
+}
+
+fn place(name: &str) -> PyResult<Place> {
+    Ok(match name {
+        "object" => Place::Object,
+        "source" => Place::Source,
+        "target" => Place::Target,
         _ => return Err(PyValueError::new_err(name.to_owned())),
     })
 }
@@ -50,19 +60,26 @@ fn field((name, data_type): Selector) -> PyResult<Field> {
     })
 }
 
-/// Whose property is read: the tested record, or the name and the kind of a
-/// record that `bind` kept.
+/// The single record that a path from the tested one leads to.
+#[pyclass(frozen, from_py_object, module = "oceldb._oceldb")]
+#[derive(Clone)]
+pub(crate) struct Owner(plain::Owner);
+
+/// Whose property is read: a single record, the tested value of an attribute,
+/// or the name and the kind of a record that `bind` kept.
 #[derive(FromPyObject)]
 pub(crate) enum Whose {
-    Tested(Scope),
+    Record(Owner),
+    Value(Scope),
     Bound(String, String),
 }
 
 impl Whose {
-    fn owner(self) -> PyResult<Owner> {
+    fn owner(self) -> PyResult<plain::Owner> {
         Ok(match self {
-            Self::Tested(scope) => Owner::Tested(scope.0),
-            Self::Bound(name, of) => Owner::Bound(name, kind(&of)?),
+            Self::Record(owner) => owner.0,
+            Self::Value(scope) => plain::Owner::Tested(scope.0),
+            Self::Bound(name, of) => plain::Owner::Bound(name, kind(&of)?),
         })
     }
 }
@@ -100,6 +117,32 @@ impl Path {
 
     fn image(&self, under: &str) -> PyResult<Self> {
         Ok(Self(self.0.then(Step::Image(end(under)?))))
+    }
+
+    fn pairs(&self) -> Self {
+        Self(self.0.then(Step::Pairs))
+    }
+
+    fn nth(&self, n: usize) -> Self {
+        Self(self.0.then(Step::Nth(n)))
+    }
+
+    fn at(&self, place: &str) -> PyResult<Self> {
+        Ok(Self(self.0.then(Step::At(self::place(place)?))))
+    }
+
+    /// The record at the end, or none if the path leads to a set.
+    fn owner(&self, scope: Scope) -> Option<Owner> {
+        self.0.owner(scope.0).map(Owner)
+    }
+
+    fn turn(&self, turn: &str) -> PyResult<Self> {
+        let turn = match turn {
+            "next" => Turn::Next,
+            "later" => Turn::Later,
+            _ => return Err(PyValueError::new_err(turn.to_owned())),
+        };
+        Ok(Self(self.0.then(Step::Turn(turn))))
     }
 
     fn keep(&self, scope: Scope, condition: Condition) -> Self {
@@ -316,7 +359,7 @@ create_exception!(
 /// Pass it to ``polars.DataFrame``, ``pandas.DataFrame.from_arrow`` or
 /// ``pyarrow.table``.
 #[pyclass(frozen, module = "oceldb.query")]
-pub(crate) struct RecordBatch(arrow_array::RecordBatch);
+pub(crate) struct RecordBatch(pub(crate) arrow_array::RecordBatch);
 
 fn arrow_error(error: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(error.to_string())

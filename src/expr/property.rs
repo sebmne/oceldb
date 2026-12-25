@@ -1,9 +1,14 @@
-//! The properties of a record that a filter can read.
+//! What a filter can read of a single record.
+//!
+//! Only the record that a filter tests and one that `bind` kept are known to be
+//! single. A set of records has no properties, so [`Steps`] with another origin
+//! than [`Tested`] do not have these methods.
 
 use super::binding::Binding;
 use super::field::Selector;
-use super::language::{Operand, Owner, Property};
-use super::{EventVar, LinkVar, ObjectVar, RelationVar, Scalar, Scope, Steps, Values};
+use super::language::{End, Operand, Owner, Place, Property, Step};
+use super::origin::Tested;
+use super::{EventVar, LinkVar, ObjectVar, PairVar, RelationVar, Scalar, Steps, Values};
 use crate::Timestamp;
 
 /// A record with an external ID: an event or an object.
@@ -16,12 +21,11 @@ pub trait Qualified {}
 impl Qualified for LinkVar {}
 impl Qualified for RelationVar {}
 
-impl<S> Steps<Scope, S> {
+impl<S> Steps<Tested, S> {
     fn owner(&self) -> Owner {
-        match self.is_start() {
-            true => Owner::Tested(self.origin.clone()),
-            false => Owner::Reached,
-        }
+        let Tested(scope) = self.origin.clone();
+        let owner = self.path.owner(scope);
+        owner.expect("a step to several records leads to a set")
     }
 }
 
@@ -156,5 +160,74 @@ macro_rules! properties {
     };
 }
 
-properties!(Steps<Scope>);
+properties!(Steps<Tested>);
 properties!(Binding<'_>);
+
+// What belongs to a tested link, relation or pair is a single record again, so
+// its properties can be read as well.
+
+impl<S> Steps<Tested, S> {
+    fn one<T>(&self, step: Step) -> Steps<Tested, T> {
+        Steps::new(self.origin.clone(), self.path.then(step))
+    }
+}
+
+impl Steps<Tested, LinkVar> {
+    /// Returns the event of the link.
+    pub fn event(&self) -> Steps<Tested, EventVar> {
+        self.one(Step::Image(End::Event))
+    }
+
+    /// Returns the object of the link.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::{OCEL, Query, Timestamp};
+    ///
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .object("i1", "item")
+    ///     .event("e1", "pack", Timestamp::from_unix_micros(10))
+    ///     .link("e1", "o1", None)
+    ///     .link("e1", "i1", None)
+    ///     .build()?;
+    ///
+    /// let links = Query::new(&ocel).events().links();
+    /// let items = links.filter(|l| l.object().otype().eq("item"));
+    /// assert_eq!(items.collect()?.num_rows(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn object(&self) -> Steps<Tested, ObjectVar> {
+        self.one(Step::Image(End::Object))
+    }
+}
+
+impl Steps<Tested, RelationVar> {
+    /// Returns the source of the relation.
+    pub fn source(&self) -> Steps<Tested, ObjectVar> {
+        self.one(Step::Image(End::Source))
+    }
+
+    /// Returns the target of the relation.
+    pub fn target(&self) -> Steps<Tested, ObjectVar> {
+        self.one(Step::Image(End::Target))
+    }
+}
+
+impl Steps<Tested, PairVar> {
+    /// Returns the object whose trace contains the pair.
+    pub fn object(&self) -> Steps<Tested, ObjectVar> {
+        self.one(Step::At(Place::Object))
+    }
+
+    /// Returns the first event of the pair.
+    pub fn source(&self) -> Steps<Tested, EventVar> {
+        self.one(Step::At(Place::Source))
+    }
+
+    /// Returns the second event of the pair.
+    pub fn target(&self) -> Steps<Tested, EventVar> {
+        self.one(Step::At(Place::Target))
+    }
+}

@@ -3,7 +3,9 @@
 
 use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
-use oceldb::expr::{Condition, EventVar, LinkVar, ObjectVar, RelationVar, Scope, Steps, field};
+use oceldb::expr::{
+    Condition, EventVar, LinkVar, ObjectVar, RelationVar, Scope, Steps, Tested, field,
+};
 use oceldb::query::Log;
 use oceldb::{
     DataType, Direction, EffectiveTime, Event, Link, OCEL, Object, PlanError, Query, QueryError,
@@ -60,7 +62,7 @@ fn log() -> OCEL {
 
 type On<'a, S> = Steps<Log<'a>, S>;
 /// A condition in the query and what it says about a record.
-type Case<S, H> = (fn(&Steps<Scope, S>) -> Condition, fn(H) -> Option<bool>);
+type Case<S, H> = (fn(&Steps<Tested, S>) -> Condition, fn(H) -> Option<bool>);
 
 /// The first two columns, which identify every kind of record here.
 fn keys(batch: &RecordBatch) -> Vec<String> {
@@ -182,7 +184,6 @@ fn conditions_on_events() {
             |e| e.time().is_in([at(1), at(3)]),
             |e| Some(e.time() == at(1) || e.time() == at(3)),
         ),
-        (|e| e.exists(), |_| Some(true)),
         (|e| e.links().at_least(0), |_| Some(true)),
         (|e| e.links().at_most(0), |e| Some(e.links().len() == 0)),
         (
@@ -404,6 +405,81 @@ fn a_missing_qualifier_makes_a_comparison_neither_true_nor_false() {
 }
 
 #[test]
+fn a_link_or_relation_has_the_properties_of_the_records_at_its_ends() {
+    let ocel = log();
+    let links: &[Case<LinkVar, Link>] = &[
+        (
+            |l| l.event().id().eq("e1"),
+            |l| Some(l.event().id() == "e1"),
+        ),
+        (
+            |l| l.object().otype().is_in(["item", "box"]),
+            |l| Some(["item", "box"].contains(&l.object().otype().name())),
+        ),
+        (
+            |l| l.event().time().gt(at(1)),
+            |l| Some(l.event().time() > at(1)),
+        ),
+        (
+            |l| l.event().value("note").eq("urgent"),
+            |l| {
+                let note = l.event().value("note").ok()?;
+                text(note).map(|note| note == "urgent")
+            },
+        ),
+        // Both ends at once.
+        (
+            |l| l.object().value_at("status", l.event().time()).eq("open"),
+            |l| {
+                let status = l.object().value_at("status", l.event().time()).ok()?;
+                text(status).map(|status| status == "open")
+            },
+        ),
+        (
+            |l| l.object().values("status").any(|s| s.eq("paid")),
+            |l| statuses(l.object()).map(|s| s.contains(&"paid")),
+        ),
+        // A path can go on from there.
+        (
+            |l| l.object().links().at_least(3),
+            |l| Some(l.object().links().len() >= 3),
+        ),
+        (
+            |l| l.object().with_otype("item").events().exactly(3),
+            |l| Some(l.object().otype().name() == "item" && l.object().trace().count() == 3),
+        ),
+    ];
+    let records: Vec<_> = ocel.events().flat_map(|e| e.links()).collect();
+    let key = |l: Link| format!("{} {}", l.event().id(), l.object().id());
+    check(&Query::new(&ocel).events().links(), &records, key, links);
+
+    let relations: &[Case<RelationVar, Relation>] = &[
+        (
+            |r| r.source().id().eq("box"),
+            |r| Some(r.source().id() == "box"),
+        ),
+        (
+            |r| r.target().otype().eq("item"),
+            |r| Some(r.target().otype().name() == "item"),
+        ),
+        (
+            |r| r.source().otype().eq(r.target().otype()),
+            |r| Some(r.source().otype() == r.target().otype()),
+        ),
+        (
+            |r| r.target().sources().at_least(2),
+            |r| Some(r.target().relations(Direction::Incoming).len() >= 2),
+        ),
+    ];
+    let outgoing = Direction::Outgoing;
+    let objects = ocel.objects();
+    let records: Vec<_> = objects.flat_map(|o| o.relations(outgoing)).collect();
+    let key = |r: Relation| format!("{} {}", r.source().id(), r.target().id());
+    let all = Query::new(&ocel).objects().relations(outgoing);
+    check(&all, &records, key, relations);
+}
+
+#[test]
 fn shortcuts_and_filters_between_steps() {
     let ocel = log();
     let query = Query::new(&ocel);
@@ -460,7 +536,7 @@ fn numbers_that_are_not_comparable_make_comparisons_false() {
         log = log.event_value(id, "amount", Value::Float(amount));
     }
     let ocel = log.event("none", "pay", at(0)).build().unwrap();
-    let found = |condition: fn(&Steps<Scope, EventVar>) -> Condition| {
+    let found = |condition: fn(&Steps<Tested, EventVar>) -> Condition| {
         let events = Query::new(&ocel).events().filter(condition);
         keys(&events.collect().unwrap())
     };
@@ -523,7 +599,7 @@ fn value_lists_of_any_length() {
             .event_value(id, "time", Value::Time(time));
     }
     let ocel = log.build().unwrap();
-    let check = |is_listed: &dyn Fn(&Steps<Scope, EventVar>) -> Condition| {
+    let check = |is_listed: &dyn Fn(&Steps<Tested, EventVar>) -> Condition| {
         let events = Query::new(&ocel).events();
         let listed = events.filter(is_listed).collect().unwrap();
         assert_eq!(keys(&listed), ["e1 pay", "e2 pay"]);
@@ -569,7 +645,7 @@ fn unknown_declarations_are_errors_even_without_any_match() {
 fn attribute_names_must_lead_to_one_type() {
     let ocel = log();
     let nothing = Query::new(&ocel).events().with_id("unknown");
-    let error = |condition: fn(&Steps<Scope, EventVar>) -> Condition| {
+    let error = |condition: fn(&Steps<Tested, EventVar>) -> Condition| {
         nothing.filter(condition).collect().unwrap_err()
     };
 
@@ -621,7 +697,7 @@ fn a_filter_only_reads_its_own_record() {
     let mut escaped = None;
     let _ = query.events().filter(|e| {
         escaped = Some(e.clone());
-        e.exists()
+        e.links().exists()
     });
     let other = query
         .objects()
@@ -643,12 +719,6 @@ fn a_filter_only_reads_its_own_record() {
         other.collect(),
         Err(QueryError::Plan(PlanError::Invalid(_)))
     ));
-
-    let after_step = query.objects().filter(|o| o.events().activity().eq("pay"));
-    assert!(matches!(
-        after_step.collect(),
-        Err(QueryError::Plan(PlanError::Invalid(_)))
-    ));
 }
 
 #[test]
@@ -663,9 +733,9 @@ fn a_long_chain_of_conditions_does_not_exhaust_the_stack() {
 
 #[test]
 fn deeply_nested_filters_are_an_error() {
-    fn nested(objects: &Steps<Scope, ObjectVar>, depth: usize) -> Condition {
+    fn nested(objects: &Steps<Tested, ObjectVar>, depth: usize) -> Condition {
         match depth {
-            0 => objects.exists(),
+            0 => objects.links().at_least(0),
             _ => objects.filter(|o| nested(o, depth - 1)).exists(),
         }
     }
@@ -678,7 +748,7 @@ fn deeply_nested_filters_are_an_error() {
         Err(QueryError::Plan(PlanError::Invalid(_)))
     ));
 
-    fn repeated(objects: &Steps<Scope, ObjectVar>, depth: usize) -> Steps<Scope, ObjectVar> {
+    fn repeated(objects: &Steps<Tested, ObjectVar>, depth: usize) -> Steps<Scope, ObjectVar> {
         match depth {
             0 => objects.targets(),
             _ => objects.reachable(1, |o| repeated(o, depth - 1)),
@@ -692,6 +762,8 @@ fn deeply_nested_filters_are_an_error() {
     ));
 
     // Filters one after the other are not nested.
-    let many = (0..100).fold(objects, |objects, _| objects.filter(|o| o.exists()));
+    let many = (0..100).fold(objects, |objects, _| {
+        objects.filter(|o| o.links().at_least(0))
+    });
     assert_eq!(many.collect().unwrap().num_rows(), 4);
 }

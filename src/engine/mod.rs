@@ -41,7 +41,7 @@ pub(crate) use set::Set;
 pub(crate) use sublog::Sublog;
 
 use crate::Value;
-use crate::expr::language::Path;
+use crate::expr::language::{Kind, Path, Place};
 use crate::store::Store;
 use logical::Plan;
 use physical::Route;
@@ -52,7 +52,7 @@ pub(crate) struct Answer<'a> {
     pub(crate) parts: Vec<Part<'a>>,
     /// One list for each part.
     records: Vec<Vec<u32>>,
-    store: &'a Store,
+    view: View<'a>,
 }
 
 /// The rows at the end of a path, together with its bound records.
@@ -70,12 +70,16 @@ pub(crate) fn answer<'a>(path: &'a Path, store: &'a Store) -> Result<Answer<'a>,
     Ok(Answer {
         parts,
         records,
-        store,
+        view,
     })
 }
 
 /// The records at the end of a path that only uses this part of the log.
 pub(crate) fn find(path: &Path, store: &Store, left: &Sublog) -> Result<Set, PlanError> {
+    if path.end() == Kind::Pair {
+        let reason = "a rule selects events, objects, links or relations, not pairs";
+        return Err(PlanError::Invalid(reason.into()));
+    }
     let mut chains = Plan::new(path, store)?.chains;
     let (Some(chain), true) = (chains.pop(), chains.is_empty()) else {
         unreachable!("a path in a part of the log binds no records")
@@ -95,6 +99,17 @@ impl<'a> Answer<'a> {
         &self.records[part]
     }
 
+    /// The object, the source and the target of every row for a part that
+    /// consists of pairs.
+    pub(crate) fn pairs(&self, part: usize) -> [(Kind, Vec<u32>); 3] {
+        [Place::Object, Place::Source, Place::Target].map(|place| {
+            let links = self.records[part].iter();
+            let records = links.map(|&link| self.view.member(place.into(), link));
+            let records: Option<_> = records.collect();
+            (place.kind(), records.expect("a pair has two events"))
+        })
+    }
+
     /// The value of every row for an attribute that was added to this part.
     pub(crate) fn values(
         &self,
@@ -107,7 +122,7 @@ impl<'a> Answer<'a> {
         (0..self.records[part].len()).map(move |row| {
             env.clear();
             env.extend(records.iter().map(|records| records[row]));
-            run::read(&column.value, &env, self.store)
+            run::read(&column.value, &env, self.view)
         })
     }
 }

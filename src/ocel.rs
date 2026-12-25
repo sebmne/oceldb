@@ -4,6 +4,9 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use arrow_array::RecordBatch;
+
+use crate::graph;
 use crate::io::import::{ImportError, Importer};
 use crate::store::Store;
 use crate::{Activities, Activity, Event, Events, OCELBuilder, OType, OTypes, Object, Objects};
@@ -429,5 +432,55 @@ impl OCEL {
     pub fn otype(&self, name: &str) -> Option<OType<'_>> {
         let row = self.store.otypes.find(name)?;
         Some(OType { ocel: self, row })
+    }
+    /// Counts how many times one activity directly follows another, for each
+    /// object type.
+    ///
+    /// Each object contributes the steps of its [trace](Object::trace). The
+    /// result has one row for every combination that occurs.
+    ///
+    /// | Column | Content |
+    /// |---|---|
+    /// | `otype` | The type of the objects |
+    /// | `source` | The first activity, or null where traces start |
+    /// | `target` | The activity directly after it, or null where traces end |
+    /// | `count` | How many times this happens in all traces together |
+    ///
+    /// Two events count once for each object that goes from one to the other.
+    /// Objects without events do not count. The rows are sorted by object type,
+    /// source and target, each in the order of the declarations.
+    ///
+    /// For the graph of a part of the log, reduce the log with a
+    /// [`Filter`](crate::Filter) before.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use arrow_array::cast::AsArray;
+    /// use arrow_array::types::Int64Type;
+    /// use oceldb::{OCEL, Timestamp};
+    ///
+    /// let t = Timestamp::from_unix_micros;
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .object("o2", "order")
+    ///     .event("e1", "place", t(10))
+    ///     .event("e2", "place", t(20))
+    ///     .event("e3", "pay", t(30))
+    ///     .link("e1", "o1", None)
+    ///     .link("e2", "o2", None)
+    ///     .link("e3", "o1", None)
+    ///     .link("e3", "o2", None)
+    ///     .build()?;
+    ///
+    /// // start → place, place → pay and pay → end, twice each.
+    /// let graph = ocel.directly_follows_graph();
+    /// assert_eq!(graph.num_rows(), 3);
+    /// let counts = graph.column_by_name("count").unwrap();
+    /// assert_eq!(counts.as_primitive::<Int64Type>().values(), &[2, 2, 2]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn directly_follows_graph(&self) -> RecordBatch {
+        graph::directly_follows(self)
     }
 }

@@ -1,9 +1,10 @@
-//! What a filter tests: values, comparisons and conditions.
+//! What a filter tests: values, comparisons, counts and conditions.
 
 use std::marker::PhantomData;
 use std::ops::{Add, Not, Sub};
 use std::time::Duration;
 
+use super::Steps;
 use super::language::{Connective, Field, Literal, Operand, Owner, Property, Scope, Test};
 use crate::Timestamp;
 
@@ -85,6 +86,66 @@ impl Not for Condition {
             Test::Not(test) => *test,
             test => Test::Not(Box::new(test)),
         })
+    }
+}
+
+/// A path inside a filter becomes a condition by counting the distinct
+/// records at its end.
+impl<S> Steps<Scope, S> {
+    /// Requires that the path leads to at least one record.
+    ///
+    /// [`with`](Self::with) and [`without`](Self::without) are shorter if this is
+    /// the whole condition.
+    pub fn exists(&self) -> Condition {
+        self.at_least(1)
+    }
+
+    /// Requires that the path leads to at least `n` distinct records.
+    ///
+    /// Several ways to one record count once. To count links or relations, end
+    /// the path at them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::{OCEL, Query, Timestamp};
+    ///
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .event("e1", "pay", Timestamp::from_unix_micros(10))
+    ///     .link("e1", "o1", Some("payer"))
+    ///     .link("e1", "o1", Some("invoice"))
+    ///     .build()?;
+    ///
+    /// let orders = Query::new(&ocel).objects();
+    /// let by_links = orders.filter(|o| o.links().at_least(2));
+    /// let by_events = orders.filter(|o| o.events().at_least(2));
+    /// assert_eq!(by_links.collect()?.num_rows(), 1);
+    /// assert_eq!(by_events.collect()?.num_rows(), 0);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn at_least(&self, n: usize) -> Condition {
+        self.count(n, usize::MAX)
+    }
+
+    /// Requires that the path leads to at most `n` distinct records.
+    ///
+    /// This includes a path that leads nowhere. See [`Self::at_least`] for what
+    /// counts.
+    pub fn at_most(&self, n: usize) -> Condition {
+        self.count(0, n)
+    }
+
+    /// Requires that the path leads to exactly `n` distinct records.
+    ///
+    /// See [`Self::at_least`] for what counts.
+    pub fn exactly(&self, n: usize) -> Condition {
+        self.count(n, n)
+    }
+
+    fn count(&self, min: usize, max: usize) -> Condition {
+        let (scope, path) = (self.origin.clone(), self.path.clone());
+        Condition::new(Test::Count(scope, path, min, max))
     }
 }
 

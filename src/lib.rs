@@ -49,6 +49,7 @@
 //! | [`OCEL`] | Ordered records | [`OCEL::events`], [`OCEL::objects`] |
 //! | [`Activity`] or [`OType`] | Instances | [`Activity::events`], [`OType::objects`] |
 //! | Event or object | Link occurrences | [`Event::links`], [`Object::links`] |
+//! | Object | Its events, each once | [`Object::trace`] |
 //! | Object | Incoming or outgoing relations | [`Object::relations`], [`Direction`] |
 //! | Activity or object type | Field declarations | [`Activity::fields`], [`OType::fields`] |
 //!
@@ -63,6 +64,7 @@
 //!
 //! [`Query`] finds records by following links and relations. [`Filter`]
 //! reduces a log to the part that matters for an analysis.
+//! [`OCEL::directly_follows_graph`] counts which activities follow each other.
 //!
 //! # Reading fields
 //!
@@ -108,6 +110,7 @@
 //               then a physical one, and then the records
 //   query/      returns the records at the end of a path as a table
 //   filter/     reduces a log by rules, which select records like a query
+//   graph.rs    counts which activities follow each other directly
 //   display/    how logs print, as tables
 //   io/         OCEL 2.0 and XES files: import/ (one reader per format,
 //               one set of rules for all) and export/ (one writer per format)
@@ -126,6 +129,7 @@ mod display;
 mod engine;
 pub mod expr;
 pub mod filter;
+mod graph;
 pub mod io;
 mod ocel;
 pub mod query;
@@ -134,7 +138,7 @@ mod value;
 
 pub use api::{
     Activities, Activity, Direction, Event, Events, Field, FieldError, FieldKey, Fields, History,
-    Link, Links, OType, OTypes, Object, Objects, Relation, Relations, Values,
+    Link, Links, OType, OTypes, Object, Objects, Relation, Relations, Trace, Values,
 };
 pub use builder::{BuildError, OCELBuilder};
 pub use engine::PlanError;

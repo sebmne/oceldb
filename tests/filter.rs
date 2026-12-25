@@ -273,8 +273,8 @@ const CASES: &[Case] = &[
         |f| {
             f.remove(|log| {
                 log.events().links().filter(|l| {
-                    let is_shipment = l.events().with_activity("ship").exists();
-                    is_shipment.and(l.objects().with_otype("item").exists())
+                    let is_shipment = l.event().activity().eq("ship");
+                    is_shipment.and(l.object().otype().eq("item"))
                 })
             })
         },
@@ -292,7 +292,7 @@ const CASES: &[Case] = &[
             f.keep(|log| {
                 log.events()
                     .links()
-                    .filter(|l| l.objects().events().at_least(3))
+                    .filter(|l| l.object().events().at_least(3))
             })
         },
         |left| {
@@ -316,7 +316,7 @@ const CASES: &[Case] = &[
             f.remove(|log| {
                 log.objects()
                     .relations(Direction::Outgoing)
-                    .filter(|r| r.sources().with(|o| o.sources()).exists())
+                    .filter(|r| r.source().sources().exists())
             })
         },
         |left| {
@@ -424,7 +424,7 @@ fn a_filter_stays_as_it_is_and_its_result_is_a_log_of_its_own() {
     let nothing = nothing.remove(|log| {
         log.objects()
             .relations(Direction::Outgoing)
-            .filter(|r| r.sources().exists())
+            .filter(|r| r.source().relations(Direction::Outgoing).exists())
     });
     assert_eq!(count(&nothing.collect().unwrap()), (0, 0));
 }
@@ -484,9 +484,5 @@ fn invalid_conditions_are_errors_even_if_nothing_is_left() {
     assert!(matches!(
         error(nothing.keep(|log| log.events().filter(|e| e.value("typo").eq(1)))),
         PlanError::UnknownField(name) if name == "typo"
-    ));
-    assert!(matches!(
-        error(nothing.keep(|log| log.objects().filter(|o| o.events().activity().eq("pay")))),
-        PlanError::Invalid(_)
     ));
 }

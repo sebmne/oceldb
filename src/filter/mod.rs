@@ -22,6 +22,7 @@ pub use error::FilterError;
 
 use crate::engine::{self, Sublog};
 use crate::expr::language::{self, Kind};
+use crate::expr::origin::Set;
 use crate::expr::{EventVar, ObjectVar, Steps};
 use crate::{OCEL, OCELBuilder, PlanError};
 
@@ -96,6 +97,8 @@ struct Rule {
 /// are reached from there, as in `log.events().links()`.
 #[derive(Clone, Copy, Debug)]
 pub struct Left(());
+
+impl Set for Left {}
 
 impl Left {
     /// Returns steps that start at all events that are left.

@@ -1,10 +1,11 @@
-//! The base methods. All others only combine these.
+//! The base methods that lead from one set of records to another.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::Condition;
-use super::language::{End, Kind, Path, Repeat, Scope, Step, Test};
+use super::language::{End, Kind, Path, Place, Repeat, Scope, Step, Turn};
+use super::origin::{Origin, Set, Tested};
 use crate::Direction;
 
 /// Marks steps that lead to events.
@@ -29,6 +30,15 @@ pub enum LinkVar {}
 #[derive(Clone, Copy, Debug)]
 pub enum RelationVar {}
 
+/// Marks steps that lead to pairs of events that follow each other directly in
+/// the [trace](crate::Object::trace) of an object.
+///
+/// The first event is the source of a pair and the second one its target. A
+/// log does not record pairs. They follow from its links and the order of its
+/// events.
+#[derive(Clone, Copy, Debug)]
+pub enum PairVar {}
+
 /// The records of kind `S` that a path reaches from its origin `O`.
 ///
 /// Obtain one from [`Query::events`](crate::Query::events) or
@@ -38,8 +48,9 @@ pub enum RelationVar {}
 /// [left](crate::filter::Left) of a log.
 ///
 /// All of them have the same steps. Only a query can be
-/// [collected](Self::collect) and [keep](Self::bind) earlier records, and only
-/// the path of a tested record can become a [`Condition`].
+/// [collected](Self::collect) and [keep](Self::bind) earlier records, only a
+/// [`Tested`] record has properties, and only a path from it can become a
+/// [`Condition`].
 ///
 /// A record occurs once, however many ways lead to it. Every method returns
 /// new steps and leaves these unchanged, so several paths can continue from
@@ -81,21 +92,21 @@ impl<O, S> Steps<O, S> {
             kind: PhantomData,
         }
     }
+}
 
-    /// Whether no step has been taken yet.
-    pub(crate) fn is_start(&self) -> bool {
-        self.path.steps.is_empty()
+impl<O: Origin, S> Steps<O, S> {
+    /// Leads to a set of records of kind `T`.
+    pub(crate) fn then<T>(&self, step: Step) -> Steps<O::Next, T> {
+        Steps::new(self.origin.next(), self.path.then(step))
+    }
+
+    /// The same records, without a step.
+    pub(super) fn as_set(&self) -> Steps<O::Next, S> {
+        Steps::new(self.origin.next(), self.path.clone())
     }
 }
 
-impl<O: Clone, S> Steps<O, S> {
-    /// Leads to records of kind `T`.
-    pub(crate) fn then<T>(&self, step: Step) -> Steps<O, T> {
-        Steps::new(self.origin.clone(), self.path.then(step))
-    }
-}
-
-impl<O: Clone, S> Steps<O, S> {
+impl<O: Origin, S> Steps<O, S> {
     /// Keeps the records for which the condition is true.
     ///
     /// The closure runs once, while the path is built. It receives the tested
@@ -133,21 +144,24 @@ impl<O: Clone, S> Steps<O, S> {
     /// assert_eq!(shipments.collect()?.num_rows(), 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn filter(&self, condition: impl FnOnce(&Steps<Scope, S>) -> Condition) -> Self {
+    pub fn filter(
+        &self,
+        condition: impl FnOnce(&Steps<Tested, S>) -> Condition,
+    ) -> Steps<O::Next, S> {
         let scope = Scope::new();
-        let tested = Steps::new(scope.clone(), Path::new(self.path.end()));
+        let tested = Steps::new(Tested(scope.clone()), Path::new(self.path.end()));
         self.then(Step::Keep(scope, Arc::new(condition(&tested).test)))
     }
 }
 
-impl<O: Clone> Steps<O, EventVar> {
+impl<O: Origin> Steps<O, EventVar> {
     /// Leads to the links of these events, one for each recorded link.
-    pub fn links(&self) -> Steps<O, LinkVar> {
+    pub fn links(&self) -> Steps<O::Next, LinkVar> {
         self.then(Step::Preimage(End::Event))
     }
 }
 
-impl<O: Clone> Steps<O, LinkVar> {
+impl<O: Set> Steps<O, LinkVar> {
     /// Leads to the events of these links.
     pub fn events(&self) -> Steps<O, EventVar> {
         self.then(Step::Image(End::Event))
@@ -159,7 +173,14 @@ impl<O: Clone> Steps<O, LinkVar> {
     }
 }
 
-impl<O: Clone> Steps<O, RelationVar> {
+impl<O: Origin> Steps<O, LinkVar> {
+    /// Leads to the links of the same objects at other events.
+    pub(super) fn turn(&self, turn: Turn) -> Steps<O::Next, LinkVar> {
+        self.then(Step::Turn(turn))
+    }
+}
+
+impl<O: Set> Steps<O, RelationVar> {
     /// Leads to the sources of these relations.
     pub fn sources(&self) -> Steps<O, ObjectVar> {
         self.then(Step::Image(End::Source))
@@ -171,9 +192,9 @@ impl<O: Clone> Steps<O, RelationVar> {
     }
 }
 
-impl<O: Clone> Steps<O, ObjectVar> {
+impl<O: Origin> Steps<O, ObjectVar> {
     /// Leads to the links of these objects, one for each recorded link.
-    pub fn links(&self) -> Steps<O, LinkVar> {
+    pub fn links(&self) -> Steps<O::Next, LinkVar> {
         self.then(Step::Preimage(End::Object))
     }
 
@@ -201,11 +222,20 @@ impl<O: Clone> Steps<O, ObjectVar> {
     /// assert_eq!(items.relations(Direction::Outgoing).collect()?.num_rows(), 0);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn relations(&self, direction: Direction) -> Steps<O, RelationVar> {
+    pub fn relations(&self, direction: Direction) -> Steps<O::Next, RelationVar> {
         self.then(Step::Preimage(match direction {
             Direction::Outgoing => End::Source,
             Direction::Incoming => End::Target,
         }))
+    }
+
+    /// Turns to the traces of these objects.
+    ///
+    /// See [`Traces`] for the steps that start there.
+    pub fn trace(&self) -> Traces<O> {
+        Traces {
+            objects: self.clone(),
+        }
     }
 
     /// Leads to the objects that 1 to `max_depth` repetitions of `step` reach.
@@ -244,10 +274,11 @@ impl<O: Clone> Steps<O, ObjectVar> {
     pub fn reachable(
         &self,
         max_depth: usize,
-        step: impl FnOnce(&Steps<Scope, ObjectVar>) -> Steps<Scope, ObjectVar>,
-    ) -> Self {
+        step: impl FnOnce(&Steps<Tested, ObjectVar>) -> Steps<Scope, ObjectVar>,
+    ) -> Steps<O::Next, ObjectVar> {
         let start = Scope::new();
-        let Steps { origin, path, .. } = step(&Steps::new(start.clone(), Path::new(Kind::Object)));
+        let object = Steps::new(Tested(start.clone()), Path::new(Kind::Object));
+        let Steps { origin, path, .. } = step(&object);
         self.then(Step::Repeat(Arc::new(Repeat {
             start,
             origin,
@@ -257,62 +288,97 @@ impl<O: Clone> Steps<O, ObjectVar> {
     }
 }
 
-/// A path inside a filter becomes a condition by counting the distinct
-/// records at its end.
-impl<S> Steps<Scope, S> {
-    /// Requires that the path leads to at least one record.
-    ///
-    /// [`with`](Self::with) and [`without`](Self::without) are shorter if this is
-    /// the whole condition.
-    pub fn exists(&self) -> Condition {
-        self.at_least(1)
+/// The traces of objects, one for each object.
+///
+/// The trace of an object is the sequence of its events in the order of
+/// [`OCEL::events`](crate::OCEL::events). Each event occurs once, however many
+/// links it has to the object. Obtain the traces from [`Steps::trace`], and the
+/// trace of a single object from [`Object::trace`](crate::Object::trace).
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+/// use oceldb::{OCEL, Query, Timestamp};
+///
+/// let t = Timestamp::from_unix_micros;
+/// let ocel = OCEL::builder()
+///     .object("o1", "order")
+///     .object("o2", "order")
+///     .event("e1", "place", t(10))
+///     .event("e2", "place", t(20))
+///     .event("e3", "pay", t(30))
+///     .event("e4", "pay", t(90))
+///     .link("e1", "o1", None)
+///     .link("e2", "o2", None)
+///     .link("e3", "o1", None)
+///     .link("e4", "o2", None)
+///     .build()?;
+/// let orders = Query::new(&ocel).objects().with_otype("order");
+///
+/// // Orders that end with a payment.
+/// let paid = orders.with(|o| o.trace().last().with_activity("pay"));
+/// assert_eq!(paid.collect()?.num_rows(), 2);
+///
+/// // Orders that had to wait for more than 50 microseconds between two events.
+/// let slow = orders.trace().pairs().filter(|pair| {
+///     let end = pair.source().time() + Duration::from_micros(50);
+///     pair.target().time().gt(end)
+/// });
+/// assert_eq!(slow.objects().collect()?.num_rows(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug)]
+#[must_use = "traces only describe a path, nothing is read yet"]
+pub struct Traces<O> {
+    objects: Steps<O, ObjectVar>,
+}
+
+impl<O: Origin> Traces<O> {
+    /// Leads to the first event of each trace.
+    pub fn first(&self) -> Steps<O::Next, EventVar> {
+        self.nth(0)
     }
 
-    /// Requires that the path leads to at least `n` distinct records.
-    ///
-    /// Several ways to one record count once. To count links or relations, end
-    /// the path at them.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use oceldb::{OCEL, Query, Timestamp};
-    ///
-    /// let ocel = OCEL::builder()
-    ///     .object("o1", "order")
-    ///     .event("e1", "pay", Timestamp::from_unix_micros(10))
-    ///     .link("e1", "o1", Some("payer"))
-    ///     .link("e1", "o1", Some("invoice"))
-    ///     .build()?;
-    ///
-    /// let orders = Query::new(&ocel).objects();
-    /// let by_links = orders.filter(|o| o.links().at_least(2));
-    /// let by_events = orders.filter(|o| o.events().at_least(2));
-    /// assert_eq!(by_links.collect()?.num_rows(), 1);
-    /// assert_eq!(by_events.collect()?.num_rows(), 0);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn at_least(&self, n: usize) -> Condition {
-        self.count(n, usize::MAX)
+    /// Leads to the last event of each trace.
+    pub fn last(&self) -> Steps<O::Next, EventVar> {
+        let links = self.objects.links();
+        links.without(|link| link.turn(Turn::Next)).events()
     }
 
-    /// Requires that the path leads to at most `n` distinct records.
+    /// Leads to the event at this place of each trace.
     ///
-    /// This includes a path that leads nowhere. See [`Self::at_least`] for what
-    /// counts.
-    pub fn at_most(&self, n: usize) -> Condition {
-        self.count(0, n)
+    /// The first event is at place zero, as in
+    /// [`Iterator::nth`]. A trace that is too short leads to no event.
+    pub fn nth(&self, n: usize) -> Steps<O::Next, EventVar> {
+        self.objects.then(Step::Nth(n))
     }
 
-    /// Requires that the path leads to exactly `n` distinct records.
+    /// Leads to all pairs of events that follow each other directly.
     ///
-    /// See [`Self::at_least`] for what counts.
-    pub fn exactly(&self, n: usize) -> Condition {
-        self.count(n, n)
+    /// A trace of `n` events has `n - 1` pairs. The same two events are a pair
+    /// for each object that goes from one to the other.
+    pub fn pairs(&self) -> Steps<O::Next, PairVar> {
+        self.objects.then(Step::Pairs)
+    }
+}
+
+impl<O: Set> Steps<O, PairVar> {
+    /// Leads to the object of each pair, whose trace contains it.
+    ///
+    /// The events of a pair can have further objects. To reach those, start at
+    /// [`Self::sources`] or [`Self::targets`].
+    pub fn objects(&self) -> Steps<O, ObjectVar> {
+        self.then(Step::At(Place::Object))
     }
 
-    fn count(&self, min: usize, max: usize) -> Condition {
-        let (scope, path) = (self.origin.clone(), self.path.clone());
-        Condition::new(Test::Count(scope, path, min, max))
+    /// Leads to the first event of each pair.
+    pub fn sources(&self) -> Steps<O, EventVar> {
+        self.then(Step::At(Place::Source))
+    }
+
+    /// Leads to the second event of each pair.
+    pub fn targets(&self) -> Steps<O, EventVar> {
+        self.then(Step::At(Place::Target))
     }
 }

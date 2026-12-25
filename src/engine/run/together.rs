@@ -2,6 +2,8 @@
 
 use std::rc::Rc;
 
+use rapidhash::RapidHashMap;
+
 use super::cost::{AHEAD, Flow, LITTLE, Probe, SPARSE};
 use super::rows::BLOCK;
 use super::search::Search;
@@ -10,7 +12,7 @@ use crate::engine::logical::Comparison;
 use crate::engine::physical::{Check, Condition, Goal, Match, Move, Route};
 use crate::engine::records::Records;
 use crate::engine::view::View;
-use crate::expr::language::Kind;
+use crate::expr::language::{End, Kind, Turn};
 
 impl<'a> Route<'a> {
     /// All records that the route leads to.
@@ -262,6 +264,25 @@ impl<'a> Move<'a> {
                         false
                     });
                 });
+            }
+            // One link of an object leads to all that its other ones lead to.
+            Self::Turn(turn @ (Turn::Later | Turn::Earlier)) => {
+                // Links are sorted by event.
+                let widest = match turn {
+                    Turn::Later => u32::min,
+                    _ => u32::max,
+                };
+                let objects = view.ends(End::Object);
+                let mut links = RapidHashMap::default();
+                records.for_each(|x| {
+                    let link = links.entry(objects[x as usize]).or_insert(x);
+                    *link = widest(*link, x);
+                });
+                let links = links.into_values();
+                links.for_each(|x| view.beside(*turn, x).for_each(&mut found));
+            }
+            Self::Turn(turn) => {
+                records.for_each(|x| view.beside(*turn, x).for_each(&mut found));
             }
             Self::Keep(_) | Self::Repeat(..) => unreachable!("not a single move"),
         }

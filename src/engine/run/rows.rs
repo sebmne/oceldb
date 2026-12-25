@@ -5,6 +5,7 @@ use rapidhash::RapidHashSet;
 use super::search::Collector;
 use crate::engine::physical::{Move, Route};
 use crate::engine::view::View;
+use crate::expr::language::{End, Turn};
 
 /// Each row together with a record that it leads to, in order.
 pub(super) type Pairs = Vec<(u32, u32)>;
@@ -170,7 +171,13 @@ impl<'a> Move<'a> {
                 let links = view.groups(*end);
                 pairs.iter().map(|&(_, x)| links.places(x).len()).sum()
             }
-            Self::To(_) | Self::Keep(_) | Self::Repeat(..) => pairs.len(),
+            Self::Turn(Turn::Later | Turn::Earlier) => {
+                let (links, objects) = (view.groups(End::Object), view.ends(End::Object));
+                let object = |link: u32| objects[link as usize];
+                let sizes = pairs.iter().map(|&(_, x)| links.places(object(x)).len());
+                sizes.sum()
+            }
+            Self::To(_) | Self::Turn(_) | Self::Keep(_) | Self::Repeat(..) => pairs.len(),
         }
     }
 

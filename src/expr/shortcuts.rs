@@ -7,11 +7,13 @@
 use std::ops::{Bound, RangeBounds};
 
 use super::binding::Binding;
+use super::language::Turn;
+use super::origin::{Origin, Tested};
 use super::property::{Identified, Qualified};
-use super::{EventVar, ObjectVar, Scalar, Scope, Steps};
+use super::{Condition, EventVar, ObjectVar, Scalar, Scope, Steps};
 use crate::{Direction, Timestamp};
 
-impl<O: Clone, S> Steps<O, S> {
+impl<O: Origin, S> Steps<O, S> {
     /// Keeps the records from which the path leads to at least one record.
     ///
     /// Short for `filter(|v| path(v).exists())`.
@@ -35,35 +37,41 @@ impl<O: Clone, S> Steps<O, S> {
     /// assert_eq!(open.collect()?.num_rows(), 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn with<T>(&self, path: impl FnOnce(&Steps<Scope, S>) -> Steps<Scope, T>) -> Self {
+    pub fn with<T>(
+        &self,
+        path: impl FnOnce(&Steps<Tested, S>) -> Steps<Scope, T>,
+    ) -> Steps<O::Next, S> {
         self.filter(|v| path(v).exists())
     }
 
     /// Keeps the records from which the path leads nowhere.
     ///
     /// Short for `filter(|v| path(v).exactly(0))`. See [`Self::with`].
-    pub fn without<T>(&self, path: impl FnOnce(&Steps<Scope, S>) -> Steps<Scope, T>) -> Self {
+    pub fn without<T>(
+        &self,
+        path: impl FnOnce(&Steps<Tested, S>) -> Steps<Scope, T>,
+    ) -> Steps<O::Next, S> {
         self.filter(|v| path(v).exactly(0))
     }
 }
 
-impl<O: Clone, S: Identified> Steps<O, S> {
+impl<O: Origin, S: Identified> Steps<O, S> {
     /// Keeps the record with this external ID.
     ///
     /// An unknown ID matches nothing.
-    pub fn with_id(&self, id: impl Into<String>) -> Self {
+    pub fn with_id(&self, id: impl Into<String>) -> Steps<O::Next, S> {
         self.filter(|record| record.id().eq(id))
     }
 
     /// Keeps the records with any of these external IDs.
     ///
     /// Repeated and unknown IDs have no effect. An empty list matches nothing.
-    pub fn with_ids(&self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+    pub fn with_ids(&self, ids: impl IntoIterator<Item = impl Into<String>>) -> Steps<O::Next, S> {
         self.filter(|record| record.id().is_in(ids))
     }
 
     /// Keeps only the record that [`bind`](Steps::bind) kept under this name.
-    pub fn matching(&self, other: Binding<'_, S>) -> Self {
+    pub fn matching(&self, other: Binding<'_, S>) -> Steps<O::Next, S> {
         self.filter(|record| record.id().eq(other.id()))
     }
 
@@ -90,45 +98,51 @@ impl<O: Clone, S: Identified> Steps<O, S> {
     /// assert_eq!(pairs.collect()?.num_rows(), 2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn excluding(&self, other: Binding<'_, S>) -> Self {
+    pub fn excluding(&self, other: Binding<'_, S>) -> Steps<O::Next, S> {
         self.filter(|record| !record.id().eq(other.id()))
     }
 }
 
-impl<O: Clone, S: Qualified> Steps<O, S> {
+impl<O: Origin, S: Qualified> Steps<O, S> {
     /// Keeps the links or relations with this qualifier.
     ///
     /// An empty text only matches an empty qualifier. For a missing one use
     /// [`Self::without_qualifier`].
-    pub fn with_qualifier(&self, qualifier: impl Into<String>) -> Self {
+    pub fn with_qualifier(&self, qualifier: impl Into<String>) -> Steps<O::Next, S> {
         self.filter(|edge| edge.qualifier().eq(qualifier))
     }
 
     /// Keeps the links or relations with any of these qualifiers.
     ///
     /// A missing qualifier never matches.
-    pub fn with_qualifiers(&self, qualifiers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+    pub fn with_qualifiers(
+        &self,
+        qualifiers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Steps<O::Next, S> {
         self.filter(|edge| edge.qualifier().is_in(qualifiers))
     }
 
     /// Keeps the links or relations without a qualifier.
-    pub fn without_qualifier(&self) -> Self {
+    pub fn without_qualifier(&self) -> Steps<O::Next, S> {
         self.filter(|edge| edge.qualifier().is_null())
     }
 }
 
-impl<O: Clone> Steps<O, EventVar> {
+impl<O: Origin> Steps<O, EventVar> {
     /// Keeps the events of this activity.
     ///
     /// The log must declare the activity, even if no event has it.
-    pub fn with_activity(&self, activity: impl Into<String>) -> Self {
+    pub fn with_activity(&self, activity: impl Into<String>) -> Steps<O::Next, EventVar> {
         self.filter(|event| event.activity().eq(activity))
     }
 
     /// Keeps the events of any of these activities.
     ///
     /// The log must declare all of them. An empty list matches nothing.
-    pub fn with_activities(&self, activities: impl IntoIterator<Item = impl Into<String>>) -> Self {
+    pub fn with_activities(
+        &self,
+        activities: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Steps<O::Next, EventVar> {
         self.filter(|event| event.activity().is_in(activities))
     }
 
@@ -136,7 +150,7 @@ impl<O: Clone> Steps<O, EventVar> {
     ///
     /// Events at exactly this time are excluded. Pass a [`Timestamp`] or the
     /// time of another event, such as `payment.time()`.
-    pub fn before(&self, time: impl Into<Scalar<Timestamp>>) -> Self {
+    pub fn before(&self, time: impl Into<Scalar<Timestamp>>) -> Steps<O::Next, EventVar> {
         self.filter(|event| event.time().lt(time.into()))
     }
 
@@ -170,7 +184,7 @@ impl<O: Clone> Steps<O, EventVar> {
     /// assert_eq!(soon.collect()?.num_rows(), 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn after(&self, time: impl Into<Scalar<Timestamp>>) -> Self {
+    pub fn after(&self, time: impl Into<Scalar<Timestamp>>) -> Steps<O::Next, EventVar> {
         self.filter(|event| event.time().gt(time.into()))
     }
 
@@ -178,11 +192,11 @@ impl<O: Clone> Steps<O, EventVar> {
     ///
     /// `start..end` excludes the end and `start..=end` includes it. A range
     /// without a start or an end is open on that side.
-    pub fn during(&self, range: impl RangeBounds<Timestamp>) -> Self {
+    pub fn during(&self, range: impl RangeBounds<Timestamp>) -> Steps<O::Next, EventVar> {
         let events = match range.start_bound() {
             Bound::Included(&t) => self.filter(|event| event.time().ge(t)),
             Bound::Excluded(&t) => self.after(t),
-            Bound::Unbounded => self.clone(),
+            Bound::Unbounded => self.as_set(),
         };
         match range.end_bound() {
             Bound::Included(&t) => events.filter(|event| event.time().le(t)),
@@ -192,58 +206,61 @@ impl<O: Clone> Steps<O, EventVar> {
     }
 }
 
-impl<O: Clone> Steps<O, ObjectVar> {
+impl<O: Origin> Steps<O, ObjectVar> {
     /// Keeps the objects of this type.
     ///
     /// The log must declare the type, even if no object has it.
-    pub fn with_otype(&self, otype: impl Into<String>) -> Self {
+    pub fn with_otype(&self, otype: impl Into<String>) -> Steps<O::Next, ObjectVar> {
         self.filter(|object| object.otype().eq(otype))
     }
 
     /// Keeps the objects of any of these types.
     ///
     /// The log must declare all of them. An empty list matches nothing.
-    pub fn with_otypes(&self, otypes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+    pub fn with_otypes(
+        &self,
+        otypes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Steps<O::Next, ObjectVar> {
         self.filter(|object| object.otype().is_in(otypes))
     }
 }
 
-impl<O: Clone> Steps<O, EventVar> {
+impl<O: Origin> Steps<O, EventVar> {
     /// Leads to the objects linked to these events.
     ///
     /// Short for `links().objects()`.
-    pub fn objects(&self) -> Steps<O, ObjectVar> {
+    pub fn objects(&self) -> Steps<O::Next, ObjectVar> {
         self.links().objects()
     }
 
     /// Leads to the objects linked to these events with this qualifier.
-    pub fn objects_via(&self, qualifier: impl Into<String>) -> Steps<O, ObjectVar> {
+    pub fn objects_via(&self, qualifier: impl Into<String>) -> Steps<O::Next, ObjectVar> {
         self.links().with_qualifier(qualifier).objects()
     }
 }
 
-impl<O: Clone> Steps<O, ObjectVar> {
+impl<O: Origin> Steps<O, ObjectVar> {
     /// Leads to the events linked to these objects.
     ///
     /// Short for `links().events()`.
-    pub fn events(&self) -> Steps<O, EventVar> {
+    pub fn events(&self) -> Steps<O::Next, EventVar> {
         self.links().events()
     }
 
     /// Leads to the events linked to these objects with this qualifier.
-    pub fn events_via(&self, qualifier: impl Into<String>) -> Steps<O, EventVar> {
+    pub fn events_via(&self, qualifier: impl Into<String>) -> Steps<O::Next, EventVar> {
         self.links().with_qualifier(qualifier).events()
     }
 
     /// Leads to the targets of the outgoing relations.
     ///
     /// Short for `relations(Direction::Outgoing).targets()`.
-    pub fn targets(&self) -> Steps<O, ObjectVar> {
+    pub fn targets(&self) -> Steps<O::Next, ObjectVar> {
         self.relations(Direction::Outgoing).targets()
     }
 
     /// Leads to the targets of the outgoing relations with this qualifier.
-    pub fn targets_via(&self, qualifier: impl Into<String>) -> Steps<O, ObjectVar> {
+    pub fn targets_via(&self, qualifier: impl Into<String>) -> Steps<O::Next, ObjectVar> {
         let relations = self.relations(Direction::Outgoing);
         relations.with_qualifier(qualifier).targets()
     }
@@ -251,13 +268,83 @@ impl<O: Clone> Steps<O, ObjectVar> {
     /// Leads to the sources of the incoming relations.
     ///
     /// Short for `relations(Direction::Incoming).sources()`.
-    pub fn sources(&self) -> Steps<O, ObjectVar> {
+    pub fn sources(&self) -> Steps<O::Next, ObjectVar> {
         self.relations(Direction::Incoming).sources()
     }
 
     /// Leads to the sources of the incoming relations with this qualifier.
-    pub fn sources_via(&self, qualifier: impl Into<String>) -> Steps<O, ObjectVar> {
+    pub fn sources_via(&self, qualifier: impl Into<String>) -> Steps<O::Next, ObjectVar> {
         let relations = self.relations(Direction::Incoming);
         relations.with_qualifier(qualifier).sources()
+    }
+}
+
+/// Conditions on the order of the events in the
+/// [trace](crate::Object::trace) of an object.
+impl Steps<Tested, ObjectVar> {
+    /// Requires an event of activity `source` with one of activity `target`
+    /// directly after it.
+    ///
+    /// Asks whether [`trace().pairs()`](super::Traces::pairs) contains a pair of
+    /// these activities. The log must declare both.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::{OCEL, Query, Timestamp};
+    ///
+    /// let t = Timestamp::from_unix_micros;
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .object("o2", "order")
+    ///     .event("e1", "confirm", t(10))
+    ///     .event("e2", "pay", t(20))
+    ///     .event("e3", "confirm", t(30))
+    ///     .event("e4", "remind", t(40))
+    ///     .event("e5", "pay", t(50))
+    ///     .link("e1", "o1", None)
+    ///     .link("e2", "o1", None)
+    ///     .link("e3", "o2", None)
+    ///     .link("e4", "o2", None)
+    ///     .link("e5", "o2", None)
+    ///     .build()?;
+    ///
+    /// let orders = Query::new(&ocel).objects();
+    /// let directly = orders.filter(|o| o.directly_follows("confirm", "pay"));
+    /// let eventually = orders.filter(|o| o.eventually_follows("confirm", "pay"));
+    /// assert_eq!(directly.collect()?.num_rows(), 1);
+    /// assert_eq!(eventually.collect()?.num_rows(), 2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn directly_follows(
+        &self,
+        source: impl Into<String>,
+        target: impl Into<String>,
+    ) -> Condition {
+        self.follows(Turn::Next, source, target)
+    }
+
+    /// Requires an event of activity `source` with one of activity `target`
+    /// anywhere after it.
+    ///
+    /// Events with the same time count in the order of
+    /// [`OCEL::events`](crate::OCEL::events), so [`Self::directly_follows`]
+    /// implies this condition. A comparison of their times would miss them.
+    pub fn eventually_follows(
+        &self,
+        source: impl Into<String>,
+        target: impl Into<String>,
+    ) -> Condition {
+        self.follows(Turn::Later, source, target)
+    }
+
+    fn follows(
+        &self,
+        turn: Turn,
+        source: impl Into<String>,
+        target: impl Into<String>,
+    ) -> Condition {
+        let sources = self.links().filter(|l| l.event().activity().eq(source));
+        sources.turn(turn).events().with_activity(target).exists()
     }
 }

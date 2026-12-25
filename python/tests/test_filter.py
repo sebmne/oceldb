@@ -59,6 +59,8 @@ def test_a_filter_writes_a_store(ocel, tmp_path):
 def test_mistakes(ocel):
     with pytest.raises(PlanError, match="unknown activity \"payy\""):
         Filter(ocel).keep_activities(["payy"]).collect()
+    with pytest.raises(PlanError, match="not pairs"):
+        Filter(ocel).keep(lambda log: log.objects().trace().pairs()).collect()
     with pytest.raises(TypeError, match="rule of a filter with its steps"):
         Filter(ocel).keep(lambda log: log.events().filter(lambda e: e.links().exists()).exists())
     with pytest.raises(TypeError, match="has to start at the log"):

@@ -5,10 +5,13 @@
 
 use super::constants::Constants;
 use super::rules::{cheap_first, split_and};
-use super::{Chain, Column, Comparison, Declarations, Part, Plan, Side, Step, Table, Test};
+use super::{
+    Chain, Column, Comparison, Declarations, Member, Part, Plan, Record, Side, Step, Table, Test,
+};
 use crate::engine::PlanError;
 use crate::expr::language::{
-    self, Field, Included, Kind, Literal, Operand, Path, Property, Scope, Step as Written,
+    self, End, Field, Included, Kind, Literal, Operand, Path, Property, Scope, Step as Written,
+    Turn,
 };
 use crate::store::{EventFieldRow, Fields, ObjectFieldRow, Row, Rows, Store};
 use crate::{DataType, Value};
@@ -105,6 +108,10 @@ impl<'a> Context<'a> {
     /// Finds the attributes to add for the record that was bound last.
     fn included(&self, kind: Kind, included: &'a [Included]) -> Result<Vec<Column<'a>>, PlanError> {
         let mut columns: Vec<Column<'a>> = Vec::new();
+        let record = Record {
+            depth: 0,
+            member: None,
+        };
         for Included { field, time } in included {
             let name = field.name.as_str();
             if kind.columns().contains(&name) || columns.iter().any(|c| c.name == name) {
@@ -114,12 +121,12 @@ impl<'a> Context<'a> {
             let (data_type, value) = match time {
                 None => {
                     let fields = self.event_fields(field)?;
-                    (fields.data_type, Side::Event(0, fields))
+                    (fields.data_type, Side::Event(record, fields))
                 }
                 Some(time) => {
                     let fields = self.object_fields(field)?;
                     let time = Box::new(self.time(time)?);
-                    (fields.data_type, Side::Object(0, fields, time))
+                    (fields.data_type, Side::Object(record, fields, time))
                 }
             };
             columns.push(Column {
@@ -146,17 +153,21 @@ impl<'a> Context<'a> {
                 Literal::Time(value) => Value::Time(*value),
             }),
             Operand::Property(owner, property) => {
-                let depth = self.owner(owner)?;
-                Side::Property(depth, *self.table(depth), *property)
+                let record = self.record(owner)?;
+                let table = match record.member {
+                    Some(member) => Table::Records(member.kind()),
+                    None => *self.table(record.depth),
+                };
+                Side::Property(record, table, *property)
             }
             Operand::Value(owner, field) => {
-                let depth = self.owner(owner)?;
-                Side::Event(depth, self.event_fields(field)?)
+                let record = self.record(owner)?;
+                Side::Event(record, self.event_fields(field)?)
             }
             Operand::ValueAt(owner, field, time) => {
-                let (depth, time) = (self.owner(owner)?, self.time(time)?);
+                let (record, time) = (self.record(owner)?, self.time(time)?);
                 let fields = self.object_fields(field)?;
-                Side::Object(depth, fields, Box::new(time))
+                Side::Object(record, fields, Box::new(time))
             }
             Operand::Shifted(time, by) => Side::Shifted(Box::new(self.time(time)?), *by),
         })
@@ -184,27 +195,26 @@ impl<'a> Context<'a> {
         Ok((a, b))
     }
 
-    /// How many records further out the owner of a property is.
-    fn owner(&self, owner: &language::Owner) -> Result<usize, PlanError> {
-        match owner {
-            language::Owner::Tested(scope) => self.depth(scope),
-            language::Owner::Reached => {
-                let reason = "a property was read after a step, which can reach several \
-                    records. Use a filter there, as in \
-                    `o.events().filter(|e| e.activity().eq(\"pay\")).exists()`";
-                Err(PlanError::Invalid(reason.into()))
-            }
+    /// The record that a property belongs to.
+    fn record(&self, owner: &language::Owner) -> Result<Record, PlanError> {
+        let (depth, member) = match owner {
+            language::Owner::Tested(scope) => (self.depth(scope), None),
+            language::Owner::End(scope, end) => (self.depth(scope), Some(Member::End(*end))),
+            language::Owner::At(scope, place) => (self.depth(scope), Some(Member::from(*place))),
             language::Owner::Bound(name, kind) => {
                 let bound = |(level, table): &(Level<'_>, Table)| {
                     matches!(level, Level::Bound(n) if n == name)
                         && matches!(table, Table::Records(k) if k == kind)
                 };
-                self.levels.iter().rev().position(bound).ok_or_else(|| {
+                let depth = self.levels.iter().rev().position(bound).ok_or_else(|| {
                     let reason = format!("no {kind} was bound as {name:?} before it is read");
                     PlanError::Invalid(reason)
-                })
+                });
+                (depth, None)
             }
-        }
+        };
+        let depth = depth?;
+        Ok(Record { depth, member })
     }
 
     fn depth(&self, scope: &Scope) -> Result<usize, PlanError> {
@@ -224,6 +234,17 @@ impl<'a> Context<'a> {
             match step {
                 Written::Preimage(of) => steps.push(Step::Out(*of)),
                 Written::Image(to) => steps.push(Step::To(*to)),
+                Written::Turn(turn) => steps.push(Step::Turn(*turn)),
+                Written::Nth(n) => {
+                    steps.push(Step::Out(End::Object));
+                    steps.push(Step::Keep(Test::Compare(Comparison::Nth(*n))));
+                    steps.push(Step::To(End::Event));
+                }
+                Written::Pairs => {
+                    steps.push(Step::Out(End::Object));
+                    steps.push(Step::Keep(Test::Compare(Comparison::BeginsPair)));
+                }
+                Written::At(place) => steps.extend(way_to(Member::from(*place))),
                 Written::Keep(scope, test) => {
                     let inner = self.within(scope, Table::Records(end))?;
                     split_and(inner.test(test)?, &mut steps);
@@ -252,10 +273,10 @@ impl<'a> Context<'a> {
                 Test::Combine(*connective, parts.collect::<Result<_, _>>()?)
             }
             language::Test::Any(owner, field, scope, test) => {
-                let (depth, fields) = (self.owner(owner)?, self.object_fields(field)?);
+                let (record, fields) = (self.record(owner)?, self.object_fields(field)?);
                 let table = Table::Values(fields.data_type);
                 let test = self.within(scope, table)?.test(test)?;
-                Test::Any(depth, fields, Box::new(test))
+                Test::Any(record, fields, Box::new(test))
             }
             language::Test::Count(scope, path, min, max) => Test::Count {
                 depth: self.depth(scope)?,
@@ -263,7 +284,7 @@ impl<'a> Context<'a> {
                 min: *min,
                 max: *max,
             },
-            language::Test::In(value, others) => Test::Compare(self.one_of(value, others)?),
+            language::Test::In(value, others) => self.one_of(value, others)?,
             language::Test::Less(a, b) => {
                 let (a, b) = self.ordered(a, b)?;
                 Test::Compare(Comparison::Less(a, b))
@@ -276,11 +297,7 @@ impl<'a> Context<'a> {
         })
     }
 
-    fn one_of(
-        &self,
-        value: &'a Operand,
-        others: &'a [Operand],
-    ) -> Result<Comparison<'a>, PlanError> {
+    fn one_of(&self, value: &'a Operand, others: &'a [Operand]) -> Result<Test<'a>, PlanError> {
         let mut value = self.side(value)?;
         let others = others.iter().map(|other| self.side(other));
         let mut others = others.collect::<Result<Vec<_>, _>>()?;
@@ -288,18 +305,34 @@ impl<'a> Context<'a> {
             value.unify(other)?;
         }
         if others.is_empty() {
-            return Ok(Comparison::Always(false));
+            return Ok(Test::Compare(Comparison::Always(false)));
         }
         let names = others.iter().map(|other| match other {
             Side::Value(Value::String(name)) => Some(*name),
             _ => None,
         });
         Ok(match (&value, names.collect::<Option<Vec<_>>>()) {
-            (&Side::Property(depth, Table::Records(kind), property), Some(names)) => {
+            (&Side::Property(record, Table::Records(kind), property), Some(names)) => {
+                let Record { depth, member } = record;
                 let found = self.positions(property, kind, &names)?;
-                match property {
-                    Property::Id => Comparison::Is(depth, found),
-                    _ => Comparison::Has(depth, kind, found),
+                let is_it = |depth| {
+                    Test::Compare(match property {
+                        Property::Id => Comparison::Is(depth, found),
+                        _ => Comparison::Has(depth, kind, found),
+                    })
+                };
+                match member {
+                    None => is_it(depth),
+                    // As a path, so that the plan can follow it in both directions.
+                    Some(member) => Test::Count {
+                        depth,
+                        chain: Chain {
+                            start: member.owner(),
+                            steps: way_to(member).chain([Step::Keep(is_it(0))]).collect(),
+                        },
+                        min: 1,
+                        max: usize::MAX,
+                    },
                 }
             }
             _ => {
@@ -309,7 +342,7 @@ impl<'a> Context<'a> {
                 });
                 let constants = Constants::new(constants.collect());
                 others.retain(|other| !matches!(other, Side::Value(_)));
-                Comparison::In(value, constants, others)
+                Test::Compare(Comparison::In(value, constants, others))
             }
         })
     }
@@ -350,6 +383,15 @@ impl<'a> Context<'a> {
     fn object_fields(&self, field: &Field) -> Result<Declarations<ObjectFieldRow>, PlanError> {
         find(field, self.store.otypes.rows(), &self.store.object_fields)
     }
+}
+
+/// The way from a record to the one that belongs to it.
+fn way_to<'a>(member: Member) -> impl Iterator<Item = Step<'a>> {
+    let (turn, end) = match member {
+        Member::End(end) => (None, end),
+        Member::NextEvent => (Some(Step::Turn(Turn::Next)), End::Event),
+    };
+    turn.into_iter().chain([Step::To(end)])
 }
 
 // Rust cannot compare values of different types, but Python can write it.
