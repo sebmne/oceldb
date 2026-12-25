@@ -186,7 +186,7 @@ const CASES: &[Case] = &[
         |left| left.keep_objects(|_, o| !is_otype(o, "item")),
     ),
     (
-        |f| f.keep(|log| log.events().during(at(3)..at(9))),
+        |f| f.keep(|log| log.events().between(at(3), at(9))),
         |left| left.keep_events(|_, e| (at(3)..at(9)).contains(&e.time())),
     ),
     // The payments that are known to be small are removed, but not those

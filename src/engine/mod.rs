@@ -41,7 +41,7 @@ pub(crate) use set::Set;
 pub(crate) use sublog::Sublog;
 
 use crate::Value;
-use crate::expr::language::{Kind, Path, Place};
+use crate::expr::language::{End, Kind, Path};
 use crate::store::Store;
 use logical::Plan;
 use physical::Route;
@@ -50,7 +50,7 @@ use view::View;
 /// The rows that a path leads to. Each one has a record for every part.
 pub(crate) struct Answer<'a> {
     pub(crate) parts: Vec<Part<'a>>,
-    /// One list for each part.
+    /// One list for each record of a row.
     records: Vec<Vec<u32>>,
     view: View<'a>,
 }
@@ -58,14 +58,17 @@ pub(crate) struct Answer<'a> {
 /// The rows at the end of a path, together with its bound records.
 pub(crate) fn answer<'a>(path: &'a Path, store: &'a Store) -> Result<Answer<'a>, PlanError> {
     let Plan { chains, parts } = Plan::new(path, store)?;
-    let routes: Vec<Route<'_>> = chains.into_iter().map(Route::from).collect();
+    let routes = chains
+        .into_iter()
+        .map(|(from, chain)| (from, Route::from(chain)));
+    let routes: Vec<_> = routes.collect();
     let view = View { store, left: None };
 
-    let (first, rest) = routes.split_first().expect("a path has a first part");
+    let ((_, first), rest) = routes.split_first().expect("a path has a first part");
     let ends = first.ends(view).to_vec();
     rest.iter()
-        .for_each(|route| route.prepare(ends.len(), view));
-    let mut records = vec![Vec::new(); parts.len()];
+        .for_each(|(_, route)| route.prepare(ends.len(), view));
+    let mut records = vec![Vec::new(); routes.len()];
     run::join(rest, vec![ends], view, &mut records);
     Ok(Answer {
         parts,
@@ -81,7 +84,7 @@ pub(crate) fn find(path: &Path, store: &Store, left: &Sublog) -> Result<Set, Pla
         return Err(PlanError::Invalid(reason.into()));
     }
     let mut chains = Plan::new(path, store)?.chains;
-    let (Some(chain), true) = (chains.pop(), chains.is_empty()) else {
+    let (Some((_, chain)), true) = (chains.pop(), chains.is_empty()) else {
         unreachable!("a path in a part of the log binds no records")
     };
     let route = Route::from(chain);
@@ -96,18 +99,23 @@ pub(crate) fn find(path: &Path, store: &Store, left: &Sublog) -> Result<Set, Pla
 impl<'a> Answer<'a> {
     /// The record of every row for this part.
     pub(crate) fn records(&self, part: usize) -> &[u32] {
-        &self.records[part]
+        &self.records[self.parts[part].chain]
     }
 
     /// The object, the source and the target of every row for a part that
     /// consists of pairs.
     pub(crate) fn pairs(&self, part: usize) -> [(Kind, Vec<u32>); 3] {
-        [Place::Object, Place::Source, Place::Target].map(|place| {
-            let links = self.records[part].iter();
-            let records = links.map(|&link| self.view.member(place.into(), link));
-            let records: Option<_> = records.collect();
-            (place.kind(), records.expect("a pair has two events"))
-        })
+        let end = |end: End| {
+            let ends = self.view.ends(end);
+            let links = self.records(part).iter();
+            links.map(|&link| ends[link as usize]).collect()
+        };
+        let targets = self.records[self.parts[part].chain + 1].clone();
+        [
+            (Kind::Object, end(End::Object)),
+            (Kind::Event, end(End::Event)),
+            (Kind::Event, targets),
+        ]
     }
 
     /// The value of every row for an attribute that was added to this part.
@@ -117,9 +125,9 @@ impl<'a> Answer<'a> {
         column: &Column<'a>,
     ) -> impl Iterator<Item = Option<Value<'a>>> {
         // It can depend on the time of an earlier record.
-        let records = &self.records[..=part];
+        let records = &self.records[..=self.parts[part].chain];
         let mut env = Vec::new();
-        (0..self.records[part].len()).map(move |row| {
+        (0..self.records(part).len()).map(move |row| {
             env.clear();
             env.extend(records.iter().map(|records| records[row]));
             run::read(&column.value, &env, self.view)

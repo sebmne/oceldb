@@ -10,6 +10,7 @@
 //   cost.rs       estimates the work, on which the choice between them is based
 //   memo.rs       what a search has found, for the next one
 //   read.rs       reads values and tests single records
+//   trace.rs      goes from one event of an object to others
 
 mod cost;
 mod memo;
@@ -17,6 +18,7 @@ mod read;
 mod rows;
 mod search;
 mod together;
+mod trace;
 
 pub(super) use memo::Memo;
 pub(super) use read::read;

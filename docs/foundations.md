@@ -699,6 +699,15 @@ can therefore also run through $D$.
 | `trace().first()`, `trace().last()` of objects | $o \mapsto \lbrace \min E_o \rbrace$ and $o \mapsto \lbrace \max E_o \rbrace$, or $\emptyset$ if $E_o$ is empty |
 | `trace().nth(n)` of objects | $o \mapsto \lbrace e \in E_o \mid n = \lvert \lbrace g \in E_o \mid g <_E e \rbrace \rvert \rbrace$ |
 
+A filter of a trace restricts it before the next step. For a condition $\varphi$ on
+events, let $E_o^\varphi$ be the set of all $e \in E_o$ for which $\varphi$ is true.
+The steps after `trace().filter(φ)` are those of the table with $E_o^\varphi$ in place
+of $E_o$, and $D^\varphi$ is defined by it in the same way as $D$. If another filter
+$\psi$ follows, they use $E_o^{\varphi \wedge \psi}$, so the order of the filters does
+not matter. The filters `before(t)`, `after(t)` and `between(s, t)` have the conditions
+$\mathsf{time}(e) < t$, $\mathsf{time}(e) > t$ and $s \le \mathsf{time}(e) < t$. Since
+$<_E$ refines the order of time, each of them leaves consecutive elements of $\tau(o)$.
+
 For activities $a$ and $b$, two conditions on an object $o$ use the order of its trace.
 
 | Condition | True if there are $e, f \in E_o$ with $\mathsf{activity}(e) = a$, $\mathsf{activity}(f) = b$ and |
@@ -722,7 +731,10 @@ event between $e$ and $f$ in $Y$ would also lie between them in $X$. ∎
 
 The converse does not hold. If $e_2$ is removed from the example, $D$ consists of
 $(o_1, e_1, e_3)$, which was no element before. A filter can thus create elements of
-$D$. A condition in a query does not, since a query leaves the log as it is.
+$D$. A condition in a query does not, since a query leaves the log as it is. Only the
+filter of a trace has this effect. For a condition $\varphi$ that reads nothing but
+the event itself, $D^\varphi$ is the relation $D$ of the sublog that keeps the events
+with $\varphi$, all objects and the links between them.
 
 ### 8.4 The directly-follows graph
 

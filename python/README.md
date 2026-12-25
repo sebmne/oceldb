@@ -101,7 +101,9 @@ rows = (
 
 `trace()` leads to the events of an object in the order of the log. `first()`,
 `last()` and `nth(n)` select one event of each trace, and `pairs()` all events
-that follow each other directly.
+that follow each other directly. `filter()` on a trace first removes events, so
+these steps only see the others. `before(time)`, `after(time)` and
+`between(start, end)` do the same with a time.
 
 ```python
 from datetime import timedelta
@@ -116,6 +118,18 @@ slow = orders.trace().pairs().filter(
 )
 polars.DataFrame(slow.collect())       # object.id, …, source.id, …, target.id, …
 slow.objects()                         # the orders, for further steps
+
+# From each arrival to the start that comes next, whatever happens in between.
+waits = orders.trace().filter(
+    lambda e: e.activity().is_in(["arrive", "start"])
+).pairs().filter(
+    lambda p: (p.source().activity() == "arrive") & (p.target().activity() == "start")
+)
+
+# Payments of orders whose last event before was a check.
+Query(ocel).events().with_activity("pay").with_(
+    lambda e: e.objects().trace().before(e.time()).last().with_activity("check")
+)
 
 # How often one activity directly follows another, for each object type.
 polars.DataFrame(ocel.directly_follows_graph())
@@ -186,7 +200,6 @@ Records can be added in any order, also in a loop with one call per line.
 | `eq`, `ne`, `lt`, `le`, `gt`, `ge` in conditions | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | `and`, `or`, `!` in conditions | `&`, `\|`, `~` |
 | `with` | `with_`, as `with` is a keyword |
-| `during(start..end)` | `during(start, end)`, without the end |
 | `reachable(usize::MAX, …)` | `reachable(None, …)` |
 | `oceldb::expr::{binding, field}` | `oceldb.expr.binding`, `oceldb.expr.field` |
 | `link(e, o, None)`, `relation(s, t, None)` | `link(e, o)`, `relation(s, t)` |

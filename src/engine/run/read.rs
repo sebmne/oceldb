@@ -18,14 +18,11 @@ fn at<R: Row>(env: &[u32], depth: usize) -> R {
     R::at(env[env.len() - 1 - depth])
 }
 
-/// The record that a condition reads. Only the second event of a pair can be missing.
+/// The record that a condition reads.
 #[inline]
-fn find<R: Row>(record: Record, env: &[u32], view: View<'_>) -> Option<R> {
+fn find<R: Row>(record: Record, env: &[u32], view: View<'_>) -> R {
     let x = at(env, record.depth);
-    match record.member {
-        None => Some(x),
-        Some(member) => view.member(member, x.pos()).map(R::at),
-    }
+    record.end.map_or(x, |end| R::at(view.ends(end)[x.index()]))
 }
 
 /// Reads one side of a comparison. `None` is a missing value, or an attribute
@@ -39,18 +36,18 @@ pub(in crate::engine) fn read<'v>(
     match side {
         Side::Value(value) => Some(*value),
         &Side::Property(record, Table::Records(kind), of) => {
-            property(kind, of, find(record, env, view)?, store)
+            property(kind, of, find(record, env, view), store)
         }
         &Side::Property(record, Table::Values(_), _) => {
-            let change: ChangeRow = find(record, env, view)?;
+            let change: ChangeRow = find(record, env, view);
             Some(store.changed_value(change, store.changes.field.get(change)))
         }
         Side::Event(record, fields) => {
-            let event = find(*record, env, view)?;
+            let event = find(*record, env, view);
             store.event_value(event, fields.of(store.events.activity.get(event))?)
         }
         Side::Object(record, fields, at_time) => {
-            let object = find(*record, env, view)?;
+            let object = find(*record, env, view);
             let field = fields.of(store.objects.otype.get(object))?;
             store.value_at(object, field, time(at_time, env, view)?)
         }
@@ -69,11 +66,13 @@ fn can_have(side: &Side<'_>, env: &[u32], view: View<'_>) -> bool {
     let store = view.store;
     match side {
         Side::Value(_) | Side::Property(..) => true,
-        Side::Event(record, fields) => find(*record, env, view)
-            .is_some_and(|event| fields.of(store.events.activity.get(event)).is_some()),
+        Side::Event(record, fields) => {
+            let event = find(*record, env, view);
+            fields.of(store.events.activity.get(event)).is_some()
+        }
         Side::Object(record, fields, at_time) => {
-            let is_declared = find(*record, env, view)
-                .is_some_and(|object| fields.of(store.objects.otype.get(object)).is_some());
+            let object = find(*record, env, view);
+            let is_declared = fields.of(store.objects.otype.get(object)).is_some();
             is_declared && time(at_time, env, view).is_some()
         }
         Side::Shifted(time, _) => can_have(time, env, view),
@@ -139,9 +138,7 @@ impl<'a> Condition<'a> {
             // An unknown answer is not the one that is asked for.
             Check::Compare(comparison, wanted) => comparison.answer(env, view) == Some(*wanted),
             Check::Any(record, fields, test, wanted) => {
-                let Some(object) = find(*record, env, view) else {
-                    return false;
-                };
+                let object = find(*record, env, view);
                 let Some(field) = fields.of(store.objects.otype.get(object)) else {
                     return false;
                 };
@@ -152,6 +149,10 @@ impl<'a> Condition<'a> {
                 }
             }
             Check::Match(test) => test.holds(env, view),
+            Check::Next(trace, test) => {
+                let next = trace.next(at(env, 0), env, view);
+                next.is_some_and(|event| test.on(event, env, view))
+            }
             Check::All(parts) => parts.iter().all(|part| part.holds(env, view)),
             Check::Either(parts) => parts.iter().any(|part| part.holds(env, view)),
         }
@@ -164,8 +165,6 @@ impl Comparison<'_> {
         let store = view.store;
         Some(match self {
             Self::Always(answer) => *answer,
-            Self::Nth(n) => view.is_nth(*n, at(env, 0)),
-            Self::BeginsPair => view.begins_pair(at(env, 0)),
             Self::Is(depth, ids) => ids.binary_search(&at(env, *depth)).is_ok(),
             Self::Has(depth, kind, codes) => has(*kind, at(env, *depth), codes, store)?,
             Self::In(value, constants, others) => {

@@ -4,11 +4,10 @@ all others are short forms that only call them."""
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from datetime import datetime
 from typing import Any, ClassVar, Generic, Literal, Never, Self, TypeAlias, TypeVar, cast
 
 from .. import _oceldb
-from .._oceldb import OCEL, Condition, Direction, Path, RecordBatch, Scope
+from .._oceldb import OCEL, Condition, Direction, Path, RecordBatch, Scope, Trace
 from ._property import (
     EventRecord,
     Identified,
@@ -107,9 +106,7 @@ class Steps(Record, Generic[O, V, B]):
         """
         scope = Scope()
         tested: Any = type(self)(cast(Any, scope), Path(self._kind))
-        found = condition(tested)
-        hint = ". End the path with exists() or a count" if isinstance(found, Steps) else ""
-        return self._then(self._path.keep(scope, expect(Condition, found, hint)))
+        return self._then(self._path.keep(scope, _expect_condition(condition(tested))))
 
     def bind(self, binding: str | B) -> Self:
         """Keep these records in the result, and for later filters.
@@ -172,6 +169,11 @@ class Steps(Record, Generic[O, V, B]):
 
 
 AnyPath: TypeAlias = Steps[Scope, Any, Any]
+
+
+def _expect_condition(found: object) -> Condition:
+    hint = ". End the path with exists() or a count" if isinstance(found, Steps) else ""
+    return expect(Condition, found, hint)
 
 
 I = TypeVar("I", bound=Identified)
@@ -240,7 +242,7 @@ class EventSteps(IdentifiedSteps[O, "EventSteps[Scope]", EventBinding], EventRec
         """Keep the events after this time, which is excluded."""
         return self.filter(lambda e: e.time() > time)
 
-    def during(self, start: datetime, end: datetime) -> Self:
+    def between(self, start: Time, end: Time) -> Self:
         """Keep the events from ``start`` on and before ``end``."""
         return self.filter(lambda e: (e.time() >= start) & (e.time() < end))
 
@@ -273,7 +275,7 @@ class ObjectSteps(IdentifiedSteps[O, "ObjectSteps[Scope]", ObjectBinding], Objec
         The trace of an object is the sequence of its events in the order of
         the log. Each event occurs once, however many links it has to the object.
         """
-        return Traces(self._origin, self._path)
+        return Traces(self._origin, self._path, Trace())
 
     def reachable(
         self, max_depth: int | None, step: Callable[[ObjectSteps[Scope]], ObjectSteps[Scope]]
@@ -398,9 +400,44 @@ class RelationSteps(QualifiedSteps[O, "RelationSteps[Scope]", RelationBinding], 
 class Traces(Generic[O]):
     """The traces of objects, one for each object."""
 
-    def __init__(self, origin: O, objects: Path) -> None:
+    def __init__(self, origin: O, objects: Path, events: Trace) -> None:
         self._origin: O = origin
         self._objects = objects
+        self._events = events
+
+    def filter(self, condition: Callable[[EventSteps[Scope]], Condition]) -> Self:
+        """Keep the events of each trace for which the condition is true.
+
+        All steps then only see the events that are left. These are the waits
+        from each arrival to the start that comes next, whatever is between::
+
+            orders.trace().filter(
+                lambda e: e.activity().is_in(["arrive", "start"])
+            ).pairs().filter(
+                lambda p: (p.source().activity() == "arrive")
+                & (p.target().activity() == "start")
+            )
+        """
+        scope = Scope()
+        found = _expect_condition(condition(EventSteps(scope, Path("event"))))
+        return type(self)(self._origin, self._objects, self._events.keep(scope, found))
+
+    def before(self, time: Time) -> Self:
+        """Keep the events of each trace before this time, which is excluded.
+
+        This is the last event of each order before a payment::
+
+            payments.with_(lambda e: e.objects().trace().before(e.time()).last())
+        """
+        return self.filter(lambda e: e.time() < time)
+
+    def after(self, time: Time) -> Self:
+        """Keep the events of each trace after this time, which is excluded."""
+        return self.filter(lambda e: e.time() > time)
+
+    def between(self, start: Time, end: Time) -> Self:
+        """Keep the events of each trace from ``start`` on and before ``end``."""
+        return self.filter(lambda e: (e.time() >= start) & (e.time() < end))
 
     def first(self) -> EventSteps[O]:
         """Go to the first event of each trace."""
@@ -408,8 +445,7 @@ class Traces(Generic[O]):
 
     def last(self) -> EventSteps[O]:
         """Go to the last event of each trace."""
-        links = LinkSteps(self._origin, self._objects.preimage("object"))
-        return links.without(lambda link: link._turn("next")).events()
+        return EventSteps(self._origin, self._objects.last(self._events))
 
     def nth(self, n: int) -> EventSteps[O]:
         """Go to the event at this place of each trace. The first one is at 0.
@@ -418,10 +454,10 @@ class Traces(Generic[O]):
         """
         if n < 0:
             raise ValueError("a place in a trace is not negative. Use last() for the last event")
-        return EventSteps(self._origin, self._objects.nth(n))
+        return EventSteps(self._origin, self._objects.nth(n, self._events))
 
     def pairs(self) -> PairSteps[O]:
-        """Go to all pairs of events that follow each other directly.
+        """Go to all pairs of events that follow each other directly in the trace.
 
         The same two events are a pair for each object that goes from one to
         the other::
@@ -430,7 +466,7 @@ class Traces(Generic[O]):
                 lambda p: p.target().time() > p.source().time() + timedelta(days=2)
             )
         """
-        return PairSteps(self._origin, self._objects.pairs())
+        return PairSteps(self._origin, self._objects.pairs(self._events))
 
 
 class PairSteps(Steps[O, "PairSteps[Scope]", Never]):

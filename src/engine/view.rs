@@ -7,10 +7,9 @@ use std::ops::Range;
 
 use bytemuck::cast_slice;
 
-use super::logical::Member;
 use super::records::Records;
 use super::{Set, Sublog};
-use crate::expr::language::{End, Kind, Turn};
+use crate::expr::language::{End, Kind};
 use crate::store::{Row, Rows, Store};
 
 /// A row of a table that is only known at run time.
@@ -113,61 +112,9 @@ impl<'a> View<'a> {
         }
     }
 
-    /// The links of the same object at other events that a turn leads to.
-    pub(super) fn beside(self, turn: Turn, link: u32) -> impl Iterator<Item = u32> {
-        let (all, same) = self.siblings(link);
-        let (mut places, is_back) = match turn {
-            Turn::Next | Turn::Later => (same.end..all.end, false),
-            Turn::Previous | Turn::Earlier => (all.start..same.start, true),
-        };
-        let is_near = matches!(turn, Turn::Next | Turn::Previous);
-        let mut nearest = None;
-        let places = std::iter::from_fn(move || match is_back {
-            false => places.next(),
-            true => places.next_back(),
-        });
-        self.links_at(places)
-            .take_while(move |&(_, event)| !is_near || *nearest.get_or_insert(event) == event)
-            .map(|(link, _)| link)
-    }
-
-    /// Whether the event of a link is at this place in the trace of its
-    /// object.
-    pub(super) fn is_nth(self, n: usize, link: u32) -> bool {
-        let (all, same) = self.siblings(link);
-        // Each event before it has at least one link.
-        if same.start - all.start < n {
-            return false;
-        }
-        let mut last = None;
-        let before = self
-            .links_at(all.start..same.start)
-            .filter(|&(_, event)| last.replace(event) != Some(event));
-        before.take(n + 1).count() == n
-    }
-
-    /// Whether a link stands for a pair: the first link between its object
-    /// and its event, if the object has a next event.
-    pub(super) fn begins_pair(self, link: u32) -> bool {
-        let (_, same) = self.siblings(link);
-        let first = self.links_at(same).next();
-        first.is_some_and(|(first, _)| first == link)
-            && self.beside(Turn::Next, link).next().is_some()
-    }
-
-    /// The record that belongs to a link, a relation or a pair. A link without
-    /// a next event stands for no pair and has no second event.
-    pub(super) fn member(self, member: Member, x: u32) -> Option<u32> {
-        let (end, x) = match member {
-            Member::End(end) => (end, x),
-            Member::NextEvent => (End::Event, self.beside(Turn::Next, x).next()?),
-        };
-        Some(self.ends(end)[x as usize])
-    }
-
     /// The places of all links of the same object, and of those among them at
     /// the same event.
-    fn siblings(self, link: u32) -> (Range<usize>, Range<usize>) {
+    pub(super) fn siblings(self, link: u32) -> (Range<usize>, Range<usize>) {
         let [event, object] = [End::Event, End::Object].map(|end| self.ends(end)[link as usize]);
         let links = self.groups(End::Object);
         let all = links.places(object);
@@ -180,7 +127,10 @@ impl<'a> View<'a> {
 
     /// The links at these places among those of all objects, with their
     /// events, if a path can use them.
-    fn links_at(self, places: impl Iterator<Item = usize>) -> impl Iterator<Item = (u32, u32)> {
+    pub(super) fn links_at(
+        self,
+        places: impl Iterator<Item = usize>,
+    ) -> impl Iterator<Item = (u32, u32)> {
         let (links, left) = (self.groups(End::Object), self.left(End::Object));
         places
             .map(move |place| links.at(place))

@@ -93,9 +93,11 @@ pub enum Step {
     /// From links to those of the same objects at other events.
     Turn(Turn),
     /// From objects to the event at this place of their traces, from zero on.
-    Nth(usize),
+    Nth(usize, Trace),
+    /// From objects to the last event of their traces.
+    Last(Trace),
     /// From objects to the pairs of their traces.
-    Pairs,
+    Pairs(Trace),
     /// From pairs to their objects, or to one of their events.
     At(Place),
     /// Only the records for which the condition is true.
@@ -104,6 +106,11 @@ pub enum Step {
     /// Keeps the current record of each row.
     Bind(Bound),
 }
+
+/// Which events of an object belong to its trace: those for which all of these
+/// conditions are true. Each one has its own name for the event under test.
+#[derive(Clone, Debug, Default)]
+pub struct Trace(pub Vec<(Scope, Arc<Test>)>);
 
 /// A path from object to object that is followed again and again.
 #[derive(Clone, Debug)]
@@ -223,8 +230,8 @@ impl Step {
             Self::Preimage(end) => Some(end.edge()),
             Self::Image(end) => Some(end.kind()),
             Self::Turn(_) => Some(Kind::Link),
-            Self::Pairs => Some(Kind::Pair),
-            Self::Nth(_) => Some(Kind::Event),
+            Self::Pairs(_) => Some(Kind::Pair),
+            Self::Nth(..) | Self::Last(_) => Some(Kind::Event),
             Self::At(place) => Some(place.kind()),
             Self::Repeat(_) => Some(Kind::Object),
             Self::Keep(..) | Self::Bind(_) => None,

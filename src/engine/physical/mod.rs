@@ -43,11 +43,24 @@ pub(super) enum Move<'a> {
     /// From records at one end of links or relations to those at the other.
     /// Only events within all bounds are reached.
     Hop(End, Vec<Rc<TimeBound<'a>>>),
-    /// From links to those of the same objects at other events.
-    Turn(Turn),
+    /// From links to those of the same objects at other events of the trace.
+    Turn(Turn, Rc<Trace<'a>>),
+    /// From objects to the event at this place of their traces.
+    Nth(usize, Rc<Trace<'a>>),
+    /// From objects to the last event of their traces.
+    Last(Rc<Trace<'a>>),
+    /// From objects to the links that stand for the pairs of their traces.
+    Pairs(Rc<Trace<'a>>),
     Keep(Rc<Condition<'a>>),
     /// 1 to a number of repetitions.
     Repeat(Rc<Route<'a>>, usize),
+}
+
+/// Which events of an object belong to its trace: those within all bounds for
+/// which the conditions are true.
+pub(super) struct Trace<'a> {
+    pub(super) bounds: Vec<Rc<TimeBound<'a>>>,
+    pub(super) kept: Vec<Condition<'a>>,
 }
 
 /// What has to be true of a record. An unknown answer counts as no.
@@ -71,6 +84,9 @@ pub(super) enum Check<'a> {
         bool,
     ),
     Match(Match<'a>),
+    /// Whether there is a next event in the trace, for which the condition
+    /// holds.
+    Next(Rc<Trace<'a>>, Rc<Condition<'a>>),
     All(Vec<Rc<Condition<'a>>>),
     Either(Vec<Rc<Condition<'a>>>),
 }
@@ -119,6 +135,20 @@ impl TimeBound<'_> {
     }
 }
 
+fn reads(bounds: &[Rc<TimeBound<'_>>]) -> u64 {
+    bounds
+        .iter()
+        .fold(0, |all, bound| all | bound.outer.reads())
+}
+
+impl Trace<'_> {
+    /// The records before the object that it reads.
+    fn reads(&self) -> u64 {
+        let kept = self.kept.iter().fold(0, |all, kept| all | kept.reads);
+        reads(&self.bounds) | kept >> 1
+    }
+}
+
 impl Condition<'_> {
     /// Whether it reads another record than the one under test.
     pub(super) fn is_open(&self) -> bool {
@@ -130,8 +160,11 @@ impl Move<'_> {
     /// The records before the start of the route that it reads.
     fn reads(&self) -> u64 {
         match self {
-            Self::Out(_) | Self::To(_) | Self::Turn(_) => 0,
-            Self::Hop(_, bounds) => bounds.iter().fold(0, |all, b| all | b.outer.reads()),
+            Self::Out(_) | Self::To(_) => 0,
+            Self::Turn(_, trace) | Self::Nth(_, trace) | Self::Last(trace) | Self::Pairs(trace) => {
+                trace.reads()
+            }
+            Self::Hop(_, bounds) => reads(bounds),
             Self::Keep(condition) => condition.reads >> 1,
             Self::Repeat(route, _) => route.reads() >> 1,
         }
@@ -143,7 +176,9 @@ impl Move<'_> {
             Self::Out(end) => Some(end.edge()),
             Self::To(end) => Some(end.kind()),
             Self::Hop(from, _) => Some(from.opposite().kind()),
-            Self::Turn(_) => Some(Kind::Link),
+            Self::Turn(..) => Some(Kind::Link),
+            Self::Nth(..) | Self::Last(_) => Some(Kind::Event),
+            Self::Pairs(_) => Some(Kind::Pair),
             Self::Keep(_) => None,
             Self::Repeat(..) => Some(Kind::Object),
         }
@@ -182,8 +217,9 @@ impl<'a> Route<'a> {
             Move::Out(end) => Some(Move::To(*end)),
             Move::To(end) => Some(Move::Out(*end)),
             Move::Hop(from, _) => Some(Move::Hop(from.opposite(), Vec::new())),
-            Move::Turn(turn) => Some(Move::Turn(turn.opposite())),
+            Move::Turn(turn, trace) => Some(Move::Turn(turn.opposite(), trace.clone())),
             Move::Keep(condition) => Some(Move::Keep(condition.clone())),
+            Move::Nth(..) | Move::Last(_) | Move::Pairs(_) => None,
             Move::Repeat(route, max) => Some(Move::Repeat(
                 Rc::new(route.back(0..route.moves.len())?),
                 *max,

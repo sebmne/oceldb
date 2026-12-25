@@ -3,8 +3,8 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use super::{Check, Condition, Goal, Match, Move, Route, TimeBound};
-use crate::engine::logical::{Chain, Comparison, Record, Side, Step, Table, Test};
+use super::{Check, Condition, Goal, Match, Move, Route, TimeBound, Trace};
+use crate::engine::logical::{self, Chain, Comparison, Record, Side, Step, Table, Test};
 use crate::expr::language::{Connective, End, Kind, Property};
 
 impl<'a> From<Chain<'a>> for Route<'a> {
@@ -28,13 +28,33 @@ fn moves(chain: Chain<'_>) -> Vec<Move<'_>> {
                 }
                 _ => Move::To(end),
             },
-            Step::Turn(turn) => Move::Turn(turn),
+            Step::Turn(turn, tests) => Move::Turn(turn, trace(tests)),
+            Step::Nth(n, tests) => Move::Nth(n, trace(tests)),
+            Step::Last(tests) => Move::Last(trace(tests)),
+            Step::Pairs(tests) => Move::Pairs(trace(tests)),
             Step::Keep(test) => Move::Keep(Rc::new(Condition::new(test, true))),
             Step::Repeat(chain, max) => Move::Repeat(Rc::new(chain.into()), max),
         };
         moves.push(step);
     }
     moves
+}
+
+/// Takes the conditions that only compare the time as bounds. They cut off both
+/// ends of the trace.
+fn trace(tests: logical::Trace<'_>) -> Rc<Trace<'_>> {
+    let (mut bounds, mut kept) = (Vec::new(), Vec::new());
+    for test in tests {
+        let bound = match &test {
+            Test::Compare(comparison) => TimeBound::new(comparison),
+            _ => None,
+        };
+        match bound {
+            Some(bound) => bounds.push(Rc::new(bound)),
+            None => kept.push(Condition::new(test, true)),
+        }
+    }
+    Rc::new(Trace { bounds, kept })
 }
 
 /// Compares times before the links are read. The events of an object are in
@@ -92,6 +112,7 @@ impl<'a> Condition<'a> {
                 min,
                 max,
             } => count(depth, chain, min, max, wanted),
+            Test::Next(tests, test) => Check::Next(trace(tests), Rc::new(Self::new(*test, wanted))),
             Test::Combine(connective, parts) => {
                 let parts = parts
                     .into_iter()
@@ -163,7 +184,7 @@ fn shift(side: &Side<'_>) -> Option<i64> {
         Side::Property(
             Record {
                 depth: 0,
-                member: None,
+                end: None,
             },
             Table::Records(Kind::Event),
             Property::Time,

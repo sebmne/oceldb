@@ -13,7 +13,7 @@
 //! | `link.rs`     | `links`                         | `Link`, `Links`         |
 //! | `relation.rs` | `relations`                     | `Relation`, `Relations` |
 //! | `values.rs`   | `changes`                       | `Values`, `History`     |
-//! | `trace.rs`    | `links`                         | `Trace`                 |
+//! | `trace.rs`    | `events`, `links`               | `Trace`                 |
 //!
 //! `traits.rs` gives the handles `Debug`, and equality
 //! and hashing by identity. `crate::display` prints the sequences

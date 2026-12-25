@@ -4,13 +4,11 @@
 //! To add a filter, write a method that calls `filter`. To add a step,
 //! write a method that chains existing ones.
 
-use std::ops::{Bound, RangeBounds};
-
 use super::binding::Binding;
 use super::language::Turn;
 use super::origin::{Origin, Tested};
 use super::property::{Identified, Qualified};
-use super::{Condition, EventVar, ObjectVar, Scalar, Scope, Steps};
+use super::{Condition, EventVar, ObjectVar, Scalar, Scope, Steps, Traces};
 use crate::{Direction, Timestamp};
 
 impl<O: Origin, S> Steps<O, S> {
@@ -188,21 +186,19 @@ impl<O: Origin> Steps<O, EventVar> {
         self.filter(|event| event.time().gt(time.into()))
     }
 
-    /// Keeps the events in a range of time.
+    /// Keeps the events from `start` on and before `end`.
     ///
-    /// `start..end` excludes the end and `start..=end` includes it. A range
-    /// without a start or an end is open on that side.
-    pub fn during(&self, range: impl RangeBounds<Timestamp>) -> Steps<O::Next, EventVar> {
-        let events = match range.start_bound() {
-            Bound::Included(&t) => self.filter(|event| event.time().ge(t)),
-            Bound::Excluded(&t) => self.after(t),
-            Bound::Unbounded => self.as_set(),
-        };
-        match range.end_bound() {
-            Bound::Included(&t) => events.filter(|event| event.time().le(t)),
-            Bound::Excluded(&t) => events.before(t),
-            Bound::Unbounded => events,
-        }
+    /// Events at exactly `start` are included, those at exactly `end` are not.
+    /// Intervals that follow each other so share no event.
+    pub fn between(
+        &self,
+        start: impl Into<Scalar<Timestamp>>,
+        end: impl Into<Scalar<Timestamp>>,
+    ) -> Steps<O::Next, EventVar> {
+        self.filter(|event| {
+            let time = event.time();
+            time.ge(start.into()).and(time.lt(end.into()))
+        })
     }
 }
 
@@ -346,5 +342,70 @@ impl Steps<Tested, ObjectVar> {
     ) -> Condition {
         let sources = self.links().filter(|l| l.event().activity().eq(source));
         sources.turn(turn).events().with_activity(target).exists()
+    }
+}
+
+impl<O: Origin> Traces<O> {
+    /// Keeps the events of each trace before this time.
+    ///
+    /// Events at exactly this time are excluded. Pass a [`Timestamp`] or the
+    /// time of another event. Like [`Self::after`] and [`Self::between`], this
+    /// finds the place of the time without a look at every event.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::{OCEL, Query, Timestamp};
+    ///
+    /// let t = Timestamp::from_unix_micros;
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .event("e1", "place", t(10))
+    ///     .event("e2", "check", t(20))
+    ///     .event("e3", "pay", t(30))
+    ///     .link("e1", "o1", None)
+    ///     .link("e2", "o1", None)
+    ///     .link("e3", "o1", None)
+    ///     .build()?;
+    ///
+    /// // The last thing that had happened to each order at this time.
+    /// let orders = Query::new(&ocel).objects().with_otype("order");
+    /// let latest = orders.trace().before(t(25)).last();
+    /// assert_eq!(latest.with_activity("check").collect()?.num_rows(), 1);
+    ///
+    /// // Payments of orders whose last event before was a check.
+    /// let payments = Query::new(&ocel).events().with_activity("pay");
+    /// let checked = payments.with(|e| {
+    ///     let before = e.objects().trace().before(e.time()).last();
+    ///     before.with_activity("check")
+    /// });
+    /// assert_eq!(checked.collect()?.num_rows(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn before(&self, time: impl Into<Scalar<Timestamp>>) -> Self {
+        self.filter(|event| event.time().lt(time.into()))
+    }
+
+    /// Keeps the events of each trace after this time.
+    ///
+    /// Events at exactly this time are excluded. See [`Self::before`].
+    pub fn after(&self, time: impl Into<Scalar<Timestamp>>) -> Self {
+        self.filter(|event| event.time().gt(time.into()))
+    }
+
+    /// Keeps the events of each trace from `start` on and before `end`.
+    ///
+    /// Events at exactly `start` are included, those at exactly `end` are not.
+    /// Intervals that follow each other so share no event. See
+    /// [`Self::before`].
+    pub fn between(
+        &self,
+        start: impl Into<Scalar<Timestamp>>,
+        end: impl Into<Scalar<Timestamp>>,
+    ) -> Self {
+        self.filter(|event| {
+            let time = event.time();
+            time.ge(start.into()).and(time.lt(end.into()))
+        })
     }
 }

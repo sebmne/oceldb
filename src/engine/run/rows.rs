@@ -167,17 +167,21 @@ impl<'a> Move<'a> {
     /// At most how many pairs this move leads to, if this is easy to know.
     fn count(&self, pairs: &Pairs, view: View<'a>) -> usize {
         match self {
+            Self::Pairs(_) => {
+                let links = view.groups(End::Object);
+                pairs.iter().map(|&(_, x)| links.places(x).len()).sum()
+            }
             Self::Out(end) | Self::Hop(end, _) => {
                 let links = view.groups(*end);
                 pairs.iter().map(|&(_, x)| links.places(x).len()).sum()
             }
-            Self::Turn(Turn::Later | Turn::Earlier) => {
+            Self::Turn(Turn::Later | Turn::Earlier, _) => {
                 let (links, objects) = (view.groups(End::Object), view.ends(End::Object));
                 let object = |link: u32| objects[link as usize];
                 let sizes = pairs.iter().map(|&(_, x)| links.places(object(x)).len());
                 sizes.sum()
             }
-            Self::To(_) | Self::Turn(_) | Self::Keep(_) | Self::Repeat(..) => pairs.len(),
+            _ => pairs.len(),
         }
     }
 
@@ -228,14 +232,14 @@ impl<'a> Move<'a> {
 }
 
 /// Continues rows along the remaining routes, a block at a time. There is one
-/// list for each record of a row.
+/// list for each record of a row, and a route starts at the one it names.
 pub(in crate::engine) fn join<'a>(
-    routes: &[Route<'a>],
+    routes: &[(usize, Route<'a>)],
     rows: Vec<Vec<u32>>,
     view: View<'a>,
     found: &mut [Vec<u32>],
 ) {
-    let Some((route, rest)) = routes.split_first() else {
+    let Some(((from, route), rest)) = routes.split_first() else {
         for (found, mut rows) in found.iter_mut().zip(rows) {
             match found.is_empty() {
                 true => *found = rows,
@@ -244,11 +248,11 @@ pub(in crate::engine) fn join<'a>(
         }
         return;
     };
-    let last = rows.last().expect("a row has a record");
+    let from = &rows[*from];
     let load = |env: &mut Vec<u32>, row: u32| env.extend(rows.iter().map(|x| x[row as usize]));
-    for start in (0..last.len()).step_by(BLOCK) {
-        let block = start..last.len().min(start + BLOCK);
-        let starts = block.map(|row| (row as u32, last[row])).collect();
+    for start in (0..from.len()).step_by(BLOCK) {
+        let block = start..from.len().min(start + BLOCK);
+        let starts = block.map(|row| (row as u32, from[row])).collect();
         route.follow(starts, &load, view, &mut |pairs| {
             let column = |rows: &Vec<u32>| -> Vec<u32> {
                 pairs.iter().map(|&(row, _)| rows[row as usize]).collect()

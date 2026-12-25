@@ -165,8 +165,9 @@ impl Move<'_> {
     fn fan(&self, view: View<'_>) -> f64 {
         match self {
             Self::Out(end) | Self::Hop(end, _) => view.groups(*end).average(),
-            Self::Turn(Turn::Later | Turn::Earlier) => view.groups(End::Object).average() / 2.0,
-            Self::To(_) | Self::Turn(_) | Self::Keep(_) => 1.0,
+            Self::Pairs(_) => view.groups(End::Object).average(),
+            Self::Turn(Turn::Later | Turn::Earlier, _) => view.groups(End::Object).average() / 2.0,
+            Self::To(_) | Self::Turn(..) | Self::Nth(..) | Self::Last(_) | Self::Keep(_) => 1.0,
             Self::Repeat(route, _) => {
                 REPEATED
                     * route
@@ -183,8 +184,8 @@ impl Move<'_> {
         match self {
             Self::To(end) => view.groups(*end).average(),
             Self::Hop(from, _) => view.groups(from.opposite()).average(),
-            Self::Turn(_) => self.fan(view),
-            Self::Out(_) | Self::Keep(_) => 1.0,
+            Self::Turn(..) => self.fan(view),
+            Self::Out(_) | Self::Nth(..) | Self::Last(_) | Self::Pairs(_) | Self::Keep(_) => 1.0,
             Self::Repeat(route, _) => {
                 let fans = route.moves.iter().map(|step| step.fan_back(view));
                 REPEATED * fans.product::<f64>()
@@ -240,6 +241,7 @@ impl Condition<'_> {
         match &self.check {
             Check::Compare(..) | Check::Any(..) => Probe::test(UNKNOWN),
             Check::Match(test) => test.probe(view),
+            Check::Next(_, test) => test.probe(size, view),
             Check::All(all) => parts(all)
                 .into_iter()
                 .rev()

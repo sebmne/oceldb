@@ -13,7 +13,7 @@ mod constants;
 mod rules;
 
 use self::constants::Constants;
-use crate::expr::language::{Connective, End, Kind, Place, Property, Turn};
+use crate::expr::language::{Connective, End, Kind, Property, Turn};
 use crate::store::{EventFieldRow, ObjectFieldRow, Row};
 use crate::{DataType, Value};
 
@@ -22,13 +22,18 @@ use crate::{DataType, Value};
 /// Every `bind` divides it. The first part is followed for all starts
 /// together, the others for each row of bound records on its own.
 pub(super) struct Plan<'a> {
-    pub(super) chains: Vec<Chain<'a>>,
+    /// Each one adds a record to a row. It starts at the record that the chain
+    /// with this number has added.
+    pub(super) chains: Vec<(usize, Chain<'a>)>,
     /// The records of a row in the result.
     pub(super) parts: Vec<Part<'a>>,
 }
 
 /// One record of every row, which becomes several columns.
 pub(crate) struct Part<'a> {
+    /// The chain that has added it. For a pair, the next one adds its second
+    /// event.
+    pub(in crate::engine) chain: usize,
     /// Its name, unless it is the last record and not bound.
     pub(crate) name: Option<&'a str>,
     pub(crate) kind: Kind,
@@ -54,12 +59,23 @@ pub(super) enum Step<'a> {
     Out(End),
     /// From links or relations to the records at one end.
     To(End),
-    /// From links to those of the same objects at other events.
-    Turn(Turn),
+    /// From links to those of the same objects at other events of the trace.
+    Turn(Turn, Trace<'a>),
+    /// From objects to the event at this place of their traces.
+    Nth(usize, Trace<'a>),
+    /// From objects to the last event of their traces.
+    Last(Trace<'a>),
+    /// From objects to the pairs of their traces. The first link of an event
+    /// stands for the pair that begins with it.
+    Pairs(Trace<'a>),
     Keep(Test<'a>),
     /// 1 to a number of repetitions.
     Repeat(Chain<'a>, usize),
 }
+
+/// Which events of an object belong to its trace: those for which all of these
+/// tests are true.
+pub(super) type Trace<'a> = Vec<Test<'a>>;
 
 /// What has to be true of a record.
 ///
@@ -77,6 +93,9 @@ pub(super) enum Test<'a> {
         min: usize,
         max: usize,
     },
+    /// Whether the condition holds for the next event in the trace, after the
+    /// one of a link. Without a next one, the answer is unknown.
+    Next(Trace<'a>, Box<Test<'a>>),
     Combine(Connective, Vec<Test<'a>>),
     Not(Box<Test<'a>>),
 }
@@ -84,11 +103,6 @@ pub(super) enum Test<'a> {
 /// A test that only reads values. A missing value makes the answer unknown.
 pub(super) enum Comparison<'a> {
     Always(bool),
-    /// Whether the event of a link is at this place in the trace of its object.
-    Nth(usize),
-    /// Whether a link stands for a pair. Of the links between an object and an
-    /// event, only the first does, and only if the object has a next event.
-    BeginsPair,
     /// Whether a record is one of these.
     Is(usize, Vec<u32>),
     /// Whether the activity, type or qualifier is one of these.
@@ -117,44 +131,9 @@ pub(super) enum Side<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Record {
     pub(super) depth: usize,
-    /// If it only belongs to the record at this depth, which one it is.
-    pub(super) member: Option<Member>,
-}
-
-/// The one record that a link, a relation or a pair has in this role. A pair
-/// is represented by the link of its first event.
-#[derive(Clone, Copy)]
-pub(super) enum Member {
-    End(End),
-    /// The second event of a pair.
-    NextEvent,
-}
-
-impl Member {
-    /// The kind of record that has it.
-    fn owner(self) -> Kind {
-        match self {
-            Self::End(end) => end.edge(),
-            Self::NextEvent => Kind::Link,
-        }
-    }
-
-    fn kind(self) -> Kind {
-        match self {
-            Self::End(end) => end.kind(),
-            Self::NextEvent => Kind::Event,
-        }
-    }
-}
-
-impl From<Place> for Member {
-    fn from(place: Place) -> Self {
-        match place {
-            Place::Object => Self::End(End::Object),
-            Place::Source => Self::End(End::Event),
-            Place::Target => Self::NextEvent,
-        }
-    }
+    /// If it is not the link or relation at this depth but a record at one of
+    /// its ends, which end that is.
+    pub(super) end: Option<End>,
 }
 
 /// What a condition tests.
@@ -187,12 +166,19 @@ impl<F: Row> Declarations<F> {
 impl Chain<'_> {
     pub(super) fn reads(&self) -> u64 {
         let reads = self.steps.iter().map(|step| match step {
-            Step::Out(_) | Step::To(_) | Step::Turn(_) => 0,
+            Step::Out(_) | Step::To(_) => 0,
+            Step::Turn(_, trace) | Step::Nth(_, trace) | Step::Last(trace) | Step::Pairs(trace) => {
+                reads(trace) >> 1
+            }
             Step::Keep(test) => test.reads() >> 1,
             Step::Repeat(chain, _) => chain.reads() >> 1,
         });
         reads.fold(0, |all, reads| all | reads)
     }
+}
+
+fn reads(trace: &Trace<'_>) -> u64 {
+    trace.iter().fold(0, |all, test| all | test.reads())
 }
 
 impl Test<'_> {
@@ -201,6 +187,7 @@ impl Test<'_> {
             Self::Compare(comparison) => comparison.reads(),
             Self::Any(record, _, test) => record.reads() | test.reads() >> 1,
             Self::Count { depth, chain, .. } => 1 << depth | chain.reads(),
+            Self::Next(trace, test) => 1 | (reads(trace) | test.reads()) >> 1,
             Self::Combine(_, parts) => parts.iter().fold(0, |all, part| all | part.reads()),
             Self::Not(test) => test.reads(),
         }
@@ -211,7 +198,6 @@ impl Comparison<'_> {
     pub(super) fn reads(&self) -> u64 {
         match self {
             Self::Always(_) => 0,
-            Self::Nth(_) | Self::BeginsPair => 1,
             Self::Is(depth, _) | Self::Has(depth, ..) => 1 << depth,
             Self::In(value, _, others) => {
                 others.iter().fold(value.reads(), |all, o| all | o.reads())

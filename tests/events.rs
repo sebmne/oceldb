@@ -167,3 +167,15 @@ fn an_events_index_is_its_position_and_nth_finds_it() {
     let o1 = ocel.object("o1").unwrap();
     assert_eq!(ocel.objects().nth(o1.index()).map(|o| o.id()), Some("o1"));
 }
+
+#[test]
+fn the_index_of_a_declaration_is_its_position() {
+    let ocel = sample().object("o1", "order").object("i1", "item");
+    let ocel = ocel.activity("unused").build().unwrap();
+    let positions: Vec<_> = ocel.activities().map(|a| a.index()).collect();
+    assert_eq!(positions, Vec::from_iter(0..ocel.activities().len()));
+    let positions: Vec<_> = ocel.otypes().map(|t| t.index()).collect();
+    assert_eq!(positions, [0, 1]);
+    let item = ocel.object("i1").unwrap().otype();
+    assert_eq!(ocel.otypes().nth(item.index()), Some(item));
+}

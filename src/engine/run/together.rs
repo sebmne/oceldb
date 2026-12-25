@@ -9,7 +9,7 @@ use super::rows::BLOCK;
 use super::search::Search;
 use crate::engine::Set;
 use crate::engine::logical::Comparison;
-use crate::engine::physical::{Check, Condition, Goal, Match, Move, Route};
+use crate::engine::physical::{Check, Condition, Goal, Match, Move, Route, Trace};
 use crate::engine::records::Records;
 use crate::engine::view::View;
 use crate::expr::language::{End, Kind, Turn};
@@ -43,10 +43,12 @@ impl<'a> Route<'a> {
         if records.len() <= size(i) / SPARSE {
             return None;
         }
-        // What it takes to reach the next places, up to a repeated route.
+        // What it takes to reach the next places, up to a repeated route or a
+        // move that has no way back.
         let mut flows = vec![Flow::new(records.len())];
         for (place, step) in self.moves.iter().enumerate().skip(i).take(AHEAD) {
-            if matches!(step, Move::Repeat(..)) {
+            let is_one_way = matches!(step, Move::Nth(..) | Move::Last(_) | Move::Pairs(_));
+            if is_one_way || matches!(step, Move::Repeat(..)) {
                 break;
             }
             flows.push(flows[place - i].then(step, size(place + 1), view));
@@ -111,11 +113,23 @@ impl<'a> Route<'a> {
         for (i, step) in self.moves.iter().enumerate() {
             match step {
                 Move::Keep(condition) => condition.prepare(flow.records, view),
+                Move::Turn(_, trace)
+                | Move::Nth(_, trace)
+                | Move::Last(trace)
+                | Move::Pairs(trace) => trace.prepare(flow.records, view),
                 Move::Repeat(route, _) => route.prepare(flow.records as usize, view),
                 _ => {}
             }
             flow = flow.then(step, view.count(self.kind_before(i + 1)), view);
         }
+    }
+}
+
+impl<'a> Trace<'a> {
+    /// Gets ready to follow the traces of this many objects.
+    fn prepare(&self, objects: f64, view: View<'a>) {
+        let events = objects * view.groups(End::Object).average();
+        self.kept.iter().for_each(|kept| kept.prepare(events, view));
     }
 }
 
@@ -178,10 +192,14 @@ impl<'a> Condition<'a> {
                     _ => route.prepare(records as usize, view),
                 }
             }
+            Check::Next(trace, test) => {
+                trace.prepare(records, view);
+                test.prepare(records, view);
+            }
             Check::All(parts) | Check::Either(parts) => {
                 parts.iter().for_each(|part| part.prepare(records, view));
             }
-            _ => {}
+            Check::Compare(..) | Check::Any(..) | Check::Match(_) => {}
         }
     }
 
@@ -244,6 +262,14 @@ impl<'a> Move<'a> {
         Records::Many(found)
     }
 
+    /// The same for a single record.
+    fn visit(&self, x: u32, view: View<'a>, found: &mut impl FnMut(u32)) {
+        self.next(x, &mut Vec::new(), view, |y, _| {
+            found(y);
+            false
+        });
+    }
+
     /// Visits the records that this move leads to, some more than once.
     fn reach(&self, records: &Records, view: View<'a>, mut found: impl FnMut(u32)) {
         match self {
@@ -266,7 +292,7 @@ impl<'a> Move<'a> {
                 });
             }
             // One link of an object leads to all that its other ones lead to.
-            Self::Turn(turn @ (Turn::Later | Turn::Earlier)) => {
+            Self::Turn(turn @ (Turn::Later | Turn::Earlier), trace) if trace.is_whole() => {
                 // Links are sorted by event.
                 let widest = match turn {
                     Turn::Later => u32::min,
@@ -278,13 +304,11 @@ impl<'a> Move<'a> {
                     let link = links.entry(objects[x as usize]).or_insert(x);
                     *link = widest(*link, x);
                 });
-                let links = links.into_values();
-                links.for_each(|x| view.beside(*turn, x).for_each(&mut found));
+                links
+                    .into_values()
+                    .for_each(|x| self.visit(x, view, &mut found));
             }
-            Self::Turn(turn) => {
-                records.for_each(|x| view.beside(*turn, x).for_each(&mut found));
-            }
-            Self::Keep(_) | Self::Repeat(..) => unreachable!("not a single move"),
+            step => records.for_each(|x| step.visit(x, view, &mut found)),
         }
     }
 }

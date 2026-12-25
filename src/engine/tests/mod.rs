@@ -22,9 +22,14 @@ fn random_paths_lead_to_the_records_of_their_definition() {
         let Ok(answer) = answer(path, store) else {
             return None;
         };
-        let columns: Vec<_> = (0..answer.parts.len())
-            .map(|part| answer.records(part))
-            .collect();
+        let mut columns = Vec::new();
+        for (i, part) in answer.parts.iter().enumerate() {
+            columns.push(answer.records(i).to_vec());
+            if part.kind == Kind::Pair {
+                let [_, _, (_, targets)] = answer.pairs(i);
+                columns.push(targets);
+            }
+        }
         let row = |i: usize| columns.iter().map(|column| column[i]).collect();
         let mut found: Vec<Vec<u32>> = (0..columns[0].len()).map(row).collect();
         found.sort_unstable();

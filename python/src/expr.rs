@@ -96,6 +96,25 @@ impl Scope {
     }
 }
 
+/// Which events of an object belong to its trace.
+#[pyclass(frozen, from_py_object, module = "oceldb._oceldb")]
+#[derive(Clone)]
+pub(crate) struct Trace(plain::Trace);
+
+#[pymethods]
+impl Trace {
+    #[new]
+    fn new() -> Self {
+        Self(plain::Trace::default())
+    }
+
+    fn keep(&self, scope: Scope, condition: Condition) -> Self {
+        let mut trace = self.0.clone();
+        trace.0.push((scope.0, Arc::new(condition.0.test)));
+        Self(trace)
+    }
+}
+
 #[pyclass(frozen, from_py_object, module = "oceldb._oceldb")]
 #[derive(Clone)]
 pub(crate) struct Path(pub(crate) plain::Path);
@@ -119,12 +138,16 @@ impl Path {
         Ok(Self(self.0.then(Step::Image(end(under)?))))
     }
 
-    fn pairs(&self) -> Self {
-        Self(self.0.then(Step::Pairs))
+    fn pairs(&self, trace: Trace) -> Self {
+        Self(self.0.then(Step::Pairs(trace.0)))
     }
 
-    fn nth(&self, n: usize) -> Self {
-        Self(self.0.then(Step::Nth(n)))
+    fn nth(&self, n: usize, trace: Trace) -> Self {
+        Self(self.0.then(Step::Nth(n, trace.0)))
+    }
+
+    fn last(&self, trace: Trace) -> Self {
+        Self(self.0.then(Step::Last(trace.0)))
     }
 
     fn at(&self, place: &str) -> PyResult<Self> {

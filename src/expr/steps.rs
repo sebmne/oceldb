@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::Condition;
-use super::language::{End, Kind, Path, Place, Repeat, Scope, Step, Turn};
+use super::language::{End, Kind, Path, Place, Repeat, Scope, Step, Trace, Turn};
 use super::origin::{Origin, Set, Tested};
 use crate::Direction;
 
@@ -98,11 +98,6 @@ impl<O: Origin, S> Steps<O, S> {
     /// Leads to a set of records of kind `T`.
     pub(crate) fn then<T>(&self, step: Step) -> Steps<O::Next, T> {
         Steps::new(self.origin.next(), self.path.then(step))
-    }
-
-    /// The same records, without a step.
-    pub(super) fn as_set(&self) -> Steps<O::Next, S> {
-        Steps::new(self.origin.next(), self.path.clone())
     }
 }
 
@@ -235,6 +230,7 @@ impl<O: Origin> Steps<O, ObjectVar> {
     pub fn trace(&self) -> Traces<O> {
         Traces {
             objects: self.clone(),
+            events: Trace::default(),
         }
     }
 
@@ -332,9 +328,55 @@ impl<O: Origin> Steps<O, ObjectVar> {
 #[must_use = "traces only describe a path, nothing is read yet"]
 pub struct Traces<O> {
     objects: Steps<O, ObjectVar>,
+    /// The events that are left of each trace.
+    events: Trace,
 }
 
 impl<O: Origin> Traces<O> {
+    /// Keeps the events of each trace for which the condition is true.
+    ///
+    /// All steps then only see the events that are left. [`Self::pairs`] leads
+    /// to those that follow each other once the others are gone, and
+    /// [`Self::nth`] counts without the others.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::{OCEL, Query, Timestamp};
+    ///
+    /// let t = Timestamp::from_unix_micros;
+    /// let ocel = OCEL::builder()
+    ///     .object("o1", "order")
+    ///     .event("e1", "arrive", t(10))
+    ///     .event("e2", "remind", t(20))
+    ///     .event("e3", "start", t(30))
+    ///     .link("e1", "o1", None)
+    ///     .link("e2", "o1", None)
+    ///     .link("e3", "o1", None)
+    ///     .build()?;
+    /// let traces = Query::new(&ocel).objects().trace();
+    ///
+    /// // From each arrival to the start that comes next, whatever is between.
+    /// let waits = traces
+    ///     .filter(|e| e.activity().is_in(["arrive", "start"]))
+    ///     .pairs()
+    ///     .filter(|p| {
+    ///         let arrives = p.source().activity().eq("arrive");
+    ///         arrives.and(p.target().activity().eq("start"))
+    ///     });
+    /// assert_eq!(waits.collect()?.num_rows(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn filter(&self, condition: impl FnOnce(&Steps<Tested, EventVar>) -> Condition) -> Self {
+        let scope = Scope::new();
+        let event = Steps::new(Tested(scope.clone()), Path::new(Kind::Event));
+        let mut left = self.clone();
+        left.events
+            .0
+            .push((scope, Arc::new(condition(&event).test)));
+        left
+    }
+
     /// Leads to the first event of each trace.
     pub fn first(&self) -> Steps<O::Next, EventVar> {
         self.nth(0)
@@ -342,8 +384,7 @@ impl<O: Origin> Traces<O> {
 
     /// Leads to the last event of each trace.
     pub fn last(&self) -> Steps<O::Next, EventVar> {
-        let links = self.objects.links();
-        links.without(|link| link.turn(Turn::Next)).events()
+        self.objects.then(Step::Last(self.events.clone()))
     }
 
     /// Leads to the event at this place of each trace.
@@ -351,15 +392,16 @@ impl<O: Origin> Traces<O> {
     /// The first event is at place zero, as in
     /// [`Iterator::nth`]. A trace that is too short leads to no event.
     pub fn nth(&self, n: usize) -> Steps<O::Next, EventVar> {
-        self.objects.then(Step::Nth(n))
+        self.objects.then(Step::Nth(n, self.events.clone()))
     }
 
-    /// Leads to all pairs of events that follow each other directly.
+    /// Leads to all pairs of events that follow each other directly in the
+    /// trace.
     ///
     /// A trace of `n` events has `n - 1` pairs. The same two events are a pair
     /// for each object that goes from one to the other.
     pub fn pairs(&self) -> Steps<O::Next, PairVar> {
-        self.objects.then(Step::Pairs)
+        self.objects.then(Step::Pairs(self.events.clone()))
     }
 }
 

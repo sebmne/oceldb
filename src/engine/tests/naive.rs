@@ -8,23 +8,41 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::view::View;
 use crate::expr::language::{
-    Connective, End, Kind, Literal, Operand, Owner, Path, Place, Property, Step, Test, Turn,
+    Connective, End, Kind, Literal, Operand, Owner, Path, Place, Property, Step, Test, Trace, Turn,
 };
 use crate::store::{EventRow, ObjectRow, Row, Rows};
 use crate::{Timestamp, Value};
 
-/// The records that can be read, and what they are called.
-type Known = Vec<(Owner, Kind, u32)>;
+/// A kind of record. Pairs also have the trace that they are from.
+type Of<'p> = (Kind, Option<&'p Trace>);
 
-/// The bound records of each row, followed by the one at its end.
+/// The records that can be read, and what they are called.
+type Known<'p> = Vec<(Owner, Of<'p>, u32)>;
+
+/// The kind of record that a step leads to.
+fn next<'p>(step: &'p Step, of: Of<'p>) -> Of<'p> {
+    match step {
+        Step::Pairs(trace) => (Kind::Pair, Some(trace)),
+        step => step.end().map_or(of, |kind| (kind, None)),
+    }
+}
+
+/// The bound records of each row, followed by the one at its end. The link of
+/// a pair is followed by its second event.
 pub(super) fn rows(path: &Path, view: View<'_>) -> Vec<Vec<u32>> {
     let starts = view.all(path.start).to_vec();
     let mut rows: BTreeSet<(Vec<u32>, u32)> = starts.into_iter().map(|x| (vec![], x)).collect();
-    let mut kind = path.start;
+    let mut of = (path.start, None);
     let (mut names, mut is_bound) = (Vec::new(), false);
+    let known = |names: &[(Owner, _)], bound: &[u32]| -> Known<'_> {
+        let known = names.iter().zip(bound);
+        known
+            .map(|((name, of), &x)| (name.clone(), *of, x))
+            .collect()
+    };
     for step in &path.steps {
         if let Step::Bind(bound) = step {
-            names.push(Owner::Bound(bound.name.clone(), kind));
+            names.push((Owner::Bound(bound.name.clone(), of.0), of));
             let bind = |(mut bound, x): (Vec<_>, _)| {
                 bound.push(x);
                 (bound, x)
@@ -33,50 +51,45 @@ pub(super) fn rows(path: &Path, view: View<'_>) -> Vec<Vec<u32>> {
             is_bound = true;
             continue;
         }
-        let mut next = BTreeSet::new();
+        let mut found = BTreeSet::new();
         for (bound, x) in rows {
-            let known = names.iter().zip(&bound);
-            let known: Known = known
-                .map(|(name, &x)| (name.clone(), of(name), x))
-                .collect();
-            let ends = after(step, kind, x, &known, view);
-            next.extend(ends.into_iter().map(|y| (bound.clone(), y)));
+            let ends = after(step, of, x, &known(&names, &bound), view);
+            found.extend(ends.into_iter().map(|y| (bound.clone(), y)));
         }
-        rows = next;
-        if let Some(end) = step.end() {
-            (kind, is_bound) = (end, false);
-        }
+        rows = found;
+        of = next(step, of);
+        is_bound &= step.end().is_none();
     }
     // The last record is not repeated if it has a name.
+    let mut kinds: Vec<_> = names.iter().map(|(_, of)| *of).collect();
+    kinds.extend((!is_bound).then_some(of));
     let row = |(mut bound, x): (Vec<_>, _)| {
         bound.extend((!is_bound).then_some(x));
-        bound
+        let mut row = Vec::new();
+        for (i, (&x, (_, trace))) in bound.iter().zip(&kinds).enumerate() {
+            row.push(x);
+            row.extend(trace.map(|trace| target(x, trace, &known(&names[..i], &bound), view)));
+        }
+        row
     };
     rows.into_iter().map(row).collect()
 }
 
-fn of(owner: &Owner) -> Kind {
-    match owner {
-        Owner::Bound(_, kind) => *kind,
-        _ => unreachable!("only bound records have a name"),
-    }
-}
-
 /// The records that a path leads to from one record.
-fn ends(path: &Path, x: u32, known: &Known, view: View<'_>) -> BTreeSet<u32> {
-    let mut kind = path.start;
-    path.steps.iter().fold(BTreeSet::from([x]), |found, step| {
-        let next = found
+fn ends(path: &Path, of: Of<'_>, x: u32, known: &Known<'_>, view: View<'_>) -> BTreeSet<u32> {
+    let (mut found, mut of) = (BTreeSet::from([x]), of);
+    for step in &path.steps {
+        let ends = found
             .into_iter()
-            .flat_map(|x| after(step, kind, x, known, view))
-            .collect();
-        kind = step.end().unwrap_or(kind);
-        next
-    })
+            .flat_map(|x| after(step, of, x, known, view));
+        found = ends.collect();
+        of = next(step, of);
+    }
+    found
 }
 
 /// The records that one step leads to from one record.
-fn after(step: &Step, kind: Kind, x: u32, known: &Known, view: View<'_>) -> BTreeSet<u32> {
+fn after(step: &Step, of: Of<'_>, x: u32, known: &Known<'_>, view: View<'_>) -> BTreeSet<u32> {
     match step {
         Step::Preimage(end) => {
             let is_left = |l: &u32| view.left(*end).is_none_or(|left| left.contains(*l));
@@ -84,21 +97,24 @@ fn after(step: &Step, kind: Kind, x: u32, known: &Known, view: View<'_>) -> BTre
             edges.map(|(l, _)| l).filter(is_left).collect()
         }
         Step::Image(end) => BTreeSet::from([view.ends(*end)[x as usize]]),
-        Step::Nth(n) => links_by_event(x, view)
-            .keys()
-            .nth(*n)
-            .copied()
-            .into_iter()
-            .collect(),
-        Step::Pairs => {
-            let links = links_by_event(x, view);
+        Step::Nth(n, trace) => {
+            let events = links_by_event(x, trace, known, view).into_keys();
+            events.skip(*n).take(1).collect()
+        }
+        Step::Last(trace) => {
+            let events = links_by_event(x, trace, known, view).into_keys();
+            events.last().into_iter().collect()
+        }
+        Step::Pairs(trace) => {
+            let links = links_by_event(x, trace, known, view);
             let sources = links.values().take(links.len().saturating_sub(1));
             sources.map(|links| links[0]).collect()
         }
-        Step::At(place) => BTreeSet::from([record_at(*place, x, view)]),
+        Step::At(place) => BTreeSet::from([record_at(*place, of, x, known, view)]),
         Step::Turn(turn) => {
             let event = view.ends(End::Event)[x as usize];
-            let links = links_by_event(view.ends(End::Object)[x as usize], view);
+            let object = view.ends(End::Object)[x as usize];
+            let links = links_by_event(object, &Trace::default(), known, view);
             let mut before: Vec<_> = links.range(..event).map(|(_, links)| links).collect();
             let mut after = links.range(event + 1..).map(|(_, links)| links);
             let events: Vec<_> = match turn {
@@ -111,7 +127,7 @@ fn after(step: &Step, kind: Kind, x: u32, known: &Known, view: View<'_>) -> BTre
         }
         Step::Keep(scope, test) => {
             let mut known = known.clone();
-            known.push((Owner::Tested(scope.clone()), kind, x));
+            known.push((Owner::Tested(scope.clone()), of, x));
             let is_kept = answer(test, &known, view) == Some(true);
             is_kept.then_some(x).into_iter().collect()
         }
@@ -122,8 +138,8 @@ fn after(step: &Step, kind: Kind, x: u32, known: &Known, view: View<'_>) -> BTre
                 let mut next = BTreeSet::new();
                 for x in level {
                     let mut known = known.clone();
-                    known.push((Owner::Tested(repeat.start.clone()), Kind::Object, x));
-                    next.extend(ends(&repeat.path, x, &known, view));
+                    known.push((Owner::Tested(repeat.start.clone()), of, x));
+                    next.extend(ends(&repeat.path, of, x, &known, view));
                 }
                 level = &next - &found;
                 found.extend(next);
@@ -135,7 +151,12 @@ fn after(step: &Step, kind: Kind, x: u32, known: &Known, view: View<'_>) -> BTre
 }
 
 /// The trace of an object, with its links at each event.
-fn links_by_event(object: u32, view: View<'_>) -> BTreeMap<u32, Vec<u32>> {
+fn links_by_event(
+    object: u32,
+    trace: &Trace,
+    known: &Known<'_>,
+    view: View<'_>,
+) -> BTreeMap<u32, Vec<u32>> {
     let mut links: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let ends = view.ends(End::Event).iter().zip(view.ends(End::Object));
     for (link, (&event, &o)) in (0..).zip(ends) {
@@ -143,23 +164,35 @@ fn links_by_event(object: u32, view: View<'_>) -> BTreeMap<u32, Vec<u32>> {
             links.entry(event).or_default().push(link);
         }
     }
+    links.retain(|&event, _| {
+        trace.0.iter().all(|(scope, test)| {
+            let mut known = known.clone();
+            known.push((Owner::Tested(scope.clone()), (Kind::Event, None), event));
+            answer(test, &known, view) == Some(true)
+        })
+    });
     links
 }
 
-/// A record of the pair that a link stands for.
-fn record_at(place: Place, link: u32, view: View<'_>) -> u32 {
+/// The second event of the pair that a link stands for.
+fn target(link: u32, trace: &Trace, known: &Known<'_>, view: View<'_>) -> u32 {
     let event = view.ends(End::Event)[link as usize];
     let object = view.ends(End::Object)[link as usize];
-    let links = links_by_event(object, view);
+    let links = links_by_event(object, trace, known, view);
+    *links.range(event + 1..).next().expect("a next event").0
+}
+
+/// A record of the pair that a link stands for.
+fn record_at(place: Place, of: Of<'_>, link: u32, known: &Known<'_>, view: View<'_>) -> u32 {
     match place {
-        Place::Object => object,
-        Place::Source => event,
-        Place::Target => *links.range(event + 1..).next().expect("a next event").0,
+        Place::Object => view.ends(End::Object)[link as usize],
+        Place::Source => view.ends(End::Event)[link as usize],
+        Place::Target => target(link, of.1.expect("the trace of a pair"), known, view),
     }
 }
 
 /// `None` if the answer is unknown.
-fn answer<'v>(test: &'v Test, known: &Known, view: View<'v>) -> Option<bool> {
+fn answer<'v>(test: &'v Test, known: &Known<'_>, view: View<'v>) -> Option<bool> {
     let value = |of: &'v Operand| read(of, known, view);
     let order = |a: &'v Operand, b: &'v Operand| -> Option<Ordering> {
         Some(match (value(a)?, value(b)?) {
@@ -178,8 +211,8 @@ fn answer<'v>(test: &'v Test, known: &Known, view: View<'v>) -> Option<bool> {
         Test::LessOrEqual(a, b) => Some(order(a, b)?.is_le()),
         Test::IsNull(of) => can_have(of, known, view).then(|| value(of).is_none()),
         Test::Count(scope, path, min, max) => {
-            let (_, x) = find(&Owner::Tested(scope.clone()), known, view);
-            let count = ends(path, x, known, view).len();
+            let (of, x) = find(&Owner::Tested(scope.clone()), known, view);
+            let count = ends(path, of, x, known, view).len();
             Some((*min..=*max).contains(&count))
         }
         Test::Any(owner, field, scope, test) => {
@@ -190,7 +223,11 @@ fn answer<'v>(test: &'v Test, known: &Known, view: View<'v>) -> Option<bool> {
                 .find(store.objects.otype.get(object), &field.name)?;
             any(Rows::from(store.history(object, field)).map(|change| {
                 let mut known = known.clone();
-                known.push((Owner::Tested(scope.clone()), Kind::Object, change.pos()));
+                known.push((
+                    Owner::Tested(scope.clone()),
+                    (Kind::Object, None),
+                    change.pos(),
+                ));
                 answer(test, &known, view)
             }))
         }
@@ -211,14 +248,17 @@ fn any(answers: impl Iterator<Item = Option<bool>>) -> Option<bool> {
     }
 }
 
-fn find(owner: &Owner, known: &Known, view: View<'_>) -> (Kind, u32) {
+fn find<'p>(owner: &Owner, known: &Known<'p>, view: View<'_>) -> (Of<'p>, u32) {
     if let Owner::At(scope, place) = owner {
-        let (_, link) = find(&Owner::Tested(scope.clone()), known, view);
-        return (place.kind(), record_at(*place, link, view));
+        let (of, link) = find(&Owner::Tested(scope.clone()), known, view);
+        return (
+            (place.kind(), None),
+            record_at(*place, of, link, known, view),
+        );
     }
     if let Owner::End(scope, end) = owner {
         let (_, x) = find(&Owner::Tested(scope.clone()), known, view);
-        return (end.kind(), view.ends(*end)[x as usize]);
+        return ((end.kind(), None), view.ends(*end)[x as usize]);
     }
     let is_it = |other: &Owner| match (owner, other) {
         (Owner::Tested(a), Owner::Tested(b)) => a == b,
@@ -226,12 +266,10 @@ fn find(owner: &Owner, known: &Known, view: View<'_>) -> (Kind, u32) {
         _ => false,
     };
     let found = known.iter().find(|(other, ..)| is_it(other));
-    found
-        .map(|&(_, kind, x)| (kind, x))
-        .expect("a known record")
+    found.map(|&(_, of, x)| (of, x)).expect("a known record")
 }
 
-fn time(of: &Operand, known: &Known, view: View<'_>) -> Timestamp {
+fn time(of: &Operand, known: &Known<'_>, view: View<'_>) -> Timestamp {
     match read(of, known, view) {
         Some(Value::Time(time)) => time,
         _ => unreachable!("every event has a time"),
@@ -239,7 +277,7 @@ fn time(of: &Operand, known: &Known, view: View<'_>) -> Timestamp {
 }
 
 /// Whether the type of the record declares the attribute.
-fn can_have(of: &Operand, known: &Known, view: View<'_>) -> bool {
+fn can_have(of: &Operand, known: &Known<'_>, view: View<'_>) -> bool {
     let store = view.store;
     match of {
         Operand::Value(owner, field) => {
@@ -260,7 +298,7 @@ fn can_have(of: &Operand, known: &Known, view: View<'_>) -> bool {
     }
 }
 
-fn read<'v>(of: &'v Operand, known: &Known, view: View<'v>) -> Option<Value<'v>> {
+fn read<'v>(of: &'v Operand, known: &Known<'_>, view: View<'v>) -> Option<Value<'v>> {
     let store = view.store;
     let (events, objects) = (&store.events, &store.objects);
     match of {
@@ -288,7 +326,7 @@ fn read<'v>(of: &'v Operand, known: &Known, view: View<'v>) -> Option<Value<'v>>
             store.value_at(object, field, time(at, known, view))
         }
         Operand::Property(owner, property) => {
-            let (kind, x) = find(owner, known, view);
+            let ((kind, _), x) = find(owner, known, view);
             Some(match (property, kind) {
                 (Property::Value, _) => {
                     let change = Row::at(x);

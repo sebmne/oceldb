@@ -4,12 +4,12 @@ use super::{Step, Test};
 use crate::expr::language::Connective;
 
 /// Makes the parts of `and` conditions of their own.
-pub(super) fn split_and<'a>(test: Test<'a>, steps: &mut Vec<Step<'a>>) {
+pub(super) fn split_and<'a>(test: Test<'a>, tests: &mut Vec<Test<'a>>) {
     match test {
         Test::Combine(Connective::And, parts) => {
-            parts.into_iter().for_each(|part| split_and(part, steps));
+            parts.into_iter().for_each(|part| split_and(part, tests));
         }
-        test => steps.push(Step::Keep(test)),
+        test => tests.push(test),
     }
 }
 
@@ -30,6 +30,7 @@ fn is_costly(test: &Test<'_>) -> bool {
     match test {
         Test::Compare(_) => false,
         Test::Any(..) | Test::Count { .. } => true,
+        Test::Next(trace, test) => !trace.is_empty() || is_costly(test),
         Test::Combine(_, parts) => parts.iter().any(is_costly),
         Test::Not(test) => is_costly(test),
     }

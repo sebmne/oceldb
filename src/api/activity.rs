@@ -1,6 +1,6 @@
 //! [`Activity`], the type of an event, and the iterator [`Activities`].
 
-use crate::store::{ActivityRow, Rows};
+use crate::store::{ActivityRow, Row, Rows};
 use crate::{Events, Field, Fields, OCEL};
 
 /// A declaration shared by all events of one activity.
@@ -35,6 +35,36 @@ pub struct Activity<'a> {
 }
 
 impl<'a> Activity<'a> {
+    /// Returns the zero-based position of this activity in [`OCEL::activities`].
+    ///
+    /// The positions run from zero to the number of activities, so they can be
+    /// places in a list with one entry for each. Use [`Self::name`] for
+    /// references across logs, which can declare them in another order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oceldb::{OCEL, Timestamp};
+    ///
+    /// let t = Timestamp::from_unix_micros;
+    /// let ocel = OCEL::builder()
+    ///     .event("e1", "place", t(10))
+    ///     .event("e2", "pay", t(20))
+    ///     .event("e3", "pay", t(30))
+    ///     .build()?;
+    ///
+    /// let mut counts = vec![0; ocel.activities().len()];
+    /// for event in ocel.events() {
+    ///     counts[event.activity().index()] += 1;
+    /// }
+    /// assert_eq!(counts, [1, 2]);
+    /// # Ok::<(), oceldb::BuildError>(())
+    /// ```
+    #[inline]
+    pub fn index(self) -> usize {
+        self.row.index()
+    }
+
     /// Returns the activity's name.
     #[inline]
     pub fn name(self) -> &'a str {

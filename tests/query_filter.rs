@@ -495,15 +495,11 @@ fn shortcuts_and_filters_between_steps() {
     let contents = objects.with_otypes(["box"]).targets_via("item");
     assert_eq!(ids(contents.collect().unwrap()), ["o1 order"]);
 
-    let during = |events: On<'_, EventVar>| ids(events.collect().unwrap());
-    assert_eq!(during(events.during(at(1)..at(3))), ["e1 pay", "e2 ship"]);
-    assert_eq!(
-        during(events.during(at(2)..=at(3))),
-        ["e1 pay", "ship ship"]
-    );
-    assert_eq!(during(events.before(at(1))), ["e4 pack"]);
-    assert_eq!(during(events.after(at(2))), ["ship ship"]);
-    assert_eq!(during(events.during(..)).len(), 4);
+    let found = |events: On<'_, EventVar>| ids(events.collect().unwrap());
+    assert_eq!(found(events.between(at(1), at(3))), ["e1 pay", "e2 ship"]);
+    assert_eq!(found(events.between(at(3), at(1))), [""; 0]);
+    assert_eq!(found(events.before(at(1))), ["e4 pack"]);
+    assert_eq!(found(events.after(at(2))), ["ship ship"]);
 }
 
 #[test]
@@ -522,9 +518,9 @@ fn times_cover_the_whole_range_and_ties() {
         check(events.filter(|e| e.time().eq(bound)), Timestamp::eq);
         check(events.filter(|e| !e.time().eq(bound)), Timestamp::ne);
         check(events.before(bound), Timestamp::lt);
-        check(events.during(..=bound), Timestamp::le);
+        check(events.filter(|e| e.time().le(bound)), Timestamp::le);
         check(events.after(bound), Timestamp::gt);
-        check(events.during(bound..), Timestamp::ge);
+        check(events.filter(|e| e.time().ge(bound)), Timestamp::ge);
     }
 }
 

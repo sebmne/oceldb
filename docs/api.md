@@ -219,8 +219,9 @@ with the same time and for objects of the same type. Incoming relations are
 ordered by their source as in `ocel.objects()`, then by insertion.
 
 All iterators except `trace()` know their length. `events()` and `objects()` also skip in
-constant time with `nth(n)`. `event.index()` and `object.index()` return the
-position of a record in these two sequences.
+constant time with `nth(n)`. `index()` of an event, object, activity or object
+type returns its position in the sequence of the log, counted from zero. For
+activities and types, it can be the place in a list with one entry for each.
 
 A record offers the following properties.
 
@@ -629,7 +630,7 @@ The trace of an object is the sequence of its events in the order of
 `ocel.events()`. Each event occurs once, however many links it has to the
 object. Two events that are next to each other in the trace follow each other
 directly for this object. `object.trace()` iterates over the trace of a single
-object. In a query, `objects.trace()` stands for the traces of all of them, and
+object, from either end. In a query, `objects.trace()` stands for the traces of all of them, and
 these steps start there.
 
 | Method | Leads to |
@@ -637,6 +638,20 @@ these steps start there.
 | `first()`, `last()` | The first or last event of each trace |
 | `nth(n)` | The event at place `n` of each trace, counted from zero. A shorter trace leads to no event |
 | `pairs()` | All pairs of events that follow each other directly |
+
+`filter(condition)` first removes events from each trace. All four steps then
+only see the events that are left, so `pairs()` leads from an arrival to the
+start that comes after it even if there is a reminder in between. This does not
+change the log, and other steps still see all events.
+
+Three short forms of it cut the traces at a time. They find the place of the time
+without a look at every event. The trace of a single object has them as well.
+
+| Method | Keeps the events of each trace |
+|---|---|
+| `before(time)` | Before this time, which is excluded |
+| `after(time)` | After this time, which is excluded |
+| `between(start, end)` | From `start` on and before `end`. Intervals that follow each other share no event |
 
 A pair consists of an object and two events. `objects()`, `sources()` and
 `targets()` lead from pairs to the object, the first and the second event. The
@@ -681,6 +696,14 @@ assert_eq!(confirmed.objects().collect()?.num_rows(), 1);
 // The last event of each order is a payment.
 let ends = orders.trace().last();
 assert_eq!(ends.with_activity("pay").collect()?.num_rows(), 2);
+
+// From each confirmation to the payment that comes next, without the reminders.
+let payments = orders.trace().filter(|e| e.activity().is_in(["confirm", "pay"]));
+assert_eq!(payments.pairs().collect()?.num_rows(), 2);
+
+// The last event of each order before hour 51.
+let latest = orders.trace().before(hour(51)).last();
+assert_eq!(latest.with_activity("remind").collect()?.num_rows(), 1);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -689,6 +712,9 @@ assert_eq!(ends.with_activity("pay").collect()?.num_rows(), 2);
   `directly_follows` is. A comparison of times misses such events.
 - `pairs.objects()` leads only to the object whose trace contains the pair, while
   `pairs.targets().objects()` leads to all objects of the second event.
+- The condition or time of a trace can come from the records around it, as in
+  every other path. `e.objects().trace().before(e.time()).last()` leads from a
+  tested event `e` to the last event of each object at an earlier time.
 - A pair belongs to one object. If two objects go from one event to the same
   next event, there are two pairs.
 - A pair is no record of the log, so a rule of a [filter](#reduce-a-log) cannot
@@ -823,7 +849,7 @@ paths. `v` is the tested record.
 | Links, relations | `with_qualifier(q)`, `with_qualifiers(qs)` | `filter(\|v\| v.qualifier().eq(q))`, `is_in(qs)` |
 | Links, relations | `without_qualifier()` | `filter(\|v\| v.qualifier().is_null())` |
 | Events | `before(time)`, `after(time)` | `filter(\|v\| v.time().lt(time))`, `gt(time)` |
-| Events | `during(range)` | Comparisons with both ends of a Rust range, such as `start..end` |
+| Events | `between(start, end)` | `filter(\|v\| v.time().ge(start).and(v.time().lt(end)))` |
 | Events | `objects()`, `objects_via(q)` | `links().objects()`, `links().with_qualifier(q).objects()` |
 | Objects | `events()`, `events_via(q)` | `links().events()`, `links().with_qualifier(q).events()` |
 | Objects | `targets()`, `targets_via(q)` | `relations(Direction::Outgoing).targets()`, with qualifier `q` |
@@ -912,7 +938,7 @@ forms. `log.events()` and `log.objects()` start at what is left of the log.
 
 | To select | Write |
 |---|---|
-| Events in a range of time | `log.events().during(start..end)` |
+| Events in a range of time | `log.events().between(start, end)` |
 | Objects by their events | `log.objects().with(\|o\| o.events().with_activity("pay"))` |
 | Events of selected objects | `log.objects().with_otype("order").events()` |
 | Links | `log.events().links().with_qualifier("payer")` |

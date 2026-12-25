@@ -123,7 +123,7 @@ impl<'a> Object<'a> {
     /// ```
     #[inline]
     pub fn trace(self) -> Trace<'a> {
-        Trace::new(self.links())
+        Trace::new(self.ocel, self.ocel.store.links.events_of(self.row))
     }
 
     /// Returns the object's relations to other objects (O2O) in one

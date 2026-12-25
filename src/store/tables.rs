@@ -1,5 +1,7 @@
 //! The tables of a log. Each field is a column, or finds rows by a column.
 
+use std::ops::Range;
+
 use super::column::{Column, Lists, Ranges};
 use super::mapped::{Mapped, Strings};
 use super::names::Names;
@@ -46,6 +48,13 @@ impl Links {
     pub(crate) fn of_object(&self, object: ObjectRow) -> Pairs<'_, LinkRow, EventRow> {
         let links = &self.by_object;
         Pairs::each(links.places(object), links.rows(), &self.event_by_object)
+    }
+
+    /// The event of each link of an object.
+    #[inline]
+    pub(crate) fn events_of(&self, object: ObjectRow) -> &[EventRow] {
+        let Range { start, end } = self.by_object.places(object);
+        &self.event_by_object[start as usize..end as usize]
     }
 }
 

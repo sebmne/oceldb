@@ -91,6 +91,7 @@ def test_a_log_lists_its_records_and_types(ocel):
     assert [o.id() for o in ocel.objects()] == ["o1", "i1"]
     assert [a.name() for a in ocel.activities()] == ["open", "pay"]
     assert [t.name() for t in ocel.otypes()] == ["order", "item"]
+    assert [a.index() for a in ocel.activities()] == [t.index() for t in ocel.otypes()] == [0, 1]
     events = ocel.events()
     assert len(events) == len(list(events)) == len(list(events)) == 2
     assert [e.id() for e in ocel.activity("pay").events()] == ["e2"]

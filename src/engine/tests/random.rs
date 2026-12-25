@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::expr::language::{
     Bound, Connective, End, Field, Kind, Literal, Operand, Owner, Path, Place, Property, Repeat,
-    Scope, Step, Test, Turn,
+    Scope, Step, Test, Trace, Turn,
 };
 use crate::{DataType, EffectiveTime, OCEL, Timestamp, Value};
 
@@ -268,7 +268,7 @@ pub(super) fn path(r: &mut Random, start: Kind, around: &Around, depth: u64, bin
     for _ in 0..1 + r.below(4) {
         let kind = path.end();
         match r.below(if binds { 7 } else { 6 }) {
-            0..3 => path = step(r, path, kind),
+            0..3 => path = step(r, path, kind, &around, depth),
             6 => {
                 names += 1;
                 let name = format!("b{names}");
@@ -280,16 +280,16 @@ pub(super) fn path(r: &mut Random, start: Kind, around: &Around, depth: u64, bin
                 if kind != Kind::Pair {
                     around.insert(0, (Owner::Bound(name, kind), kind));
                 }
-                path = step(r, path, kind);
+                path = step(r, path, kind, &around, depth);
             }
             3 if kind == Kind::Object && depth > 0 => {
                 let start = Scope::new();
                 let mut inside = around.clone();
                 inside.insert(0, (Owner::Tested(start.clone()), Kind::Object));
-                let mut inner = step(r, Path::new(Kind::Object), Kind::Object);
+                let mut inner = step(r, Path::new(Kind::Object), Kind::Object, &inside, depth);
                 while inner.end() != Kind::Object {
                     let kind = inner.end();
-                    inner = step(r, inner, kind);
+                    inner = step(r, inner, kind, &inside, depth);
                 }
                 if r.below(2) == 0 {
                     inner = keep(r, inner, &inside, depth - 1);
@@ -317,10 +317,39 @@ pub(super) fn keep(r: &mut Random, path: Path, around: &Around, depth: u64) -> P
     path.then(Step::Keep(scope, Arc::new(test)))
 }
 
-fn step(r: &mut Random, path: Path, kind: Kind) -> Path {
+/// The whole trace of an object, or a part of it.
+fn trace(r: &mut Random, around: &Around, depth: u64) -> Trace {
+    let filters = (0..r.below(3)).map(|_| {
+        let scope = Scope::new();
+        let mut inside = vec![(Owner::Tested(scope.clone()), Kind::Event)];
+        inside.extend_from_slice(around);
+        let test = match r.below(2) {
+            0 => test(r, &inside, depth.saturating_sub(1)),
+            // Cuts off one end.
+            _ => {
+                let at = Operand::Property(inside[0].0.clone(), Property::Time);
+                let time = time(r, &inside);
+                match r.below(4) {
+                    0 => Test::Less(at, time),
+                    1 => Test::LessOrEqual(at, time),
+                    2 => Test::Less(time, at),
+                    _ => Test::LessOrEqual(time, at),
+                }
+            }
+        };
+        (scope, Arc::new(test))
+    });
+    Trace(filters.collect())
+}
+
+fn step(r: &mut Random, path: Path, kind: Kind, around: &Around, depth: u64) -> Path {
     if kind == Kind::Object && r.below(3) == 0 {
-        let n = r.below(3) as usize;
-        return path.then(r.pick(&[Step::Pairs, Step::Nth(n)]));
+        let (n, trace) = (r.below(3) as usize, trace(r, around, depth));
+        return path.then(match r.below(4) {
+            0 => Step::Nth(n, trace),
+            1 => Step::Last(trace),
+            _ => Step::Pairs(trace),
+        });
     }
     let (out, to) = match kind {
         Kind::Event => (End::Event, End::Object),

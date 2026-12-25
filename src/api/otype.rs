@@ -1,6 +1,6 @@
 //! [`OType`], the type of an object, and the iterator [`OTypes`].
 
-use crate::store::{OTypeRow, Rows};
+use crate::store::{OTypeRow, Row, Rows};
 use crate::{Field, Fields, OCEL, Objects};
 
 /// A declaration shared by all objects of one object type.
@@ -35,6 +35,16 @@ pub struct OType<'a> {
 }
 
 impl<'a> OType<'a> {
+    /// Returns the zero-based position of this object type in [`OCEL::otypes`].
+    ///
+    /// The positions run from zero to the number of object types, so they can be
+    /// places in a list with one entry for each. Use [`Self::name`] for
+    /// references across logs, which can declare them in another order.
+    #[inline]
+    pub fn index(self) -> usize {
+        self.row.index()
+    }
+
     /// Returns the type's name.
     #[inline]
     pub fn name(self) -> &'a str {

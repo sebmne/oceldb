@@ -141,7 +141,7 @@ def test_short_forms_filter(query):
     events, objects = query.events(), query.objects()
     assert ids(events.with_activities(["count", "weigh"])) == ["c1", "w1"]
     assert ids(events.with_ids(id for id in ("p1", "p2", "x"))) == ["p1", "p2"]
-    assert ids(events.during(at(6), at(8))) == ["s1", "s2"]
+    assert ids(events.between(at(6), at(8))) == ["s1", "s2"]
     assert ids(events.before(at(6)).after(at(0))) == ["p1"]
     assert ids(objects.with_otypes([])) == []
 
@@ -180,6 +180,39 @@ def test_traces_lead_to_events_and_pairs(query):
     assert (ids(shared.objects()), ids(shared.targets().objects())) == (["o1"], ["i1", "o1"])
     open_ = pairs.filter(lambda p: p.object().value_at("status", p.source().time()) == "open")
     assert ids(open_.objects().trace().last()) == ["s1"]
+
+
+def test_a_filtered_trace_only_has_the_events_that_are_left(query):
+    trace = query.objects().with_id("i1").trace()
+    left = trace.filter(lambda e: e.activity() != "count")
+    assert (ids(left.first()), ids(left.nth(1)), ids(left.last())) == (["s1"], ["w1"], ["w1"])
+    assert (ids(left.pairs().sources()), ids(left.pairs().targets())) == (["s1"], ["w1"])
+    slow = left.pairs().filter(lambda p: p.target().time() > p.source().time() + timedelta(hours=3))
+    assert ids(slow.targets()) == ["w1"]
+    # Every filter leaves less, and the trace before it stays the same.
+    assert ids(left.filter(lambda e: e.time() < at(10)).last()) == ["s1"]
+    assert ids(trace.last()) == ["w1"]
+    # The condition can read the records around it.
+    before = query.events().with_(
+        lambda e: e.objects().trace().filter(lambda f: f.time() < e.time()).last().with_id("c1")
+    )
+    assert ids(before) == ["w1"]
+    with pytest.raises(TypeError, match=r"must return Condition.*exists\(\)"):
+        trace.filter(lambda e: e.objects())
+
+
+def test_a_trace_can_be_cut_at_a_time(query):
+    trace = query.objects().with_id("i1").trace()
+    batch = polars.DataFrame(query.events().collect())
+    time = dict(batch.select("id", "time").iter_rows())
+    assert ids(trace.before(time["w1"]).last()) == ["c1"]
+    assert ids(trace.after(time["s1"]).first()) == ["c1"]
+    between = trace.between(time["s1"], time["w1"])
+    assert (ids(between.first()), ids(between.last())) == (["s1"], ["c1"])
+    before = query.events().with_(
+        lambda e: e.objects().trace().before(e.time()).last().with_id("c1")
+    )
+    assert ids(before) == ["w1"]
 
 
 def test_a_tested_link_or_relation_has_records_of_its_own(query):

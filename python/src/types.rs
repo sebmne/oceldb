@@ -54,6 +54,11 @@ pub(crate) fn activity<'a>(ocel: &'a OCEL, name: &str) -> PyResult<oceldb::Activ
 
 #[pymethods]
 impl Activity {
+    /// The position in ``OCEL.activities``, from 0.
+    fn index(&self) -> PyResult<usize> {
+        Ok(self.handle()?.index())
+    }
+
     /// The name, unique among the activities of the log.
     fn name(&self) -> &str {
         &self.name
@@ -108,6 +113,11 @@ pub(crate) fn otype<'a>(ocel: &'a OCEL, name: &str) -> PyResult<oceldb::OType<'a
 
 #[pymethods]
 impl OType {
+    /// The position in ``OCEL.otypes``, from 0.
+    fn index(&self) -> PyResult<usize> {
+        Ok(self.handle()?.index())
+    }
+
     /// The name, unique among the object types of the log.
     fn name(&self) -> &str {
         &self.name

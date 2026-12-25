@@ -1,13 +1,12 @@
 //! Follows a route from one record until the answer is certain.
 
-use std::ops::Range;
-
 use rapidhash::RapidHashSet;
 
 use super::read::time;
+use super::trace::within;
 use crate::engine::physical::{Goal, Match, Move, Route, TimeBound};
 use crate::engine::records::Records;
-use crate::engine::view::{Groups, View};
+use crate::engine::view::View;
 use crate::expr::language::Kind;
 use crate::store::Row;
 
@@ -266,42 +265,25 @@ impl<'a> Move<'a> {
             }
             Self::Hop(from, bounds) => {
                 let links = view.groups(*from);
-                let mut places = links.places(x);
-                for bound in bounds {
-                    let Some(outer) = time(&bound.outer, env, view) else {
-                        return;
-                    };
-                    places = within(places, links, bound, |event| {
-                        bound.holds(view.store.events.time.get(Row::at(event)), outer)
-                    });
-                }
+                let places = within(bounds, links.places(x), env, view);
                 match view.left(*from) {
                     None => links.others(places).iter().any(|&y| visit(y, env)),
                     Some(left) => links.others_left(places, left).any(|y| visit(y, env)),
                 };
             }
-            Self::Turn(turn) => {
-                view.beside(*turn, x).any(|y| visit(y, env));
+            Self::Turn(turn, trace) => trace.turn(*turn, x, env, view, visit),
+            Self::Nth(n, trace) => {
+                trace.nth(*n, x, env, view).map(|event| visit(event, env));
             }
+            Self::Last(trace) => {
+                trace.last(x, env, view).map(|event| visit(event, env));
+            }
+            Self::Pairs(trace) => trace.pairs(x, env, view, visit),
             Self::Keep(_) => unreachable!("a condition leads nowhere"),
             Self::Repeat(route, max) => {
                 let found = route.repeated(vec![x], *max, env, view);
                 found.into_iter().any(|y| visit(y, env));
             }
         }
-    }
-}
-
-/// The places of the events of an object that are within a bound.
-fn within(
-    places: Range<usize>,
-    links: Groups<'_>,
-    bound: &TimeBound<'_>,
-    holds: impl Fn(u32) -> bool,
-) -> Range<usize> {
-    let events = links.others(places.clone());
-    match bound.is_later {
-        true => places.start + events.partition_point(|&event| !holds(event))..places.end,
-        false => places.start..places.start + events.partition_point(|&event| holds(event)),
     }
 }
