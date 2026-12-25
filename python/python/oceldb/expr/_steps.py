@@ -4,10 +4,21 @@ all others are short forms that only call them."""
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any, ClassVar, Generic, Literal, Never, Self, TypeAlias, TypeVar, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Generic,
+    Literal,
+    Never,
+    Self,
+    TypeAlias,
+    TypeVar,
+    cast,
+)
 
 from .. import _oceldb
-from .._oceldb import OCEL, Condition, Direction, Path, RecordBatch, Scope, Trace
+from .._oceldb import OCEL, Condition, Direction, Path, Scope, Trace
 from ._property import (
     EventRecord,
     Identified,
@@ -21,6 +32,9 @@ from ._property import (
     expect,
 )
 from .binding import Binding, EventBinding, LinkBinding, ObjectBinding, RelationBinding
+
+if TYPE_CHECKING:
+    from polars import DataFrame
 
 class Left:
     """The records that the rules before have left. A rule of a filter starts here."""
@@ -121,7 +135,7 @@ class Steps(Record, Generic[O, V, B]):
         binding = self._named(binding)
         return self._then(self._path.bind(binding._name, binding._included))
 
-    def collect(self) -> RecordBatch:
+    def collect(self) -> DataFrame:
         """Run the query and return its records in no particular order.
 
         Raises ``PlanError`` if a name, a type or a step does not fit the log.

@@ -3,17 +3,16 @@
 
 use std::sync::Arc;
 
-use arrow_array::RecordBatchIterator;
-use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use oceldb::QueryError;
 use oceldb::plain::{self, End, Field, Included, Kind, Literal, Operand, Place, Step, Test, Turn};
 use pyo3::basic::CompareOp;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyCapsule, PyDateTime, PyDelta, PyFloat, PyInt, PyString};
+use pyo3::types::{PyBool, PyDateTime, PyDelta, PyFloat, PyInt, PyString};
 
 use crate::convert::{micros, timestamp};
+use crate::frame::data_frame;
 use crate::ocel::Ocel;
 
 fn kind(name: &str) -> PyResult<Kind> {
@@ -373,51 +372,15 @@ create_exception!(
     "A step or condition does not fit the log. Nothing was read."
 );
 
-/// Records as columns in Arrow memory, which other libraries read directly.
-///
-/// Pass it to ``polars.DataFrame``, ``pandas.DataFrame.from_arrow`` or
-/// ``pyarrow.table``.
-#[pyclass(frozen, module = "oceldb.query")]
-pub(crate) struct RecordBatch(pub(crate) arrow_array::RecordBatch);
-
-fn arrow_error(error: impl std::fmt::Display) -> PyErr {
-    PyRuntimeError::new_err(error.to_string())
-}
-
-#[pymethods]
-impl RecordBatch {
-    fn __len__(&self) -> usize {
-        self.0.num_rows()
-    }
-
-    fn __repr__(&self) -> String {
-        let schema = self.0.schema();
-        let names: Vec<_> = schema.fields().iter().map(|f| f.name().as_str()).collect();
-        format!(
-            "RecordBatch({} rows: {})",
-            self.0.num_rows(),
-            names.join(", ")
-        )
-    }
-
-    #[pyo3(signature = (requested_schema=None))]
-    fn __arrow_c_stream__<'py>(
-        &self,
-        py: Python<'py>,
-        requested_schema: Option<Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyCapsule>> {
-        let _ = requested_schema;
-        let batches = RecordBatchIterator::new([Ok(self.0.clone())], self.0.schema());
-        let stream = FFI_ArrowArrayStream::new(Box::new(batches));
-        PyCapsule::new_with_value(py, stream, c"arrow_array_stream")
-    }
-}
-
 #[pyfunction]
-pub(crate) fn collect(py: Python<'_>, path: Path, ocel: &Ocel) -> PyResult<RecordBatch> {
-    let batch = py.detach(|| plain::collect(&path.0, &ocel.0));
-    batch.map(RecordBatch).map_err(|error| match error {
-        QueryError::Plan(plan) => PlanError::new_err(plan.to_string()),
-        error => arrow_error(error),
-    })
+pub(crate) fn collect<'py>(
+    py: Python<'py>,
+    path: Path,
+    ocel: &Ocel,
+) -> PyResult<Bound<'py, PyAny>> {
+    match py.detach(|| plain::collect(&path.0, &ocel.0)) {
+        Ok(batch) => data_frame(py, batch),
+        Err(QueryError::Plan(plan)) => Err(PlanError::new_err(plan.to_string())),
+        Err(error) => Err(PyRuntimeError::new_err(error.to_string())),
+    }
 }

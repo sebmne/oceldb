@@ -2,6 +2,8 @@
 tests cover how Python writes a path and what it says about mistakes."""
 
 import json
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 
 import polars
@@ -73,7 +75,7 @@ def query(tmp_path_factory):
 
 
 def ids(steps):
-    return sorted(polars.DataFrame(steps.collect())["id"])
+    return sorted(steps.collect()["id"])
 
 
 def test_steps_lead_from_records_to_others(query):
@@ -160,7 +162,7 @@ def test_traces_lead_to_events_and_pairs(query):
     pairs = traces.pairs()
     assert (ids(pairs.sources()), ids(pairs.targets())) == (["p1", "s2"], ["p2", "s1"])
     slow = pairs.filter(lambda p: p.target().time() > p.source().time() + timedelta(hours=2))
-    (row,) = polars.DataFrame(slow.bind("step").collect()).to_dicts()
+    (row,) = slow.bind("step").collect().to_dicts()
     assert row == {
         "step.object.id": "o1",
         "step.object.otype": "order",
@@ -207,8 +209,7 @@ def test_a_filtered_trace_only_has_the_events_that_are_left(query):
 
 def test_a_trace_can_be_cut_at_a_time(query):
     trace = query.objects().with_id("i1").traces()
-    batch = polars.DataFrame(query.events().collect())
-    time = dict(batch.select("id", "time").iter_rows())
+    time = dict(query.events().collect().select("id", "time").iter_rows())
     assert ids(trace.before(time["w1"]).last()) == ["c1"]
     assert ids(trace.after(time["s1"]).first()) == ["c1"]
     during = trace.during(time["s1"], time["w1"])
@@ -253,7 +254,7 @@ def test_bound_records_are_columns_and_can_be_read(query):
         .bind("later")
         .collect()
     )
-    (row,) = polars.DataFrame(rows).to_dicts()
+    (row,) = rows.to_dicts()
     assert row == {
         "payment.id": "p1",
         "payment.activity": "pay",
@@ -267,15 +268,22 @@ def test_bound_records_are_columns_and_can_be_read(query):
         "later.time": at(6),
     }
     # `include` returned a new name.
-    assert "payment.amount" not in polars.DataFrame(query.events().bind(payment).collect())
+    assert "payment.amount" not in query.events().bind(payment).collect()
     again = query.events().bind(payment).objects().events().matching(payment)
     assert len(again.collect()) == 6
 
 
-def test_a_result_tells_its_columns(query):
-    assert repr(query.objects().collect()) == "RecordBatch(4 rows: id, otype)"
+def test_a_result_is_a_polars_frame(query):
+    rows = query.objects().collect()
+    assert isinstance(rows, polars.DataFrame)
+    assert (len(rows), rows.columns) == (4, ["id", "otype"])
     empty = query.objects().with_ids([]).collect()
-    assert (len(empty), polars.DataFrame(empty).columns) == (0, ["id", "otype"])
+    assert (len(empty), empty.columns) == (0, ["id", "otype"])
+
+
+def test_polars_is_loaded_with_the_first_result():
+    code = "import sys, oceldb; sys.exit('polars' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0
 
 
 def test_what_does_not_fit_the_log_is_a_value_error(query):

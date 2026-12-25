@@ -10,6 +10,7 @@ mod builder;
 mod convert;
 mod expr;
 mod filter;
+mod frame;
 mod io;
 mod ocel;
 mod records;
@@ -23,7 +24,7 @@ mod _oceldb {
     #[pymodule_export]
     use crate::builder::{BuildError, Builder};
     #[pymodule_export]
-    use crate::expr::{Condition, Owner, Path, PlanError, RecordBatch, Scalar, Scope, Trace};
+    use crate::expr::{Condition, Owner, Path, PlanError, Scalar, Scope, Trace};
     #[pymodule_export]
     use crate::expr::{any, collect, count, field_value, literal, read, value_at};
     #[pymodule_export]

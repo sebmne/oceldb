@@ -51,14 +51,13 @@ A query starts at all events or all objects and takes steps along their links
 and relations. `collect()` runs it.
 
 ```python
-import polars
 from oceldb import Query
 
 orders = Query(ocel).objects().with_otype("order")
 
 # Orders that were paid more than once.
 twice = orders.filter(lambda o: o.events().with_activity("pay").at_least(2))
-polars.DataFrame(twice.collect())
+twice.collect()                        # a polars.DataFrame
 ```
 
 `filter` takes a function that receives the tested record and returns a
@@ -117,7 +116,7 @@ orders.filter(lambda o: o.eventually_follows("confirm", "pay"))
 slow = orders.traces().pairs().filter(
     lambda p: p.target().time() > p.source().time() + timedelta(days=2)
 )
-polars.DataFrame(slow.collect())       # object.id, …, source.id, …, target.id, …
+slow.collect()                         # object.id, …, source.id, …, target.id, …
 slow.objects()                         # the orders, for further steps
 
 # From each arrival to the start that comes next, whatever happens in between.
@@ -133,14 +132,14 @@ Query(ocel).events().with_activity("pay").with_(
 )
 
 # How often one activity directly follows another, for each object type.
-polars.DataFrame(ocel.directly_follows_graph())
+ocel.directly_follows_graph()          # otype, source, target, count
 
 [event.id() for event in ocel.object("o1").trace()]
 ```
 
-The result is a batch of Arrow columns, which other libraries read directly:
-`polars.DataFrame(rows)`, `pandas.DataFrame.from_arrow(rows)`,
-`pyarrow.table(rows)` or DuckDB. oceldb itself needs none of them.
+The result is a `DataFrame` of [polars](https://pola.rs), which is installed with
+oceldb. Other libraries can read it, such as pandas with
+`pandas.DataFrame.from_arrow(rows)`, pyarrow with `pyarrow.table(rows)`, or DuckDB.
 
 The [API document](https://github.com/sebmne/oceldb/blob/master/docs/api.md#query-a-log)
 describes all steps, conditions and columns. It is written for Rust, and the
@@ -206,7 +205,7 @@ Records can be added in any order, also in a loop with one call per line.
 | `oceldb::expr::{binding, field}` | `oceldb.expr.binding`, `oceldb.expr.field` |
 | `link(e, o, None)`, `relation(s, t, None)` | `link(e, o)`, `relation(s, t)` |
 | `OCELBuilder` is moved by each call | Each call changes the builder and returns it. `build` and `write` use it up |
-| `RecordBatch` of the `arrow` crates | `RecordBatch` with the Arrow PyCapsule interface |
+| `RecordBatch` of the `arrow` crates | `polars.DataFrame` |
 | `PlanError`, `BuildError` as `Result` | Exceptions of the same name, which are also `ValueError` |
 | Failed file access | `OSError` |
 | `FieldError` | `KeyError` |

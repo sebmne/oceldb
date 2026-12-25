@@ -15,7 +15,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 requires-python = ">=3.11"
-dependencies = []
+# All times are in UTC. Windows has no time zones, `timezone` installs them there.
+dependencies = ["polars[timezone]>=1.35.1"]
 
 [project.urls]
 Repository = "https://github.com/sebmne/oceldb"
@@ -25,7 +26,6 @@ dev = [
     "ipykernel>=7.4.0",
     "maturin>=1.9,<2",
     "mypy>=1.18",
-    "polars>=1.35",
     "pytest>=8",
 ]
 

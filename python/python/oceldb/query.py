@@ -1,9 +1,9 @@
 """Find the records of a log by following its links and relations."""
 
-from ._oceldb import OCEL, Path, RecordBatch
+from ._oceldb import OCEL, Path
 from .expr import EventSteps, ObjectSteps
 
-__all__ = ["Query", "RecordBatch"]
+__all__ = ["Query"]
 
 
 class Query:
@@ -13,7 +13,7 @@ class Query:
 
         orders = Query(ocel).objects().with_otype("order")
         paid = orders.with_(lambda o: o.events().with_activity("pay"))
-        polars.DataFrame(paid.collect())
+        paid.collect()                      # a polars.DataFrame
     """
 
     def __init__(self, ocel: OCEL) -> None:

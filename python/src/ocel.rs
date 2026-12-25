@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 
 use crate::builder::Builder;
 use crate::convert::{html, text};
-use crate::expr::RecordBatch;
+use crate::frame::data_frame;
 use crate::io::{Importer, import_error};
 use crate::records::{Event, Object};
 use crate::sequences::{Activities, Events, OTypes, Objects};
@@ -105,8 +105,8 @@ impl Ocel {
     /// The columns are ``otype``, ``source``, ``target`` and ``count``. A missing
     /// source means that traces start at the target, and a missing target that
     /// they end at the source.
-    fn directly_follows_graph(&self, py: Python<'_>) -> RecordBatch {
-        RecordBatch(py.detach(|| self.0.directly_follows_graph()))
+    fn directly_follows_graph<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        data_frame(py, py.detach(|| self.0.directly_follows_graph()))
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {

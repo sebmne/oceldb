@@ -583,24 +583,26 @@ wheels = [
 [[package]]
 name = "oceldb"
 source = { editable = "." }
+dependencies = [
+    { name = "polars", extra = ["timezone"] },
+]
 
 [package.dev-dependencies]
 dev = [
     { name = "ipykernel" },
     { name = "maturin" },
     { name = "mypy" },
-    { name = "polars" },
     { name = "pytest" },
 ]
 
 [package.metadata]
+requires-dist = [{ name = "polars", extras = ["timezone"], specifier = ">=1.35.1" }]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "ipykernel", specifier = ">=7.4.0" },
     { name = "maturin", specifier = ">=1.9,<2" },
     { name = "mypy", specifier = ">=1.18" },
-    { name = "polars", specifier = ">=1.35" },
     { name = "pytest", specifier = ">=8" },
 ]
 
@@ -671,6 +673,11 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/83/a3/69b118378276da546b6721b6b41a35c5a3de87f39c75779e4ef289f1aa56/polars-2.2.0.tar.gz", hash = "sha256:fce26202b9b6c3b6f4139dccef29ed46303d9461d30d9dab9965cc552e44c8b1", size = 925113, upload-time = "2026-11-24T18:18:26.64Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/03/bd/f7e92f928be51649fb5ab5b230a5a1ff86c43402836b8989d16c6491fe75/polars-2.2.0-py3-none-any.whl", hash = "sha256:892770de126ceb0233e7dee9084c69bd49dd3c8939f90c4a53eb7b5dc735d60f", size = 1031193, upload-time = "2026-11-24T18:15:56.74Z" },
+]
+
+[package.optional-dependencies]
+timezone = [
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 
 [[package]]
