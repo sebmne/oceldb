@@ -6,12 +6,16 @@
 //! The loader checks what one statement and the declarations before it show.
 //! The builder checks what takes the complete log, such as duplicate IDs and
 //! dangling references. Both end up in one [`Report`].
+//!
+//! If invalid parts are skipped, the same checks count what they would
+//! reject. Every rule applies to the smallest part that breaks it. Of parts
+//! that exclude each other, the first valid one in the file stays.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::report::{ImportError, Issue, Report, Result};
-use super::statement::{Kind, Raw, Statement};
+use super::statement::{Kind, Raw, Since, Statement};
 use super::time;
 use crate::builder::Findings;
 use crate::{DataType, EffectiveTime, OCEL, OCELBuilder, Timestamp, Value};
@@ -28,21 +32,35 @@ pub(super) struct Loader {
     /// Times without zone are UTC by the format's convention, so they
     /// are not warned about.
     zoneless_is_utc: bool,
+    /// The IDs of all records so far, by [`Kind`]. Present if invalid parts
+    /// are skipped: the readers have to know at once whether a record stays,
+    /// since its values and links go with it.
+    ids: Option<[HashSet<Box<str>>; 2]>,
 }
 
 /// The declared types of one kind, each with its attributes.
 type Types = HashMap<String, HashMap<String, DataType>>;
 
 impl Loader {
-    pub(super) fn new(builder: OCELBuilder, epoch_is_initial: bool) -> Self {
+    pub(super) fn new(builder: OCELBuilder, epoch_is_initial: bool, skip_invalid: bool) -> Self {
         Self {
-            builder: Some(builder),
+            builder: Some(if skip_invalid {
+                builder.skip_invalid()
+            } else {
+                builder
+            }),
             report: Report::default(),
             event_types: Types::default(),
             object_types: Types::default(),
             epoch_is_initial,
             zoneless_is_utc: false,
+            ids: skip_invalid.then(Default::default),
         }
+    }
+
+    /// Whether to skip what is invalid instead of rejecting the file.
+    pub(super) fn skips_invalid(&self) -> bool {
+        self.ids.is_some()
     }
 
     /// Declares that the format reads times without zone as UTC, as
@@ -53,8 +71,13 @@ impl Loader {
     }
 
     /// Checks a statement and adds it to the log.
-    pub(super) fn add(&mut self, statement: Statement<'_>) -> Result {
+    ///
+    /// Returns `false` for an event or object that was skipped. The reader
+    /// then has to leave out what belongs to it.
+    pub(super) fn add(&mut self, statement: Statement<'_>) -> Result<bool> {
         match statement {
+            Statement::Event { id, activity, time } => return self.event(id, activity, time),
+            Statement::Object { id, otype } => return self.object(id, otype),
             Statement::Type { kind, name } => self.declare_type(kind, name),
             Statement::Attribute {
                 kind,
@@ -62,17 +85,6 @@ impl Loader {
                 name,
                 data_type,
             } => self.declare_attribute(kind, owner, name, data_type),
-            Statement::Event { id, activity, time } => {
-                self.require_type(Kind::Event, activity)?;
-                let time = self.time(time, || format!("event {id:?}"))?;
-                self.build(|b| b.event(id, activity, time));
-                Ok(())
-            }
-            Statement::Object { id, otype } => {
-                self.require_type(Kind::Object, otype)?;
-                self.build(|b| b.object(id, otype));
-                Ok(())
-            }
             Statement::EventValue {
                 event,
                 activity,
@@ -83,9 +95,9 @@ impl Loader {
                 object,
                 otype,
                 name,
-                time,
+                since,
                 value,
-            } => self.object_value(object, otype, name, time, value),
+            } => self.object_value(object, otype, name, since, value),
             Statement::Link {
                 event,
                 object,
@@ -102,17 +114,31 @@ impl Loader {
                 self.build(|b| b.relation(source, target, qualifier));
                 Ok(())
             }
-        }
+        }?;
+        Ok(true)
     }
 
     /// Counts a warning or rejects, by the issue. Readers call this for
     /// content that has no statement.
+    ///
+    /// If this returns `Ok` for an issue that rejects, the caller has to skip
+    /// what is invalid.
     pub(super) fn issue(&mut self, issue: Issue, detail: impl FnOnce() -> String) -> Result {
-        if issue.rejects() {
+        if issue.rejects() && !self.skips_invalid() {
             return Err(ImportError::rejected(issue, detail()));
         }
         self.report.warn(issue, detail);
         Ok(())
+    }
+
+    /// Counts the error of one part of the file if invalid parts are
+    /// skipped, and returns it otherwise. Errors that affect the whole file
+    /// must not get here.
+    pub(super) fn tolerate(&mut self, error: ImportError) -> Result {
+        match error {
+            ImportError::Rejected { issue, detail } => self.issue(issue, || detail),
+            other => Err(other),
+        }
     }
 
     /// Builds a temporary log.
@@ -205,6 +231,47 @@ impl Loader {
     }
 }
 
+/// Records.
+impl Loader {
+    fn event(&mut self, id: &str, activity: &str, time: &str) -> Result<bool> {
+        let Some(time) = self.time(time, || format!("event {id:?}"))? else {
+            return Ok(false);
+        };
+        if !self.is_new(Kind::Event, id)? {
+            return Ok(false);
+        }
+        self.require_type(Kind::Event, activity)?;
+        self.build(|b| b.event(id, activity, time));
+        Ok(true)
+    }
+
+    fn object(&mut self, id: &str, otype: &str) -> Result<bool> {
+        if !self.is_new(Kind::Object, id)? {
+            return Ok(false);
+        }
+        self.require_type(Kind::Object, otype)?;
+        self.build(|b| b.object(id, otype));
+        Ok(true)
+    }
+
+    /// Whether no record before has this ID. If the file is rejected for
+    /// such a record, the builder finds it without keeping all IDs in memory.
+    fn is_new(&mut self, kind: Kind, id: &str) -> Result<bool> {
+        let Some(ids) = &mut self.ids else {
+            return Ok(true);
+        };
+        let new = ids[kind as usize].insert(id.into());
+        if !new {
+            let noun = match kind {
+                Kind::Event => "event",
+                Kind::Object => "object",
+            };
+            self.issue(Issue::DuplicateId, || format!("another {noun} {id:?}"))?;
+        }
+        Ok(new)
+    }
+}
+
 /// Values and times. `place` names the record in messages.
 impl Loader {
     fn event_value(&mut self, event: &str, activity: &str, name: &str, value: Raw<'_>) -> Result {
@@ -222,7 +289,7 @@ impl Loader {
         object: &str,
         otype: &str,
         name: &str,
-        time: Option<&str>,
+        since: Since<'_>,
         value: Raw<'_>,
     ) -> Result {
         let Some(t) = data_type(&self.object_types, otype, name) else {
@@ -231,11 +298,21 @@ impl Loader {
             });
         };
         let place = || format!("object {object:?}, attribute {name:?}");
-        let at = match time {
-            None => EffectiveTime::Initial,
-            Some(time) => match self.time(time, place)? {
-                t if t.as_unix_micros() == 0 && self.epoch_is_initial => EffectiveTime::Initial,
-                t => EffectiveTime::At(t),
+        let at = match since {
+            Since::Beginning => EffectiveTime::Initial,
+            Since::Missing => {
+                // Without a value, there is nothing to have a time.
+                if !matches!(value, Raw::Null) {
+                    self.issue(Issue::MissingTime, place)?;
+                }
+                EffectiveTime::Initial
+            }
+            Since::Time(time) => match self.time(time, place)? {
+                None => return Ok(()),
+                Some(t) if t.as_unix_micros() == 0 && self.epoch_is_initial => {
+                    EffectiveTime::Initial
+                }
+                Some(t) => EffectiveTime::At(t),
             },
         };
         self.with_value(t, value, place, |b, v| b.object_value(object, name, at, v))
@@ -253,21 +330,27 @@ impl Loader {
         let mut text = String::new();
         let value = match (t, raw) {
             (_, Raw::Null) => return Ok(()),
-            (DataType::Time, Raw::Text(s)) => Some(Value::Time(self.time(s, &place)?)),
+            (DataType::Time, Raw::Text(s)) => match self.time(s, &place)? {
+                None => return Ok(()),
+                Some(time) => Some(Value::Time(time)),
+            },
             _ => convert(raw, t, &mut text),
         };
         let Some(value) = value else {
-            let detail = format!("{}: {raw:?} is not {t:?}", place());
-            return Err(ImportError::rejected(Issue::ValueType, detail));
+            return self.issue(Issue::ValueType, || {
+                format!("{}: {raw:?} is not {t:?}", place())
+            });
         };
         self.build(|b| add(b, value));
         Ok(())
     }
 
-    fn time(&mut self, text: &str, place: impl Fn() -> String) -> Result<Timestamp> {
+    /// Reads a time. Returns `None` if it is invalid and should be skipped.
+    fn time(&mut self, text: &str, place: impl Fn() -> String) -> Result<Option<Timestamp>> {
         let detail = || format!("{}: {text:?}", place());
         let Some(parsed) = time::parse(text) else {
-            return Err(ImportError::rejected(Issue::Time, detail()));
+            self.issue(Issue::Time, detail)?;
+            return Ok(None);
         };
         if !parsed.zoned && !self.zoneless_is_utc {
             self.issue(Issue::LocalTime, detail)?;
@@ -275,7 +358,7 @@ impl Loader {
         if parsed.truncated {
             self.issue(Issue::SubMicrosecond, detail)?;
         }
-        Ok(Timestamp::from_unix_micros(parsed.micros))
+        Ok(Some(Timestamp::from_unix_micros(parsed.micros)))
     }
 }
 

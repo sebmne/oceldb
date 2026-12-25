@@ -51,8 +51,7 @@ pub(super) enum Statement<'a> {
         object: &'a str,
         otype: &'a str,
         name: &'a str,
-        /// From when on the value applies. `None` is from the beginning.
-        time: Option<&'a str>,
+        since: Since<'a>,
         value: Raw<'a>,
     },
     /// An object takes part in an event.
@@ -67,6 +66,19 @@ pub(super) enum Statement<'a> {
         target: &'a str,
         qualifier: Option<&'a str>,
     },
+}
+
+/// From when on the value of an object applies.
+// Which variants a build uses depends on its format features.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Since<'a> {
+    /// From the beginning, as the format defines it.
+    Beginning,
+    /// The file should give a time here, but does not.
+    Missing,
+    /// From this time on.
+    Time(&'a str),
 }
 
 /// Whether a type is one of events or of objects. The two have separate

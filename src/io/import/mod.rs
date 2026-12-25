@@ -104,6 +104,7 @@ use crate::store::Mapped;
 pub struct Importer {
     memory: Option<usize>,
     epoch_is_initial: bool,
+    skip_invalid: bool,
     // Only the XES reader uses it.
     #[cfg_attr(not(feature = "xml"), allow(dead_code))]
     case_type: String,
@@ -115,6 +116,7 @@ impl Importer {
         Self {
             memory: None,
             epoch_is_initial: true,
+            skip_invalid: false,
             case_type: "case".to_owned(),
         }
     }
@@ -141,6 +143,48 @@ impl Importer {
     /// the epoch from a change at that exact instant.
     pub fn epoch_is_initial(mut self, yes: bool) -> Self {
         self.epoch_is_initial = yes;
+        self
+    }
+
+    /// Skips invalid parts of a file instead of rejecting all of it.
+    ///
+    /// By default, the first issue that [rejects](Issue::rejects) ends the
+    /// import. Pass `true` to leave out the smallest part that is invalid,
+    /// such as a link to a missing object. The [`Report`] counts what was
+    /// left out under the same issue. An event or object is left out together
+    /// with its values and relationships, which are not counted again. If
+    /// parts exclude each other, such as two events with the same ID, the
+    /// first valid one in the file stays.
+    ///
+    /// A file that cannot be read in its format as a whole is still rejected,
+    /// for example if its JSON ends early. The IDs of all records stay in
+    /// memory during the import, beyond the [memory limit](Self::memory_limit).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(feature = "json")]
+    /// # {
+    /// use oceldb::OCEL;
+    /// use oceldb::io::import::Issue;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = dir.path().join("orders.json");
+    /// std::fs::write(&path, r#"{
+    ///     "objectTypes": [], "eventTypes": [{"name": "pay"}], "objects": [],
+    ///     "events": [{"id": "e1", "type": "pay", "time": "2024-01-09T15:00:00Z",
+    ///                 "relationships": [{"objectId": "missing"}]}]
+    /// }"#)?;
+    /// assert!(OCEL::read(&path).is_err());
+    ///
+    /// let (ocel, report) = OCEL::importer().skip_invalid(true).import(&path)?;
+    /// assert_eq!(ocel.event("e1").unwrap().links().len(), 0);
+    /// assert_eq!(report.count(Issue::DanglingReference), 1);
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn skip_invalid(mut self, yes: bool) -> Self {
+        self.skip_invalid = yes;
         self
     }
 
@@ -217,7 +261,7 @@ impl Importer {
         if let Some(bytes) = self.memory {
             builder = builder.memory_limit(bytes);
         }
-        let mut loader = Loader::new(builder, self.epoch_is_initial);
+        let mut loader = Loader::new(builder, self.epoch_is_initial, self.skip_invalid);
         let unknown = || ImportError::UnknownFormat(path.display().to_string());
         match Format::of(path).ok_or_else(unknown)? {
             #[cfg(feature = "json")]

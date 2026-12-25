@@ -24,7 +24,7 @@ use crate::DataType;
 use crate::io::elements::{Element, Elements};
 use crate::io::loader::Loader;
 use crate::io::report::{ImportError, Issue, Result};
-use crate::io::statement::{Kind, Raw, Statement};
+use crate::io::statement::{Kind, Raw, Since, Statement};
 
 const NAME: &str = "concept:name";
 const TIME: &str = "time:timestamp";
@@ -74,6 +74,9 @@ trait Sink {
 
     /// An element that XES does not define.
     fn unknown(&mut self, what: &str) -> Result;
+
+    /// An invalid part. If this returns `Ok`, it is skipped.
+    fn invalid(&mut self, error: ImportError) -> Result;
 }
 
 /// An event with the attributes that have a meaning in OCEL picked out.
@@ -93,9 +96,13 @@ struct Pass<'a, S> {
     traces: usize,
 }
 
-impl<'a, S> Elements<'a> for Pass<'a, S> {
+impl<'a, S: Sink> Elements<'a> for Pass<'a, S> {
     fn reader(&mut self) -> &mut Reader<&'a [u8]> {
         &mut self.reader
+    }
+
+    fn tolerate(&mut self, error: ImportError) -> Result {
+        self.sink.invalid(error)
     }
 }
 
@@ -162,17 +169,22 @@ impl<'a, S: Sink> Pass<'a, S> {
                     continue;
                 }
             };
-            if place.replace(attribute.value.as_str()).is_some() {
+            if place.is_some() {
                 let at = self.reader.buffer_position();
                 let detail = format!("byte {at}: event with two values for {:?}", attribute.name);
-                return Err(ImportError::rejected(Issue::DuplicateEventValue, detail));
+                let error = ImportError::rejected(Issue::DuplicateEventValue, detail);
+                self.sink.invalid(error)?;
+                continue;
             }
+            *place = Some(attribute.value.as_str());
         }
         let Some(activity) = name else {
-            return Err(self.syntax(format!("event without {NAME:?}, its activity")));
+            let error = self.syntax(format!("event without {NAME:?}, its activity"));
+            return self.tolerate(error);
         };
         let Some(time) = time else {
-            return Err(self.syntax(format!("event without {TIME:?}")));
+            let error = self.syntax(format!("event without {TIME:?}"));
+            return self.tolerate(error);
         };
         let event = Recorded {
             activity,
@@ -243,7 +255,9 @@ impl<'a, S: Sink> Pass<'a, S> {
                 return Ok(None);
             }
         };
-        let key = self.required(element, "key")?;
+        let Some([key]) = self.required(element, ["key"])? else {
+            return Ok(None);
+        };
         let name = match around.last() {
             Some(outer) => format!("{outer}/{key}"),
             None => key,
@@ -255,10 +269,13 @@ impl<'a, S: Sink> Pass<'a, S> {
             return Ok(None);
         }
         if let Some(data_type) = data_type {
+            let Some([value]) = self.required(element, ["value"])? else {
+                return Ok(None);
+            };
             attributes.push(Attribute {
                 name: name.clone(),
                 data_type,
-                value: self.required(element, "value")?,
+                value,
             });
         }
         Ok((!element.empty).then_some(name))
@@ -331,7 +348,8 @@ impl<'l> Scan<'l> {
 }
 
 fn declare_type(loader: &mut Loader, kind: Kind, name: &str) -> Result {
-    loader.add(Statement::Type { kind, name })
+    loader.add(Statement::Type { kind, name })?;
+    Ok(())
 }
 
 fn declare_attribute(
@@ -346,7 +364,8 @@ fn declare_attribute(
         owner,
         name,
         data_type: data_type.name(),
-    })
+    })?;
+    Ok(())
 }
 
 fn declare_attributes(
@@ -417,6 +436,10 @@ impl Sink for Scan<'_> {
     fn unknown(&mut self, what: &str) -> Result {
         self.loader.issue(Issue::UnknownContent, || what.to_owned())
     }
+
+    fn invalid(&mut self, error: ImportError) -> Result {
+        self.loader.tolerate(error)
+    }
 }
 
 /// The second pass: hands over the records.
@@ -434,17 +457,17 @@ impl Sink for Load<'_> {
     fn case(&mut self, trace: usize, attributes: &[Attribute]) -> Result {
         let id = &self.cases[trace];
         if attributes.is_empty() {
-            return self.loader.add(Statement::Object {
+            self.loader.add(Statement::Object {
                 id,
                 otype: self.case_type,
-            });
+            })?;
         }
         for attribute in attributes {
             self.loader.add(Statement::ObjectValue {
                 object: id,
                 otype: self.case_type,
                 name: &attribute.name,
-                time: None,
+                since: Since::Beginning,
                 value: Raw::Text(&attribute.value),
             })?;
         }
@@ -465,11 +488,14 @@ impl Sink for Load<'_> {
         };
         // Unique, as the number is all that follows the last underscore.
         let id = format!("{activity}_{number}");
-        self.loader.add(Statement::Event {
+        let added = self.loader.add(Statement::Event {
             id: &id,
             activity,
             time: event.time,
         })?;
+        if !added {
+            return Ok(());
+        }
         for attribute in &event.attributes {
             self.loader.add(Statement::EventValue {
                 event: &id,
@@ -498,12 +524,16 @@ impl Sink for Load<'_> {
         Ok(())
     }
 
-    // The first pass has reported both.
+    // The first pass has reported all of these.
     fn unsupported(&mut self, _: &str) -> Result {
         Ok(())
     }
 
     fn unknown(&mut self, _: &str) -> Result {
+        Ok(())
+    }
+
+    fn invalid(&mut self, _: ImportError) -> Result {
         Ok(())
     }
 }
@@ -549,7 +579,7 @@ impl Objects {
                 object: &id,
                 otype,
                 name: NAME,
-                time: None,
+                since: Since::Beginning,
                 value: Raw::Text(name),
             })?;
             self.named[i].insert(name.to_owned(), id);

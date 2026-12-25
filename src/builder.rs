@@ -107,6 +107,14 @@ impl OCELBuilder {
         self
     }
 
+    /// Leaves out references to unknown IDs and second values of an event
+    /// field, and counts them in the [`Findings`]. The importer checks
+    /// everything else before it calls the builder.
+    pub(crate) fn skip_invalid(mut self) -> Self {
+        self.input.skip_invalid = true;
+        self
+    }
+
     /// Declares an activity.
     ///
     /// Activities are also declared by [`event`](Self::event) and

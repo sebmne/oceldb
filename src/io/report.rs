@@ -9,8 +9,9 @@ use crate::builder::{BuildError, Findings};
 /// A classification shared by import errors and warnings.
 ///
 /// Use [`Self::code`] for a stable machine-readable label and [`Self::rejects`]
-/// to check whether an issue prevents a log from being built. The enum is
-/// non-exhaustive so callers can handle new classifications.
+/// to check whether an issue prevents a log from being built, unless
+/// [`Importer::skip_invalid`](super::import::Importer::skip_invalid) is set.
+/// The enum is non-exhaustive so callers can handle new classifications.
 ///
 /// # Examples
 ///
@@ -52,6 +53,8 @@ pub enum Issue {
     LocalTime,
     /// A timestamp finer than a microsecond. It is cut to microseconds.
     SubMicrosecond,
+    /// An object value without a time. It is read as an initial value.
+    MissingTime,
     /// A type, or an attribute of a type, declared twice compatibly. The
     /// declarations are merged.
     DuplicateDeclaration,
@@ -94,6 +97,7 @@ impl Issue {
             Self::UndeclaredType => "undeclared-type",
             Self::LocalTime => "local-time",
             Self::SubMicrosecond => "sub-microsecond",
+            Self::MissingTime => "missing-time",
             Self::DuplicateDeclaration => "duplicate-declaration",
             Self::UnknownContent => "unknown-content",
             Self::SharedId => "shared-id",
@@ -107,12 +111,17 @@ impl Issue {
 
     /// Returns `true` if the issue rejects the import, `false` if it is a
     /// warning.
+    ///
+    /// With [`Importer::skip_invalid`](super::import::Importer::skip_invalid),
+    /// a report can also contain issues for which this is `true`. They count
+    /// what the importer has skipped.
     pub const fn rejects(self) -> bool {
         !matches!(
             self,
             Self::UndeclaredType
                 | Self::LocalTime
                 | Self::SubMicrosecond
+                | Self::MissingTime
                 | Self::DuplicateDeclaration
                 | Self::UnknownContent
                 | Self::SharedId
@@ -173,6 +182,8 @@ impl Report {
     /// Adds what the builder found.
     pub(super) fn add_findings(&mut self, findings: Findings) {
         let kinds = [
+            (Issue::DanglingReference, findings.dangling),
+            (Issue::DuplicateEventValue, findings.duplicate_values),
             (Issue::SharedId, findings.shared_ids),
             (Issue::DuplicateRelationship, findings.duplicate_edges),
             (Issue::SameTimeConflict, findings.conflicts),

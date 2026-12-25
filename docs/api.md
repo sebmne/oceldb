@@ -961,6 +961,7 @@ warnings. `OCEL::importer()` returns an `Importer` with these options.
 |---|---|---|
 | `memory_limit(bytes)` | 1 GiB | See [Memory and disk space](#memory-and-disk-space) |
 | `epoch_is_initial(yes)` | `true` | Reads an object value at 1970-01-01T00:00:00Z as an [initial value](#data-types-and-time) |
+| `skip_invalid(yes)` | `false` | [Skips invalid parts](#skip-invalid-parts) instead of rejecting the file |
 | `case_type(name)` | `"case"` | The object type of the cases of an [XES log](#xes-logs) |
 
 `import(path)` and `import_to(path, dir)` return the log and a `Report`.
@@ -989,7 +990,8 @@ assert_eq!(report.count(Issue::UndeclaredType), 1);
 ```
 
 An `Issue` is a rule that the input breaks. `issue.code()` returns the stable
-code in the tables below, and `issue.rejects()` whether it stops the import.
+code in the tables below, and `issue.rejects()` whether it stops the import by
+default.
 The importer rejects a file if it would have to guess which record, field or
 time is meant. It then returns `ImportError::Rejected` and creates no store.
 `error.issue()` returns the rule.
@@ -1017,6 +1019,7 @@ describes the first three.
 | `duplicate-relationship` | Keeps links or relations with the same ends and qualifier as separate records |
 | `same-time-conflict` | Keeps different values of an object attribute at the same time. The last one in the file applies |
 | `local-time` | Reads a timestamp without a time zone as UTC, in JSON and XML |
+| `missing-time` | Reads a value of an object without a time as an [initial value](#data-types-and-time) |
 | `sub-microsecond` | Cuts a timestamp off after the microseconds |
 | `duplicate-declaration` | Merges repeated declarations that agree |
 | `unknown-content` | Ignores content that the format does not define |
@@ -1030,16 +1033,65 @@ The following is allowed and causes no warning.
   `false`, `1` or `0` in any case. An integer can be written as `3.0`.
 - `null` and empty SQLite cells mean that there is no value.
 - A relationship can lack a qualifier. This differs from an empty qualifier.
-- An object attribute at the Unix epoch, or without a time, is an initial value.
+- An object attribute at the Unix epoch is an initial value.
   OCEL 2.0 writes initial values this way, so a real change at this instant
   cannot be told apart. Turn the rule off with `epoch_is_initial(false)`.
-- XML files can use `<relationship>` or `<object>` for relationships.
+- A time can have the format of JavaScript's `Date.toString()`, such as
+  `Mon Apr 03 2023 12:08:18 GMT+0200 (Central European Summer Time)`.
+- XML files can use `<relationship>`, `<object>` or `<relobj>` for relationships.
 - SQLite files can contain times without a zone, which count as UTC. The data
   type of an attribute follows from the declared type of its column.
 
 Keep the file unchanged during the import. The lists of a JSON or XML file can
 have any order. The import is fastest if both lists of types come before the
 events and objects, because it reads the file twice otherwise.
+
+#### Skip invalid parts
+
+Some published logs break these rules. `skip_invalid(true)` leaves out what is
+invalid and imports the rest. The report then also counts the issues from the
+table of rejections, so you can see what is missing.
+
+```rust
+# #[cfg(feature = "json")]
+# {
+use oceldb::OCEL;
+use oceldb::io::import::Issue;
+
+let dir = tempfile::tempdir()?;
+let path = dir.path().join("orders.json");
+std::fs::write(&path, r#"{
+    "objectTypes": [], "eventTypes": [{"name": "pay"}], "objects": [],
+    "events": [{"id": "e1", "type": "pay", "time": "2024-01-09T15:00:00Z",
+                "relationships": [{"objectId": "missing"}]}]
+}"#)?;
+
+let (ocel, report) = OCEL::importer().skip_invalid(true).import(&path)?;
+assert_eq!(ocel.events().len(), 1);
+assert_eq!(report.count(Issue::DanglingReference), 1);
+# }
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+| Issue | What is left out |
+|---|---|
+| `syntax` | The smallest part that lacks something or has a wrong shape, such as an attribute without a name or an event without a time |
+| `duplicate-id` | Every event or object after the first valid one with the ID |
+| `dangling-reference` | The link or relation |
+| `undeclared-attribute`, `value-type` | The value |
+| `duplicate-event-value` | Every value after the first valid one |
+| `conflicting-declaration` | Every declaration after the first. Values that do not fit the first one are a `value-type` issue |
+| `unknown-data-type` | The attribute. Its values are an `undeclared-attribute` issue |
+| `time` | The event, or the value of an object |
+
+An event or object is left out together with its values and relationships.
+They are not counted again. Only in SQLite, where they have tables of their own,
+the relationships of a missing record count as `dangling-reference`.
+
+The importer still rejects a file that it cannot read as a whole, for example if
+its JSON ends early or an SQLite file has no table `event`. It also rejects a
+file with too many records. The IDs of all records stay in memory during the
+import, beyond the memory limit.
 
 ### XES logs
 
@@ -1062,7 +1114,7 @@ ID gets a suffix, as in `7#2`. A trace without a name gets its number, as in
 Extensions, global attributes and classifiers are ignored without a warning.
 Attributes of the log itself, lists, and attributes nested more than 16 levels
 deep cause `unsupported-content`. An event without an activity or a time is a
-`syntax` error.
+`syntax` issue.
 
 ### Export
 

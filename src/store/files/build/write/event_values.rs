@@ -8,6 +8,7 @@
 use super::super::BuildError;
 use super::super::catalog::{Catalog, FieldDecls};
 use super::super::external::Sorter;
+use super::super::findings::Dangling;
 use super::super::rows::{EventSlot, EventValueIn};
 use super::Pass;
 use super::catalogs::mkdir;
@@ -79,6 +80,7 @@ fn resolve(
 ) -> Result<Sorter<EventSlot>, BuildError> {
     let text = pass.text;
     let mut by_slot = pass.sorter::<EventSlot>("slots");
+    let mut dangling = Dangling::new(pass.skip_invalid);
     let spill = &mut *pass.spill;
     join(
         values.finish(spill)?,
@@ -87,6 +89,12 @@ fn resolve(
         text,
         |r, id| {
             let name = &names.names[r.name as usize];
+            let Some(id) = id else {
+                let event = text.get(r.event);
+                return dangling.add(r.seq, event.clone(), || {
+                    format!("value of event {event:?} for {name:?}")
+                });
+            };
             let decl = fields
                 .get(id.owner, name)
                 .ok_or_else(|| BuildError::UnknownField(name.clone()))?;
@@ -105,10 +113,12 @@ fn resolve(
             Ok(by_slot.push(row, spill)?)
         },
     )?;
+    dangling.report(&mut pass.found.dangling);
     Ok(by_slot)
 }
 
-/// Writes `event_values/`. Two values for one slot are an error.
+/// Writes `event_values/`. Two values for one slot are an error, or the first
+/// one counts if invalid input is skipped.
 fn write_columns(
     pass: &mut Pass<'_>,
     slots: Sorter<EventSlot>,
@@ -122,6 +132,12 @@ fn write_columns(
         if last == Some((r.data_type, r.slot)) {
             let event = pass.text.get(r.event);
             let field = names.names[r.name as usize].clone();
+            if pass.skip_invalid {
+                pass.found
+                    .duplicate_values
+                    .add(|| format!("event {event:?} has another value for {field:?}"));
+                continue;
+            }
             return Err(BuildError::DuplicateValue(event, field));
         }
         last = Some((r.data_type, r.slot));

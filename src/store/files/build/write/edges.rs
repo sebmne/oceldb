@@ -11,7 +11,7 @@ use std::path::Path;
 
 use super::super::BuildError;
 use super::super::external::Sorter;
-use super::super::findings::id_at;
+use super::super::findings::{Dangling, id_at};
 use super::super::rows::{Back, Edge, EdgeHalf, EdgeIn};
 use super::Pass;
 use super::catalogs::mkdir;
@@ -55,7 +55,7 @@ pub(super) fn write(
     to: &Records,
     qualifiers: &[u32],
 ) -> Result<(), BuildError> {
-    let edges = resolve(pass, rows, &from.table, &to.table)?;
+    let edges = resolve(pass, rows, files, &from.table, &to.table)?;
     let back = write_edges(pass, edges, files, from.len, qualifiers)?;
     write_back(pass, back, files, to.len)
 }
@@ -65,10 +65,13 @@ pub(super) fn write(
 fn resolve(
     pass: &mut Pass<'_>,
     rows: Sorter<EdgeIn>,
+    files: &EdgeFiles,
     from_table: &Path,
     to_table: &Path,
 ) -> Result<Sorter<Edge>, BuildError> {
     let text = pass.text;
+    let dir = pass.dir;
+    let mut dangling = Dangling::new(pass.skip_invalid);
     let mut half = pass.sorter::<EdgeHalf>("half");
     let spill = &mut *pass.spill;
     join(
@@ -77,6 +80,12 @@ fn resolve(
         from_table,
         text,
         |r, id| {
+            let Some(id) = id else {
+                return dangling.add(r.seq, text.get(r.from), || {
+                    let (a, b) = (text.get(r.from), text.get(r.to));
+                    format!("{} {a:?} to {b:?}", files.noun)
+                });
+            };
             let row = EdgeHalf {
                 seq: r.seq,
                 to: r.to,
@@ -94,6 +103,12 @@ fn resolve(
         to_table,
         text,
         |r, id| {
+            let Some(id) = id else {
+                return dangling.add(r.seq, text.get(r.to), || {
+                    let (a, b) = (id_at(dir, files.from.1, r.from), text.get(r.to));
+                    format!("{} {a:?} to {b:?}", files.noun)
+                });
+            };
             let row = Edge {
                 seq: r.seq,
                 from: r.from,
@@ -104,6 +119,7 @@ fn resolve(
             Ok(full.push(row, spill)?)
         },
     )?;
+    dangling.report(&mut pass.found.dangling);
     Ok(full)
 }
 

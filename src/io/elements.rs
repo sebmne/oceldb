@@ -16,6 +16,16 @@ pub(super) struct Element<'a> {
 pub(super) trait Elements<'a>: Sized {
     fn reader(&mut self) -> &mut Reader<&'a [u8]>;
 
+    /// Counts an error that is limited to one part of the document if invalid
+    /// parts are skipped, and returns it otherwise.
+    fn tolerate(&mut self, error: ImportError) -> Result;
+
+    /// Text beside elements. If this returns `Ok`, it is ignored.
+    fn stray_text(&mut self) -> Result {
+        let error = self.syntax("text where an element was expected");
+        self.tolerate(error)
+    }
+
     /// The root element, up to its content.
     fn root(&mut self) -> Result<Element<'a>> {
         match self.next()? {
@@ -57,15 +67,18 @@ pub(super) trait Elements<'a>: Sized {
 
     /// The next child element, or `None` at the parent's end tag.
     fn child(&mut self) -> Result<Option<Element<'a>>> {
-        match self.next()? {
-            Event::Start(start) => Ok(Some(Element {
-                start,
-                empty: false,
-            })),
-            Event::Empty(start) => Ok(Some(Element { start, empty: true })),
-            Event::End(_) => Ok(None),
-            Event::Eof => Err(self.syntax("unexpected end of file")),
-            _ => Err(self.syntax("text where an element was expected")),
+        loop {
+            let (start, empty) = match self.next()? {
+                Event::Start(start) => (start, false),
+                Event::Empty(start) => (start, true),
+                Event::End(_) => return Ok(None),
+                Event::Eof => return Err(self.syntax("unexpected end of file")),
+                _ => {
+                    self.stray_text()?;
+                    continue;
+                }
+            };
+            return Ok(Some(Element { start, empty }));
         }
     }
 
@@ -110,11 +123,24 @@ pub(super) trait Elements<'a>: Sized {
         Ok(Some(value.into_owned()))
     }
 
-    /// An XML attribute that must be there.
-    fn required(&mut self, e: &Element<'_>, name: &str) -> Result<String> {
-        self.attribute(e, name)?.ok_or_else(|| {
-            let element = String::from_utf8_lossy(e.start.name().as_ref()).into_owned();
-            self.syntax(format!("<{element}> without {name:?}"))
-        })
+    /// The XML attributes that an element must have. If one is missing and
+    /// invalid parts are skipped, this skips the element and returns `None`.
+    fn required<const N: usize>(
+        &mut self,
+        e: &Element<'_>,
+        names: [&str; N],
+    ) -> Result<Option<[String; N]>> {
+        let mut values = [const { String::new() }; N];
+        for (value, name) in values.iter_mut().zip(names) {
+            let Some(found) = self.attribute(e, name)? else {
+                let element = String::from_utf8_lossy(e.start.name().as_ref()).into_owned();
+                let error = self.syntax(format!("<{element}> without {name:?}"));
+                self.tolerate(error)?;
+                self.skip(e)?;
+                return Ok(None);
+            };
+            *value = found;
+        }
+        Ok(Some(values))
     }
 }

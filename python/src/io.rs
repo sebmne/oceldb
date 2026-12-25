@@ -34,6 +34,12 @@ impl Importer {
         Self(self.0.clone().epoch_is_initial(yes))
     }
 
+    /// Sets whether to skip invalid parts of a file and count them in the report,
+    /// instead of rejecting the file.
+    fn skip_invalid(&self, yes: bool) -> Self {
+        Self(self.0.clone().skip_invalid(yes))
+    }
+
     /// Sets the object type that the cases of an XES log get.
     fn case_type(&self, name: &str) -> Self {
         Self(self.0.clone().case_type(name))

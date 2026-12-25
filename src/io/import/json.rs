@@ -11,17 +11,23 @@
 //!
 //! Unknown top-level keys produce warnings. Unknown keys inside an element are
 //! ignored. The lists can have any order, see [`Sections`].
+//!
+//! If invalid parts are skipped, each element of a list is first read as raw
+//! text. So the reader knows where the element ends, even if it has a wrong
+//! shape, and can go on with the next one.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 
 use crate::io::loader::Loader;
 use crate::io::report::{ImportError, Issue, Result};
 use crate::io::sections::Sections;
-use crate::io::statement::{Kind, Raw, Statement};
+use crate::io::statement::{Kind, Raw, Since, Statement};
 
 /// Reads a log from JSON text.
 pub(super) fn read(json: &[u8], loader: &mut Loader) -> Result {
@@ -135,6 +141,15 @@ impl<'de> Visitor<'de> for Elements<'_, '_> {
     /// Converts one array element at a time so its temporary strings can be released.
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
         let pass = self.pass;
+        if pass.loader.skips_invalid() {
+            let mut index = 0;
+            while let Some(raw) = seq.next_element::<&RawValue>()? {
+                let result = element(pass.loader, self.list, index, raw.get());
+                pass.check(result)?;
+                index += 1;
+            }
+            return Ok(());
+        }
         match self.list {
             List::Types(kind) => {
                 while let Some(t) = seq.next_element::<JType>()? {
@@ -159,6 +174,95 @@ impl<'de> Visitor<'de> for Elements<'_, '_> {
     }
 }
 
+/// Reads the element of `list` at `index` and skips what is invalid in it.
+fn element(loader: &mut Loader, list: List, index: usize, json: &str) -> Result {
+    let error = match read_element(loader, list, json) {
+        Ok(result) => return result,
+        Err(error) => error,
+    };
+    let place = match list {
+        List::Types(Kind::Event) => format!("eventTypes[{index}]"),
+        List::Types(Kind::Object) => format!("objectTypes[{index}]"),
+        List::Events => format!("events[{index}]"),
+        List::Objects => format!("objects[{index}]"),
+    };
+    // Perhaps only an attribute or relationship is invalid.
+    let error = match valid_parts(loader, list, &place, json)? {
+        None => error,
+        Some(rest) => match read_element(loader, list, &rest) {
+            Ok(result) => return result,
+            Err(error) => error,
+        },
+    };
+    loader.tolerate(invalid(&place, &error))
+}
+
+/// Passes an element to the loader, unless it has a wrong shape.
+fn read_element(loader: &mut Loader, list: List, json: &str) -> serde_json::Result<Result> {
+    Ok(match list {
+        List::Types(kind) => declare(loader, kind, &serde_json::from_str(json)?),
+        List::Events => event(loader, &serde_json::from_str(json)?),
+        List::Objects => object(loader, &serde_json::from_str(json)?),
+    })
+}
+
+/// Counts the attributes and relationships of an element that have a wrong
+/// shape. Returns the element without them, or `None` if there are none.
+fn valid_parts(loader: &mut Loader, list: List, place: &str, json: &str) -> Result<Option<String>> {
+    let raw = |list| RawValue::from_string(list).map_err(ImportError::syntax);
+    let Ok(mut members) = serde_json::from_str::<BTreeMap<String, &RawValue>>(json) else {
+        return Ok(None);
+    };
+    let mut rest = Vec::new();
+    for key in ["attributes", "relationships"] {
+        let Some(member) = members.get(key) else {
+            continue;
+        };
+        let parts = match serde_json::from_str::<Option<Vec<&RawValue>>>(member.get()) {
+            Ok(parts) => parts.unwrap_or_default(),
+            Err(error) => {
+                loader.tolerate(invalid(&format!("{place}.{key}"), &error))?;
+                rest.push((key, raw(String::from("[]"))?));
+                continue;
+            }
+        };
+        let mut valid = Vec::with_capacity(parts.len());
+        for (i, part) in parts.iter().enumerate() {
+            let part = part.get();
+            let result = match (key, list) {
+                ("relationships", List::Types(_)) => Ok(()),
+                ("relationships", _) => serde_json::from_str::<JRelationship>(part).map(drop),
+                (_, List::Types(_)) => serde_json::from_str::<JDecl>(part).map(drop),
+                _ => serde_json::from_str::<JValue>(part).map(drop),
+            };
+            match result {
+                Ok(()) => valid.push(part),
+                Err(error) => loader.tolerate(invalid(&format!("{place}.{key}[{i}]"), &error))?,
+            }
+        }
+        if valid.len() < parts.len() {
+            rest.push((key, raw(format!("[{}]", valid.join(",")))?));
+        }
+    }
+    if rest.is_empty() {
+        return Ok(None);
+    }
+    for (key, list) in &rest {
+        members.insert(String::from(*key), list);
+    }
+    serde_json::to_string(&members)
+        .map(Some)
+        .map_err(ImportError::syntax)
+}
+
+/// The error of a part with a wrong shape. Serde counts lines and columns
+/// from the start of the part, so `place` replaces them.
+fn invalid(place: &str, error: &serde_json::Error) -> ImportError {
+    let error = error.to_string();
+    let cause = error.rsplit_once(" at line ").map_or(&*error, |(c, _)| c);
+    ImportError::syntax(format!("{place}: {cause}"))
+}
+
 fn declare(loader: &mut Loader, kind: Kind, t: &JType<'_>) -> Result {
     loader.add(Statement::Type {
         kind,
@@ -176,11 +280,14 @@ fn declare(loader: &mut Loader, kind: Kind, t: &JType<'_>) -> Result {
 }
 
 fn event(loader: &mut Loader, e: &JEvent<'_>) -> Result {
-    loader.add(Statement::Event {
+    let added = loader.add(Statement::Event {
         id: &e.id,
         activity: &e.activity,
         time: &e.time,
     })?;
+    if !added {
+        return Ok(());
+    }
     for a in e.attributes.iter().flatten() {
         loader.add(Statement::EventValue {
             event: &e.id,
@@ -200,16 +307,19 @@ fn event(loader: &mut Loader, e: &JEvent<'_>) -> Result {
 }
 
 fn object(loader: &mut Loader, o: &JObject<'_>) -> Result {
-    loader.add(Statement::Object {
+    let added = loader.add(Statement::Object {
         id: &o.id,
         otype: &o.otype,
     })?;
+    if !added {
+        return Ok(());
+    }
     for a in o.attributes.iter().flatten() {
         loader.add(Statement::ObjectValue {
             object: &o.id,
             otype: &o.otype,
             name: &a.name,
-            time: a.time.as_deref(),
+            since: a.time.as_deref().map_or(Since::Missing, Since::Time),
             value: a.value.raw(),
         })?;
     }

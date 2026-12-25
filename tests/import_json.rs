@@ -479,3 +479,274 @@ fn what_the_model_allows_but_the_specification_does_not_is_reported() {
     assert_eq!(ocel.event("x1").unwrap().links().len(), 3);
     assert_eq!(ocel.object("x1").unwrap().history("s").unwrap().len(), 5);
 }
+
+fn skipping(json: &str) -> (OCEL, Report) {
+    let (_dir, path) = file(json);
+    let importer = OCEL::importer().skip_invalid(true);
+    importer
+        .import(&path)
+        .unwrap_or_else(|e| panic!("{e}: {json}"))
+}
+
+fn counts(report: &Report) -> Vec<(Issue, u64)> {
+    let warnings = report.warnings().iter();
+    warnings.map(|w| (w.issue, w.count)).collect()
+}
+
+/// An event `id` of type `A` with this value of `n` and a link to `object`.
+fn event(id: &str, time: &str, n: &str, object: &str) -> String {
+    format!(
+        r#"{{ "id": "{id}", "type": "A", "time": "{time}",
+             "attributes": [ {{ "name": "n", "value": {n} }} ],
+             "relationships": [ {{ "objectId": "{object}" }} ] }}"#
+    )
+}
+
+const NOON: &str = "2022-01-13T12:00:00Z";
+
+#[test]
+fn a_skipped_record_takes_its_values_and_links_along() {
+    let events = [
+        event("e1", "yesterday", "1", "o1"),
+        event("e1", NOON, "2", "o1"),
+        // Another event with the same ID, and another activity.
+        event("e1", NOON, "3", "nope").replace(r#""A""#, r#""B""#),
+    ];
+    let (ocel, report) = skipping(&with_events(&events.join(",")));
+    assert_eq!(
+        counts(&report),
+        [(Issue::DuplicateId, 1), (Issue::Time, 1)],
+        "nothing is counted twice, and B is not declared"
+    );
+    assert_eq!(ocel.events().len(), 1);
+    let e1 = ocel.event("e1").unwrap();
+    assert_eq!(e1.activity().name(), "A");
+    assert_eq!(e1.value("n").unwrap(), Some(Value::Integer(2)));
+    assert_eq!(e1.links().len(), 1);
+}
+
+#[test]
+fn a_second_object_with_the_same_id_does_not_change_the_first() {
+    let object = |otype: &str, value: &str| {
+        format!(
+            r#"{{ "id": "o1", "type": "{otype}", "relationships": [ {{ "objectId": "o1" }} ],
+                 "attributes": [ {{ "name": "s", "time": "{NOON}", "value": "{value}" }} ] }}"#
+        )
+    };
+    let json = with_events("").replace(
+        r#"{ "id": "o1", "type": "T" }"#,
+        &[object("T", "a"), object("T", "b"), object("U", "c")].join(","),
+    );
+    let (ocel, report) = skipping(&json);
+    assert_eq!(counts(&report), [(Issue::DuplicateId, 2)]);
+    let o1 = ocel.object("o1").unwrap();
+    let history: Vec<_> = o1.history("s").unwrap().map(|(_, v)| v).collect();
+    assert_eq!(history, [Value::String("a")]);
+    assert_eq!(o1.relations(Direction::Outgoing).len(), 1);
+}
+
+#[test]
+fn only_the_invalid_values_and_links_are_skipped() {
+    let events = format!(
+        r#"{{ "id": "e1", "type": "A", "time": "{NOON}",
+             "attributes": [ {{ "name": "m", "value": 1 }}, {{ "name": "n", "value": "null" }},
+                             {{ "name": "n", "value": 5 }}, {{ "name": "n", "value": 6 }} ],
+             "relationships": [ {{ "objectId": "x1" }}, {{ "objectId": "o1" }},
+                                {{ "objectId": "x2" }}, {{ "objectId": "x3" }},
+                                {{ "objectId": "x4" }} ] }}"#
+    );
+    let json = with_events(&events).replace(
+        r#"{ "id": "o1", "type": "T" }"#,
+        r#"{ "id": "o1", "type": "T", "relationships": [ { "objectId": "x5" } ], "attributes": [
+             { "name": "s", "time": "soon", "value": "a" },
+             { "name": "s", "time": "2022-01-13T12:00:00Z", "value": "b" } ] }"#,
+    );
+    let (ocel, report) = skipping(&json);
+    assert_eq!(
+        counts(&report),
+        [
+            (Issue::DanglingReference, 5),
+            (Issue::UndeclaredAttribute, 1),
+            (Issue::ValueType, 1),
+            (Issue::DuplicateEventValue, 1),
+            (Issue::Time, 1),
+        ]
+    );
+    let e1 = ocel.event("e1").unwrap();
+    let five = Some(Value::Integer(5));
+    assert_eq!(e1.value("n").unwrap(), five, "the first valid value");
+    let links: Vec<_> = e1.links().map(|l| l.object().id()).collect();
+    assert_eq!(links, ["o1"]);
+    assert_eq!(ocel.object("o1").unwrap().history("s").unwrap().len(), 1);
+    let examples = &report.warnings()[0].examples;
+    for (example, id) in examples.iter().zip(["x1", "x2", "x3"]) {
+        assert!(
+            example.contains(id),
+            "in the order of the file: {examples:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_declarations_are_skipped() {
+    let json = format!(
+        r#"{{ "objectTypes": [], "eventTypes": [ {{ "name": "A", "attributes": [
+               {{ "name": "n", "type": "integer" }}, {{ "name": "n", "type": "string" }},
+               {{ "name": "d", "type": "decimal" }} ] }} ],
+             "events": [ {{ "id": "e1", "type": "A", "time": "{NOON}", "attributes": [
+               {{ "name": "n", "value": "7" }}, {{ "name": "d", "value": 1.5 }} ] }} ] }}"#
+    );
+    let (ocel, report) = skipping(&json);
+    assert_eq!(
+        counts(&report),
+        [
+            (Issue::UndeclaredAttribute, 1),
+            (Issue::ConflictingDeclaration, 1),
+            (Issue::UnknownDataType, 1),
+        ]
+    );
+    let n = ocel.event("e1").unwrap().value("n").unwrap();
+    assert_eq!(n, Some(Value::Integer(7)), "the first declaration stays");
+}
+
+#[test]
+fn parts_with_a_wrong_shape_are_skipped() {
+    let events = [
+        r#"{ "type": "A", "time": "2022-01-13T12:00:00Z" }"#.to_owned(),
+        r#"{ "id": 7, "type": "A", "time": "2022-01-13T12:00:00Z" }"#.to_owned(),
+        "[1]".to_owned(),
+        format!(
+            r#"{{ "id": "e1", "type": "A", "time": "{NOON}",
+                 "attributes": [ {{ "name": "n", "value": [1] }}, {{ "value": 1 }}, 3,
+                                 {{ "name": "n", "value": 4 }} ],
+                 "relationships": [ {{ "qualifier": "q" }}, {{ "objectId": "o1" }} ] }}"#
+        ),
+        format!(
+            r#"{{ "id": "e2", "type": "A", "time": "{NOON}", "attributes": {{ "n": 1 }},
+                 "relationships": null }}"#
+        ),
+        format!(r#"{{ "id": "e3", "type": "A", "time": "{NOON}", "id": "e4" }}"#),
+    ];
+    let json = with_events(&events.join(",")).replace(
+        r#"{ "name": "s", "type": "string" }"#,
+        r#"{ "name": "s", "type": "string" }, { "name": "x" }"#,
+    );
+    let (ocel, report) = skipping(&json);
+    assert_eq!(counts(&report), [(Issue::Syntax, 10)]);
+    let events: Vec<_> = ocel.events().map(|e| e.id()).collect();
+    assert_eq!(events, ["e1", "e2"]);
+    let e1 = ocel.event("e1").unwrap();
+    assert_eq!(e1.value("n").unwrap(), Some(Value::Integer(4)));
+    assert_eq!(e1.links().len(), 1);
+    assert_eq!(
+        report.warnings()[0].examples[..2],
+        [
+            "objectTypes[0].attributes[1]: missing field `type`",
+            "events[0]: missing field `id`"
+        ]
+    );
+}
+
+#[test]
+fn a_file_that_ends_early_is_rejected_also_if_invalid_parts_are_skipped() {
+    let json = with_events(&event("e1", NOON, "1", "o1"));
+    let end = json.trim_end().len();
+    for json in [
+        &json[..end - 1],
+        &json[..end / 2],
+        "",
+        "[]",
+        r#"{"events": 1}"#,
+    ] {
+        let (_dir, path) = file(json);
+        let result = OCEL::importer().skip_invalid(true).import(&path);
+        assert_eq!(result.err().and_then(|e| e.issue()), Some(Issue::Syntax));
+    }
+}
+
+/// Skipping needs rows on the disk to agree with rows in memory.
+#[test]
+fn a_small_memory_limit_skips_the_same() {
+    let events: Vec<_> = (0..20_000)
+        .map(|i| {
+            let object = if i % 3 == 0 { "o1" } else { "missing" };
+            event(&format!("e{}", i % 15_000), NOON, &i.to_string(), object)
+        })
+        .collect();
+    let (_dir, path) = file(&with_events(&events.join(",")));
+    let importer = OCEL::importer().skip_invalid(true);
+    let (large, report) = importer.import(&path).unwrap();
+    let (small, same) = importer.memory_limit(1 << 20).import(&path).unwrap();
+    assert_eq!(report, same);
+    assert_eq!(
+        counts(&report),
+        [
+            (Issue::DuplicateId, 5_000),
+            (Issue::DanglingReference, 10_000)
+        ]
+    );
+    for ocel in [large, small] {
+        assert_eq!(ocel.events().len(), 15_000);
+        assert_eq!(ocel.object("o1").unwrap().links().len(), 5_000);
+    }
+}
+
+#[test]
+fn a_valid_file_is_read_the_same_if_invalid_parts_are_skipped() {
+    let (_dir, path) = file(ORDERS);
+    let out = tempfile::tempdir().unwrap();
+    let (strict, skipping) = (out.path().join("strict"), out.path().join("skipping"));
+    OCEL::importer().import_to(&path, &strict).unwrap();
+    let importer = OCEL::importer().skip_invalid(true);
+    let (_, report) = importer.import_to(&path, &skipping).unwrap();
+    assert_eq!(report.warnings(), []);
+    for entry in walk(&strict) {
+        let other = skipping.join(entry.strip_prefix(&strict).unwrap());
+        assert_eq!(fs::read(&entry).unwrap(), fs::read(other).unwrap());
+    }
+}
+
+#[test]
+fn times_from_javascript_are_read() {
+    let times = [
+        (
+            "Thu Jan 13 2022 13:00:00 GMT+0100 (Mitteleuropäische Normalzeit)",
+            true,
+        ),
+        (
+            "Thu Jan 13 2022 08:30:00 GMT-0330 (Newfoundland Standard Time)",
+            true,
+        ),
+        ("Thu Jan 13 2022 12:00:00 GMT+0000", true),
+        ("Thu Jan 13 2022 12:00:00", false),
+        ("Thu Jan 13 2022 12:00:00 GMT", false),
+        ("Thu Jan 13 2022 12:00:00 GMT+0000 UTC", false),
+        ("Thu Jan 32 2022 12:00:00 GMT+0000", false),
+        ("Thu Jan 13 2022 24:00:00 GMT+0000", false),
+        ("Don Jan 13 2022 12:00:00 GMT+0000", false),
+        ("Thu", false),
+    ];
+    for (text, valid) in times {
+        let json = with_events(&event("e1", text, "1", "o1"));
+        if valid {
+            let (ocel, report) = import(&json).unwrap();
+            assert_eq!(report.warnings(), [], "{text}");
+            assert_eq!(ocel.event("e1").unwrap().time(), t(NOON), "{text}");
+        } else {
+            assert_eq!(rejected(&json), Issue::Time, "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_value_without_a_time_is_initial_with_a_warning() {
+    let json = with_events("").replace(
+        r#"{ "id": "o1", "type": "T" }"#,
+        r#"{ "id": "o1", "type": "T", "attributes": [
+             { "name": "s", "value": "a" }, { "name": "s", "value": null } ] }"#,
+    );
+    let (ocel, report) = import(&json).unwrap();
+    assert_eq!(counts(&report), [(Issue::MissingTime, 1)]);
+    let history = ocel.object("o1").unwrap().history("s").unwrap().next();
+    assert_eq!(history, Some((EffectiveTime::Initial, Value::String("a"))));
+}

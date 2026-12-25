@@ -163,3 +163,85 @@ fn the_shared_rules_apply() {
     let bad = RECORDS.replace(">600<", ">many<");
     assert_eq!(rejected(&log(&[TYPES, &bad])), Issue::ValueType);
 }
+
+fn skipping(xml: &str) -> (OCEL, Report) {
+    let (_dir, path) = file(xml);
+    let importer = OCEL::importer().skip_invalid(true);
+    importer
+        .import(&path)
+        .unwrap_or_else(|e| panic!("{e}: {xml}"))
+}
+
+#[test]
+fn invalid_elements_are_skipped() {
+    let records = RECORDS
+        .replace(
+            "<objects>\n    <object id",
+            "<objects>stray\n    <object id",
+        )
+        .replace("<events>", "<events><event id=\"e0\"><objects/></event>")
+        .replace(">500<", "><b>5<i/></b>00<")
+        .replace(
+            "<relationship object-id=\"R1\"/>",
+            "<relationship/><relationship object-id=\"R9\"/><relationship object-id=\"R1\"/>",
+        );
+    let types = TYPES.replace(
+        "<attribute name=\"po_creator\" type=\"string\"/>",
+        "<attribute name=\"po_creator\" type=\"string\"/><attribute name=\"x\"><y/></attribute>",
+    );
+    // Text between the sections is seen by both passes, but counted once.
+    for parts in [[&*types, "text", &records], [&*records, "text", &types]] {
+        let (ocel, report) = skipping(&log(&parts));
+        assert_eq!(report.count(Issue::Syntax), 6, "{report:?}");
+        assert_eq!(report.count(Issue::DanglingReference), 1);
+        assert_eq!(report.warnings().len(), 2);
+        let po1 = ocel.object("PO1").unwrap();
+        let history: Vec<_> = po1.history("po_quantity").unwrap().map(|h| h.1).collect();
+        assert_eq!(history, [Value::Integer(600)]);
+        assert_eq!(ocel.events().len(), 1);
+        assert_eq!(ocel.event("e1").unwrap().links().len(), 2);
+    }
+}
+
+#[test]
+fn broken_xml_is_rejected_also_if_invalid_parts_are_skipped() {
+    let whole = log(&[TYPES, RECORDS]);
+    let cases = [
+        whole.replace("</log>", ""),
+        whole.replace("</event>", "</evnt>"),
+        whole.replace("&amp;", "&unknown;"),
+        whole.replace("log>", "root>"),
+    ];
+    for xml in cases {
+        let (_dir, path) = file(&xml);
+        let result = OCEL::importer().skip_invalid(true).import(&path);
+        assert_eq!(result.err().and_then(|e| e.issue()), Some(Issue::Syntax));
+    }
+}
+
+#[test]
+fn a_skipped_record_takes_its_content_along() {
+    let records = RECORDS.replace("time=\"2022-01-09T15:00:00Z\"", "time=\"never\"");
+    let twice = records.replace(
+        "<object id=\"R1\" type=\"Invoice\"/>",
+        "<object id=\"PO1\" type=\"Invoice\"><objects><object object-id=\"R9\"/></objects></object>
+         <object id=\"R1\" type=\"Invoice\"/>",
+    );
+    let (ocel, report) = skipping(&log(&[TYPES, &twice]));
+    let warnings: Vec<_> = report
+        .warnings()
+        .iter()
+        .map(|w| (w.issue, w.count))
+        .collect();
+    assert_eq!(warnings, [(Issue::DuplicateId, 1), (Issue::Time, 1)]);
+    assert_eq!((ocel.events().len(), ocel.objects().len()), (0, 2));
+}
+
+/// The P2P log on Zenodo (record 8412920) has them.
+#[test]
+fn relationships_can_be_called_relobj() {
+    let records = RECORDS.replace("<relationship ", "<relobj ");
+    let (ocel, report) = import(&log(&[TYPES, &records])).unwrap();
+    assert_eq!(report.warnings(), []);
+    assert_eq!(ocel.event("e1").unwrap().links().len(), 2);
+}

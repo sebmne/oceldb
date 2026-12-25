@@ -37,6 +37,14 @@ for warning in report.warnings():
     print(warning.issue, warning.count, warning.examples)
 ```
 
+An invalid file is rejected. `skip_invalid(True)` leaves out only the invalid
+parts, such as links to missing objects, and counts them in the report:
+
+```python
+ocel, report = OCEL.importer().skip_invalid(True).import_("p2p.json")
+report.count("dangling-reference")
+```
+
 ## Queries
 
 A query starts at all events or all objects and takes steps along their links

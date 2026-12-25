@@ -311,3 +311,51 @@ fn the_case_type_can_be_named() {
     assert_eq!(ocel.otype("resource").unwrap().objects().len(), 3);
     assert!(report.count(Issue::DuplicateDeclaration) > 0);
 }
+
+#[test]
+fn invalid_parts_are_skipped() {
+    let name = "<string key=\"concept:name\" value=\"again\"/>";
+    let resource = "<string key=\"org:resource\" value=\"Ana\"/>";
+    let log = trace(
+        "7",
+        &[
+            "stray".to_owned(),
+            event(
+                "a",
+                1,
+                &format!("{name}{resource}<int key=\"n\" value=\"x\"/>"),
+            ),
+            event(
+                "a",
+                2,
+                "<int key=\"n\"/><int value=\"3\"/><int key=\"n\" value=\"4\"/>",
+            ),
+            format!("<event>{name}</event>"),
+            format!("<event><date key=\"time:timestamp\" value=\"{NOON}\"/></event>"),
+            event("a", 3, resource).replace("2024-01-09T", "sometime "),
+        ]
+        .concat(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("log.xes");
+    fs::write(&path, format!("<log>{log}</log>")).unwrap();
+    let importer = OCEL::importer().skip_invalid(true);
+    let (ocel, report) = importer.import(&path).unwrap();
+    assert_eq!(
+        warnings(&report),
+        [
+            (Issue::Syntax, 5),
+            (Issue::ValueType, 1),
+            (Issue::DuplicateEventValue, 1),
+            (Issue::Time, 1),
+        ],
+        "each one once, although the file is read twice"
+    );
+    let ids: Vec<_> = ocel.events().map(|e| e.id()).collect();
+    assert_eq!(ids, ["a_1", "a_2"]);
+    let n = ocel.event("a_2").unwrap().value("n").unwrap();
+    assert_eq!(n, Some(Value::Integer(4)));
+    assert_eq!(ocel.event("a_1").unwrap().links().len(), 2);
+}
+
+const NOON: &str = "2024-01-09T12:00:00Z";

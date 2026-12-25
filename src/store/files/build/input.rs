@@ -80,6 +80,8 @@ impl Rows {
 pub(crate) struct Input {
     /// The memory limit for all buffers together.
     pub(crate) memory: usize,
+    /// Leave out dangling references and second event values, and count them.
+    pub(crate) skip_invalid: bool,
     pub(crate) spill: Spill,
     pub(crate) heap: Heap,
     pub(crate) rows: Rows,
@@ -97,6 +99,7 @@ impl Default for Input {
     fn default() -> Self {
         Self {
             memory: MEMORY,
+            skip_invalid: false,
             spill: Spill::new(),
             heap: Heap::new(MEMORY),
             rows: Rows::new(MEMORY),

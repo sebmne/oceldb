@@ -17,8 +17,8 @@
 //! </log>
 //! ```
 //!
-//! In a relationship list the reader accepts both `<relationship>` and
-//! `<object>`. Unknown elements produce warnings and are skipped. Unknown
+//! In a relationship list the reader accepts `<relationship>`, `<object>` and
+//! `<relobj>`, which published logs use. Unknown elements produce warnings and are skipped. Unknown
 //! XML attributes are ignored. The sections can have any order, see
 //! [`Sections`].
 
@@ -30,9 +30,9 @@ use quick_xml::events::Event;
 
 use crate::io::elements::{Element, Elements};
 use crate::io::loader::Loader;
-use crate::io::report::{Issue, Result};
+use crate::io::report::{ImportError, Issue, Result};
 use crate::io::sections::Sections;
-use crate::io::statement::{Kind, Raw, Statement};
+use crate::io::statement::{Kind, Raw, Since, Statement};
 
 /// Reads a log from XML text.
 pub(super) fn read(xml: &[u8], loader: &mut Loader) -> Result {
@@ -40,6 +40,7 @@ pub(super) fn read(xml: &[u8], loader: &mut Loader) -> Result {
         reader: Reader::from_reader(xml),
         loader,
         sections: Sections::default(),
+        in_section: false,
         text: String::new(),
     };
     pass.log()?;
@@ -55,6 +56,8 @@ struct Pass<'a, 'l> {
     reader: Reader<&'a [u8]>,
     loader: &'l mut Loader,
     sections: Sections,
+    /// Whether the reader is inside one of the children of `<log>`.
+    in_section: bool,
     /// Holds an attribute's value.
     text: String,
 }
@@ -62,6 +65,19 @@ struct Pass<'a, 'l> {
 impl<'a> Elements<'a> for Pass<'a, '_> {
     fn reader(&mut self) -> &mut Reader<&'a [u8]> {
         &mut self.reader
+    }
+
+    fn tolerate(&mut self, error: ImportError) -> Result {
+        self.loader.tolerate(error)
+    }
+
+    fn stray_text(&mut self) -> Result {
+        // Both passes come across what stands between the sections.
+        if !self.in_section && !self.sections.report_unknown() {
+            return Ok(());
+        }
+        let error = self.syntax("text where an element was expected");
+        self.tolerate(error)
     }
 }
 
@@ -78,11 +94,12 @@ impl<'a> Pass<'a, '_> {
         self.skip(element)
     }
 
-    /// The text content of an element, into `self.text`.
-    fn text(&mut self, element: &Element<'_>) -> Result {
+    /// The text content of an element, into `self.text`. Returns `false` if
+    /// it is not a text and should be skipped.
+    fn text(&mut self, element: &Element<'_>) -> Result<bool> {
         self.text.clear();
         if element.empty {
-            return Ok(());
+            return Ok(true);
         }
         loop {
             let event = self.reader.read_event().map_err(|e| self.syntax(e))?;
@@ -100,8 +117,20 @@ impl<'a> Pass<'a, '_> {
                     resolved.ok_or_else(|| self.syntax("unknown entity"))?
                 }
                 Event::Comment(_) | Event::PI(_) => continue,
-                Event::End(_) => return Ok(()),
-                _ => return Err(self.syntax("an element inside a value")),
+                Event::End(_) => return Ok(true),
+                Event::Start(_) | Event::Empty(_) => {
+                    let error = self.syntax("an element inside a value");
+                    self.tolerate(error)?;
+                    if let Event::Start(start) = event {
+                        self.skip(&Element {
+                            start,
+                            empty: false,
+                        })?;
+                    }
+                    self.skip(element)?;
+                    return Ok(false);
+                }
+                _ => return Err(self.syntax("unexpected end of file")),
             };
             self.text.push_str(&part);
         }
@@ -112,12 +141,17 @@ impl<'a> Pass<'a, '_> {
         if root.start.name().as_ref() != b"log" {
             return Err(self.syntax("the root element is not <log>"));
         }
-        self.children(&root, |p, section| match section.start.name().as_ref() {
-            b"event-types" => p.types(&section, Kind::Event),
-            b"object-types" => p.types(&section, Kind::Object),
-            b"events" => p.records(&section, "events", b"event", Self::event),
-            b"objects" => p.records(&section, "objects", b"object", Self::object),
-            _ => p.unknown(&section, "log"),
+        self.children(&root, |p, section| {
+            p.in_section = true;
+            match section.start.name().as_ref() {
+                b"event-types" => p.types(&section, Kind::Event),
+                b"object-types" => p.types(&section, Kind::Object),
+                b"events" => p.records(&section, "events", b"event", Self::event),
+                b"objects" => p.records(&section, "objects", b"object", Self::object),
+                _ => p.unknown(&section, "log"),
+            }?;
+            p.in_section = false;
+            Ok(())
         })?;
         self.end()
     }
@@ -154,7 +188,9 @@ impl<'a> Pass<'a, '_> {
             if t.start.name().as_ref() != element {
                 return p.unknown(&t, "types");
             }
-            let name = p.required(&t, "name")?;
+            let Some([name]) = p.required(&t, ["name"])? else {
+                return Ok(());
+            };
             p.loader.add(Statement::Type { kind, name: &name })?;
             p.children(&t, |p, attributes| {
                 if attributes.start.name().as_ref() != b"attributes" {
@@ -164,8 +200,9 @@ impl<'a> Pass<'a, '_> {
                     if a.start.name().as_ref() != b"attribute" {
                         return p.unknown(&a, "attributes");
                     }
-                    let attribute = p.required(&a, "name")?;
-                    let data_type = p.required(&a, "type")?;
+                    let Some([attribute, data_type]) = p.required(&a, ["name", "type"])? else {
+                        return Ok(());
+                    };
                     p.loader.add(Statement::Attribute {
                         kind,
                         owner: &name,
@@ -180,34 +217,43 @@ impl<'a> Pass<'a, '_> {
 
     /// Reads an event, its assignments and its event–object relationships.
     fn event(&mut self, e: &Element<'a>) -> Result {
-        let id = self.required(e, "id")?;
-        let activity = self.required(e, "type")?;
-        let time = self.required(e, "time")?;
-        self.loader.add(Statement::Event {
+        let Some([id, activity, time]) = self.required(e, ["id", "type", "time"])? else {
+            return Ok(());
+        };
+        let added = self.loader.add(Statement::Event {
             id: &id,
             activity: &activity,
             time: &time,
         })?;
+        if !added {
+            return self.skip(e);
+        }
         self.children(e, |p, part| match part.start.name().as_ref() {
             b"attributes" => p.children(&part, |p, a| {
                 if a.start.name().as_ref() != b"attribute" {
                     return p.unknown(&a, "attributes");
                 }
-                let name = p.required(&a, "name")?;
-                p.text(&a)?;
+                let Some([name]) = p.required(&a, ["name"])? else {
+                    return Ok(());
+                };
+                if !p.text(&a)? {
+                    return Ok(());
+                }
                 p.loader.add(Statement::EventValue {
                     event: &id,
                     activity: &activity,
                     name: &name,
                     value: Raw::Text(&p.text),
-                })
+                })?;
+                Ok(())
             }),
             b"objects" => p.relationships(&part, |loader, object, qualifier| {
                 loader.add(Statement::Link {
                     event: &id,
                     object,
                     qualifier,
-                })
+                })?;
+                Ok(())
             }),
             _ => p.unknown(&part, "event"),
         })
@@ -215,34 +261,44 @@ impl<'a> Pass<'a, '_> {
 
     /// Reads an object, its timestamped changes and its outgoing relations.
     fn object(&mut self, o: &Element<'a>) -> Result {
-        let id = self.required(o, "id")?;
-        let otype = self.required(o, "type")?;
-        self.loader.add(Statement::Object {
+        let Some([id, otype]) = self.required(o, ["id", "type"])? else {
+            return Ok(());
+        };
+        let added = self.loader.add(Statement::Object {
             id: &id,
             otype: &otype,
         })?;
+        if !added {
+            return self.skip(o);
+        }
         self.children(o, |p, part| match part.start.name().as_ref() {
             b"attributes" => p.children(&part, |p, a| {
                 if a.start.name().as_ref() != b"attribute" {
                     return p.unknown(&a, "attributes");
                 }
-                let name = p.required(&a, "name")?;
+                let Some([name]) = p.required(&a, ["name"])? else {
+                    return Ok(());
+                };
                 let time = p.attribute(&a, "time")?;
-                p.text(&a)?;
+                if !p.text(&a)? {
+                    return Ok(());
+                }
                 p.loader.add(Statement::ObjectValue {
                     object: &id,
                     otype: &otype,
                     name: &name,
-                    time: time.as_deref(),
+                    since: time.as_deref().map_or(Since::Missing, Since::Time),
                     value: Raw::Text(&p.text),
-                })
+                })?;
+                Ok(())
             }),
             b"objects" => p.relationships(&part, |loader, target, qualifier| {
                 loader.add(Statement::Relation {
                     source: &id,
                     target,
                     qualifier,
-                })
+                })?;
+                Ok(())
             }),
             _ => p.unknown(&part, "object"),
         })
@@ -256,10 +312,15 @@ impl<'a> Pass<'a, '_> {
         mut add: impl FnMut(&mut Loader, &str, Option<&str>) -> Result,
     ) -> Result {
         self.children(list, |p, r| {
-            if !matches!(r.start.name().as_ref(), b"relationship" | b"object") {
+            if !matches!(
+                r.start.name().as_ref(),
+                b"relationship" | b"object" | b"relobj"
+            ) {
                 return p.unknown(&r, "objects");
             }
-            let object = p.required(&r, "object-id")?;
+            let Some([object]) = p.required(&r, ["object-id"])? else {
+                return Ok(());
+            };
             let qualifier = p.attribute(&r, "qualifier")?;
             add(p.loader, &object, qualifier.as_deref())?;
             p.skip(&r)

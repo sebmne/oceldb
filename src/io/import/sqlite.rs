@@ -17,21 +17,27 @@
 //! Each non-NULL attribute cell in `object_<map>` contributes one
 //! assignment at the row's time. Empty text is a value. NULL leaves a
 //! field unchanged. The contents of `ocel_changed_field` do not matter.
+//! If `ocel_time` is NULL or missing in such a table, the values hold from
+//! the beginning, with a warning.
 //! Times without zone are UTC, as SQLite's date functions read them.
 //!
 //! Rows are read in `rowid` order, so the file's order breaks ties, as
 //! in the other formats. Every table is read as a stream.
+//!
+//! If invalid parts are skipped, a row or cell that cannot be read is left
+//! out, and a missing table of a type or of relationships counts as empty.
 
 use std::collections::HashMap;
 use std::path::Path;
 
+use fallible_streaming_iterator::FallibleStreamingIterator;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row};
 
 use crate::io::loader::Loader;
 use crate::io::report::{ImportError, Issue, Result};
 use crate::io::sql_quote as quote;
-use crate::io::statement::{Kind, Raw, Statement};
+use crate::io::statement::{Kind, Raw, Since, Statement};
 
 /// Failures to access the database count as errors of the file as well.
 fn syntax(error: impl std::fmt::Display) -> ImportError {
@@ -48,12 +54,19 @@ const TABLES: [&str; 6] = [
     "object_object",
 ];
 
+/// The tables of [`TABLES`] that hold relationships.
+const EDGES: [&str; 2] = ["event_object", "object_object"];
+
 /// Reads a log from the SQLite database at `path`.
 pub(super) fn read(path: &Path, loader: &mut Loader) -> Result {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(path, flags).map_err(syntax)?;
     loader.zoneless_times_are_utc();
-    let mut reader = Reader { db: &db, loader };
+    let mut reader = Reader {
+        db: &db,
+        loader,
+        missing: Vec::new(),
+    };
     reader.check_tables()?;
     let events = reader.declare(Kind::Event)?;
     let objects = reader.declare(Kind::Object)?;
@@ -84,7 +97,10 @@ pub(super) fn read(path: &Path, loader: &mut Loader) -> Result {
 /// A type and the columns of its table that hold attributes.
 struct Type {
     name: String,
-    table: String,
+    /// `None` if the table is missing and that is skipped.
+    table: Option<String>,
+    /// Whether the table has a column for the time.
+    timed: bool,
     attributes: Vec<String>,
 }
 
@@ -92,6 +108,8 @@ struct Type {
 struct Reader<'a, 'l> {
     db: &'a Connection,
     loader: &'l mut Loader,
+    /// Tables from [`EDGES`] that the file lacks.
+    missing: Vec<&'static str>,
 }
 
 impl Reader<'_, '_> {
@@ -106,7 +124,12 @@ impl Reader<'_, '_> {
         }
         for table in TABLES {
             if !tables.iter().any(|t| t == table) {
-                return Err(syntax(format!("no table {table:?}")));
+                let error = syntax(format!("no table {table:?}"));
+                if !EDGES.contains(&table) {
+                    return Err(error);
+                }
+                self.loader.tolerate(error)?;
+                self.missing.push(table);
             }
         }
         let maps = self.maps()?;
@@ -130,7 +153,10 @@ impl Reader<'_, '_> {
         let mut rows = stmt.query([]).map_err(syntax)?;
         let mut maps = Vec::new();
         while let Some(row) = rows.next().map_err(syntax)? {
-            maps.push(row.get::<_, String>(0).map_err(syntax)?);
+            // `declare` reports the ones that are not text.
+            if let Ok(table) = text(row.get_ref(0).map_err(syntax)?) {
+                maps.push(table.to_owned());
+            }
         }
         Ok(maps)
     }
@@ -150,17 +176,24 @@ impl Reader<'_, '_> {
         let mut rows = stmt.query([]).map_err(syntax)?;
         let mut types = Vec::new();
         while let Some(row) = rows.next().map_err(syntax)? {
-            let name: String = row.get(0).map_err(syntax)?;
-            let table = format!("{prefix}{}", row.get::<_, String>(1).map_err(syntax)?);
+            let (name, table) = match both(row) {
+                Ok((name, table)) => (name.to_owned(), format!("{prefix}{table}")),
+                Err(error) => {
+                    self.loader.tolerate(error)?;
+                    continue;
+                }
+            };
             self.loader.add(Statement::Type { kind, name: &name })?;
             let sql = "SELECT name, type FROM pragma_table_info(?1) ORDER BY cid";
             let mut columns = self.db.prepare(sql).map_err(syntax)?;
             let mut cols = columns.query([&table]).map_err(syntax)?;
             let mut attributes = Vec::new();
-            let mut found = false;
+            let (mut found, mut timed) = (false, false);
             while let Some(col) = cols.next().map_err(syntax)? {
-                found = true;
                 let column: String = col.get(0).map_err(syntax)?;
+                // SQLite ignores the case of names.
+                found |= column.eq_ignore_ascii_case("ocel_id");
+                timed |= column.eq_ignore_ascii_case("ocel_time");
                 if reserved.contains(&column.as_str()) {
                     continue;
                 }
@@ -174,56 +207,58 @@ impl Reader<'_, '_> {
                 attributes.push(column);
             }
             if !found {
-                return Err(syntax(format!("no table {table:?} for type {name:?}")));
+                let detail = format!("no table {table:?} with IDs for type {name:?}");
+                self.loader.tolerate(syntax(detail))?;
             }
             types.push(Type {
                 name,
-                table,
+                table: found.then_some(table),
+                timed,
                 attributes,
             });
         }
         Ok(types)
     }
 
-    /// The number of rows `sql` counts.
-    fn count(&self, sql: &str, param: &str) -> Result<i64> {
-        self.db
-            .query_row(sql, [param], |row| row.get(0))
-            .map_err(syntax)
-    }
-
     /// Copies the IDs of the base table (`event` or `object`) into the
     /// temporary table `sorted_<base>`, which finds them by type and ID.
+    /// If `once` is set, it has only the first row with each ID.
     ///
     /// The file may have no index on them. A log can have hundreds of types,
     /// and each one would read the whole base table. The copy does not change
     /// the file, and no type table can have its name.
-    fn sort_ids(&self, base: &str) -> Result {
+    fn sort_ids(&self, base: &str, once: bool) -> Result {
+        // With GROUP BY, SQLite takes the type from the row with the minimum.
+        let (position, group) = if once {
+            ("min(rowid)", "GROUP BY ocel_id")
+        } else {
+            ("rowid", "")
+        };
         let sql = format!(
             "CREATE TEMP TABLE sorted_{base} (ocel_type TEXT, ocel_id TEXT, position INTEGER, \
              PRIMARY KEY (ocel_type, ocel_id, position)) WITHOUT ROWID; \
-             INSERT INTO sorted_{base} SELECT ocel_type, ocel_id, rowid FROM {base} \
-             WHERE ocel_type IS NOT NULL AND ocel_id IS NOT NULL ORDER BY 1, 2, 3;"
+             INSERT INTO sorted_{base} SELECT ocel_type, ocel_id, {position} FROM {base} \
+             WHERE ocel_type IS NOT NULL AND ocel_id IS NOT NULL {group} ORDER BY 1, 2, 3;"
         );
         self.db.execute_batch(&sql).map_err(syntax)
     }
 
-    /// Fails if a type table has rows for IDs that are not records of
-    /// its type in the base table. Needs [`Self::sort_ids`].
-    fn check_rows(&self, base: &str, t: &Type) -> Result {
-        let table = quote(&t.table);
-        // The primary key finds only text, whatever type the column has.
+    /// Finds the rows of a type table for IDs that are not records of its
+    /// type in the base table. Needs [`Self::sort_ids`].
+    fn check_rows(&mut self, base: &str, table: &str, name: &str) -> Result {
         let extra = format!(
-            "SELECT count(*) FROM {table} t WHERE NOT EXISTS \
-             (SELECT 1 FROM sorted_{base} b \
-             WHERE b.ocel_type = ?1 AND b.ocel_id = CAST(t.ocel_id AS TEXT))"
+            "SELECT ocel_id FROM {} t WHERE NOT {}",
+            quote(table),
+            is_record(base)
         );
-        if self.count(&extra, &t.name)? > 0 {
-            let detail = format!(
-                "{table} has rows for IDs that are no {base} of type {:?}",
-                t.name
-            );
-            return Err(syntax(detail));
+        let mut stmt = self.db.prepare(&extra).map_err(syntax)?;
+        let mut rows = stmt.query([name]).map_err(syntax)?;
+        while let Some(row) = rows.next().map_err(syntax)? {
+            let id = text(row.get_ref(0).map_err(syntax)?);
+            let id = id.map_or_else(|_| "an invalid ID".to_owned(), |id| format!("{id:?}"));
+            let detail =
+                format!("{table:?} has a row for {id}, which is no {base} of type {name:?}");
+            self.loader.tolerate(syntax(detail))?;
         }
         Ok(())
     }
@@ -237,37 +272,64 @@ impl Reader<'_, '_> {
         let mut stmt = self.db.prepare(sql).map_err(syntax)?;
         let mut rows = stmt.query([]).map_err(syntax)?;
         while let Some(row) = rows.next().map_err(syntax)? {
-            let id = text(row.get_ref(0).map_err(syntax)?)?;
-            let otype = text(row.get_ref(1).map_err(syntax)?)?;
-            self.loader.add(Statement::Object { id, otype })?;
+            match both(row) {
+                Ok((id, otype)) => {
+                    self.loader.add(Statement::Object { id, otype })?;
+                }
+                Err(error) => self.loader.tolerate(error)?,
+            }
         }
-        self.sort_ids("object")?;
+        // Values of an object that was skipped must not go to the one that
+        // has its ID.
+        let skip = self.loader.skips_invalid();
+        self.sort_ids("object", skip)?;
         // An object's values are all in its type's table, so reading the
         // tables one after another keeps their order. An object needs no
         // row: it may have no values.
         for t in types {
-            self.check_rows("object", t)?;
+            let Some(table) = &t.table else { continue };
+            self.check_rows("object", table, &t.name)?;
+            // Otherwise, all rows have passed the check.
+            let only = if skip {
+                format!("WHERE {}", is_record("object"))
+            } else {
+                String::new()
+            };
             let sql = format!(
-                "SELECT {} FROM {} t ORDER BY t.rowid",
-                columns(t, "t"),
-                quote(&t.table)
+                "SELECT {} FROM {} t {only} ORDER BY t.rowid",
+                columns(t),
+                quote(table)
             );
             let mut stmt = self.db.prepare(&sql).map_err(syntax)?;
-            let mut rows = stmt.query([]).map_err(syntax)?;
+            let name = rusqlite::params_from_iter(skip.then_some(&t.name));
+            let mut rows = stmt.query(name).map_err(syntax)?;
             while let Some(r) = rows.next().map_err(syntax)? {
-                let (id, time) = id_and_time(r)?;
-                cells(r, t, |name, value| {
-                    self.loader.add(Statement::ObjectValue {
-                        object: id,
-                        otype: &t.name,
-                        name,
-                        time: Some(time),
-                        value,
-                    })
-                })?;
+                self.object_values(r, t)?;
             }
         }
         Ok(())
+    }
+
+    /// Reads a row of an object type's table.
+    fn object_values(&mut self, r: &Row<'_>, t: &Type) -> Result {
+        let id = match text(r.get_ref(0).map_err(syntax)?) {
+            Ok(id) => id,
+            Err(error) => return self.loader.tolerate(error),
+        };
+        let since = match r.get_ref(1).map_err(syntax)? {
+            ValueRef::Null => Since::Missing,
+            time => match text(time) {
+                Ok(time) => Since::Time(time),
+                Err(_) => return self.loader.tolerate(no_time(id)),
+            },
+        };
+        self.cells(r, t, |name, value| Statement::ObjectValue {
+            object: id,
+            otype: &t.name,
+            name,
+            since,
+            value,
+        })
     }
 
     /// Events, in the order of the `event` table: a type's rows are read
@@ -275,26 +337,35 @@ impl Reader<'_, '_> {
     /// ties of time as in the other formats.
     fn events(&mut self, types: &[Type]) -> Result {
         let db = self.db;
-        self.sort_ids("event")?;
-        for t in types {
-            self.check_rows("event", t)?;
-        }
+        self.sort_ids("event", false)?;
         let mut statements = Vec::new();
         for t in types {
+            let Some(table) = &t.table else {
+                statements.push(None);
+                continue;
+            };
+            self.check_rows("event", table, &t.name)?;
             // SQLite keeps the order of tables around a CROSS JOIN, so it looks
             // up each row of the type in the sorted IDs and not the reverse.
             let sql = format!(
-                "SELECT {} FROM {} t CROSS JOIN sorted_event b \
+                "SELECT {}, b.position FROM {} t CROSS JOIN sorted_event b \
                  ON b.ocel_type = ?1 AND b.ocel_id = CAST(t.ocel_id AS TEXT) \
                  ORDER BY b.position",
-                columns(t, "t"),
-                quote(&t.table)
+                columns(t),
+                quote(table)
             );
-            statements.push(db.prepare(&sql).map_err(syntax)?);
+            statements.push(Some(db.prepare(&sql).map_err(syntax)?));
         }
         let mut cursors = Vec::new();
         for (stmt, t) in statements.iter_mut().zip(types) {
-            cursors.push(stmt.query([&t.name]).map_err(syntax)?);
+            cursors.push(match stmt {
+                Some(stmt) => {
+                    let mut rows = stmt.query([&t.name]).map_err(syntax)?;
+                    rows.advance().map_err(syntax)?;
+                    Some(rows)
+                }
+                None => None,
+            });
         }
         let by_name: HashMap<&str, usize> = types
             .iter()
@@ -302,34 +373,97 @@ impl Reader<'_, '_> {
             .map(|(i, t)| (t.name.as_str(), i))
             .collect();
 
-        let sql = "SELECT ocel_id, ocel_type FROM event ORDER BY rowid";
+        let sql = "SELECT ocel_id, ocel_type, rowid FROM event ORDER BY rowid";
         let mut stmt = db.prepare(sql).map_err(syntax)?;
         let mut base = stmt.query([]).map_err(syntax)?;
         while let Some(b) = base.next().map_err(syntax)? {
-            let id = text(b.get_ref(0).map_err(syntax)?)?;
-            let activity = text(b.get_ref(1).map_err(syntax)?)?;
+            let (id, activity) = match both(b) {
+                Ok(texts) => texts,
+                Err(error) => {
+                    self.loader.tolerate(error)?;
+                    continue;
+                }
+            };
             let Some(&i) = by_name.get(activity) else {
-                return Err(syntax(format!(
-                    "event {id:?} has the undeclared type {activity:?}"
-                )));
+                let detail = format!("event {id:?} has the undeclared type {activity:?}");
+                self.loader.tolerate(syntax(detail))?;
+                continue;
             };
             let t = &types[i];
-            let row = cursors[i].next().map_err(syntax)?;
-            let row = row.filter(|r| r.get_ref(0).ok().and_then(|v| text(v).ok()) == Some(id));
-            let Some(r) = row else {
-                let table = quote(&t.table);
-                return Err(syntax(format!("event {id:?} has no row in {table}")));
+            // Without its table, a type was reported before. Its events have
+            // no time.
+            let (Some(rows), Some(table)) = (&mut cursors[i], &t.table) else {
+                self.loader.tolerate(no_time(id))?;
+                continue;
             };
-            let (_, time) = id_and_time(r)?;
-            self.loader.add(Statement::Event { id, activity, time })?;
-            cells(r, t, |name, value| {
-                self.loader.add(Statement::EventValue {
-                    event: id,
-                    activity,
-                    name,
-                    value,
-                })
-            })?;
+            let place = t.attributes.len() + 2;
+            let position: i64 = b.get(2).map_err(syntax)?;
+            // Rows before this position belong to events that were skipped.
+            while at(rows.get(), place)?.is_some_and(|p| p < position) {
+                rows.advance().map_err(syntax)?;
+            }
+            let mut added = false;
+            let mut first = true;
+            while at(rows.get(), place)? == Some(position) {
+                if let (true, Some(r)) = (first, rows.get()) {
+                    added = self.event(r, t, id)?;
+                } else if added {
+                    let detail = format!("another row for event {id:?} in {table:?}");
+                    self.loader.issue(Issue::DuplicateId, || detail)?;
+                }
+                first = false;
+                rows.advance().map_err(syntax)?;
+            }
+            if first {
+                let detail = format!("event {id:?} has no row in {table:?}");
+                self.loader.tolerate(syntax(detail))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads an event from the row of its type's table. Returns `false` if it
+    /// was skipped.
+    fn event(&mut self, r: &Row<'_>, t: &Type, id: &str) -> Result<bool> {
+        let activity = &t.name;
+        let Ok(time) = text(r.get_ref(1).map_err(syntax)?) else {
+            self.loader.tolerate(no_time(id))?;
+            return Ok(false);
+        };
+        if !self.loader.add(Statement::Event { id, activity, time })? {
+            return Ok(false);
+        }
+        self.cells(r, t, |name, value| Statement::EventValue {
+            event: id,
+            activity,
+            name,
+            value,
+        })?;
+        Ok(true)
+    }
+
+    /// Adds a statement for each non-empty attribute cell of a type table's
+    /// row.
+    fn cells<'s>(
+        &mut self,
+        r: &'s Row<'_>,
+        t: &'s Type,
+        statement: impl Fn(&'s str, Raw<'s>) -> Statement<'s>,
+    ) -> Result {
+        for (i, name) in t.attributes.iter().enumerate() {
+            let value = match r.get_ref(i + 2).map_err(syntax)? {
+                ValueRef::Null => continue,
+                ValueRef::Integer(v) => Ok(Raw::Integer(v)),
+                ValueRef::Real(v) => Ok(Raw::Float(v)),
+                v @ ValueRef::Text(_) => text(v).map(Raw::Text),
+                ValueRef::Blob(_) => Err(syntax(format!("{name:?}: a blob"))),
+            };
+            match value {
+                Ok(value) => {
+                    self.loader.add(statement(name, value))?;
+                }
+                Err(error) => self.loader.tolerate(error)?,
+            }
         }
         Ok(())
     }
@@ -341,58 +475,68 @@ impl Reader<'_, '_> {
     /// and an empty string remains `Some("")`.
     fn edges(
         &mut self,
-        table: &str,
+        table: &'static str,
         from: &str,
         to: &str,
         statement: for<'s> fn(&'s str, &'s str, Option<&'s str>) -> Statement<'s>,
     ) -> Result {
+        if self.missing.contains(&table) {
+            return Ok(());
+        }
         let sql = format!("SELECT {from}, {to}, ocel_qualifier FROM {table} ORDER BY rowid");
         let mut stmt = self.db.prepare(&sql).map_err(syntax)?;
         let mut rows = stmt.query([]).map_err(syntax)?;
         while let Some(row) = rows.next().map_err(syntax)? {
-            let a = text(row.get_ref(0).map_err(syntax)?)?;
-            let b = text(row.get_ref(1).map_err(syntax)?)?;
-            let q = match row.get_ref(2).map_err(syntax)? {
-                ValueRef::Null => None,
-                v => Some(text(v)?),
+            let qualifier = match row.get_ref(2).map_err(syntax)? {
+                ValueRef::Null => Ok(None),
+                v => text(v).map(Some),
             };
-            self.loader.add(statement(a, b, q))?;
+            match (both(row), qualifier) {
+                (Ok((a, b)), Ok(qualifier)) => {
+                    self.loader.add(statement(a, b, qualifier))?;
+                }
+                (Err(error), _) | (_, Err(error)) => self.loader.tolerate(error)?,
+            }
         }
         Ok(())
     }
 }
 
-/// The columns of a type table to select, named through `table`: ID,
-/// time, attributes.
-fn columns(t: &Type, table: &str) -> String {
-    let names = ["ocel_id", "ocel_time"].into_iter();
-    let names = names.chain(t.attributes.iter().map(String::as_str));
-    let columns: Vec<_> = names.map(|c| format!("{table}.{}", quote(c))).collect();
-    columns.join(", ")
+/// The columns to select from a type table `t`: ID, time, attributes.
+fn columns(t: &Type) -> String {
+    let mut columns = String::from("t.ocel_id, ");
+    columns += if t.timed { "t.ocel_time" } else { "NULL" };
+    for name in &t.attributes {
+        columns += ", t.";
+        columns += &quote(name);
+    }
+    columns
 }
 
-/// The ID and time of a type table's row.
-fn id_and_time<'r>(r: &'r Row<'_>) -> Result<(&'r str, &'r str)> {
-    let id = text(r.get_ref(0).map_err(syntax)?)?;
-    match r.get_ref(1).map_err(syntax)? {
-        time @ ValueRef::Text(_) => Ok((id, text(time)?)),
-        _ => Err(syntax(format!("{id:?}: ocel_time is not text"))),
-    }
+/// The SQL condition that a row of a type table `t` is for a record of the
+/// type `?1`. The key of the sorted table finds only text, whatever type the
+/// column has.
+fn is_record(base: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM sorted_{base} b \
+         WHERE b.ocel_type = ?1 AND b.ocel_id = CAST(t.ocel_id AS TEXT))"
+    )
 }
 
-/// Calls `f` for each non-empty attribute cell of a type table's row.
-fn cells(r: &Row<'_>, t: &Type, mut f: impl FnMut(&str, Raw<'_>) -> Result) -> Result {
-    for (i, name) in t.attributes.iter().enumerate() {
-        let value = match r.get_ref(i + 2).map_err(syntax)? {
-            ValueRef::Null => continue,
-            ValueRef::Integer(v) => Raw::Integer(v),
-            ValueRef::Real(v) => Raw::Float(v),
-            v @ ValueRef::Text(_) => Raw::Text(text(v)?),
-            ValueRef::Blob(_) => return Err(syntax(format!("{name:?}: a blob"))),
-        };
-        f(name, value)?;
-    }
-    Ok(())
+/// The position in the last column of an event's row.
+fn at(row: Option<&Row<'_>>, column: usize) -> Result<Option<i64>> {
+    row.map(|r| r.get(column)).transpose().map_err(syntax)
+}
+
+/// The first two cells of a row, which have to be text.
+fn both<'r>(row: &'r Row<'_>) -> Result<(&'r str, &'r str)> {
+    let cell = |i| text(row.get_ref(i).map_err(syntax)?);
+    Ok((cell(0)?, cell(1)?))
+}
+
+/// A record whose time cannot be read.
+fn no_time(id: &str) -> ImportError {
+    syntax(format!("{id:?}: ocel_time is not text"))
 }
 
 /// A text cell.

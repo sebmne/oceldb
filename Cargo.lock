@@ -430,6 +430,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-schema",
  "bytemuck",
+ "fallible-streaming-iterator",
  "memmap2",
  "quick-xml",
  "rapidhash",

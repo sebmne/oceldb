@@ -252,3 +252,22 @@ def test_the_type_hints_are_right(tmp_path):
         command = [sys.executable, "-m", *check]
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_an_importer_can_skip_what_is_invalid(tmp_path):
+    relationships = [{"objectId": "missing"}, {"objectId": "o1"}]
+    log = {
+        "eventTypes": [{"name": "pay"}],
+        "objectTypes": [{"name": "order"}],
+        "events": [
+            {"id": "e1", "type": "pay", "time": "2024-01-09", "relationships": relationships}
+        ],
+        "objects": [{"id": "o1", "type": "order"}],
+    }
+    path = tmp_path / "log.json"
+    path.write_text(json.dumps(log))
+    with pytest.raises(RejectedError):
+        OCEL.read(path)
+    ocel, report = OCEL.importer().skip_invalid(True).import_(path)
+    assert [link.object().id() for link in ocel.event("e1").links()] == ["o1"]
+    assert report.count("dangling-reference") == 1

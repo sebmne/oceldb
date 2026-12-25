@@ -36,6 +36,8 @@ struct Pass<'a> {
     spill: &'a mut Spill,
     /// Memory for one sorter.
     budget: usize,
+    /// Leave out dangling references and second event values.
+    skip_invalid: bool,
     /// What the passes found.
     found: Findings,
 }
@@ -51,6 +53,7 @@ impl Pass<'_> {
 pub(super) fn write(input: Input, dir: &Path) -> Result<Findings, BuildError> {
     let Input {
         memory,
+        skip_invalid,
         mut spill,
         heap,
         mut rows,
@@ -75,6 +78,7 @@ pub(super) fn write(input: Input, dir: &Path) -> Result<Findings, BuildError> {
         text: &text,
         spill: &mut spill,
         budget,
+        skip_invalid,
         found: Findings::default(),
     };
     let Rows {

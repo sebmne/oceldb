@@ -25,12 +25,13 @@ arrow-array = "60"
 arrow-buffer = "60"
 arrow-schema = "60"
 bytemuck = { version = "1.25.2", features = ["derive"] }
+fallible-streaming-iterator = { version = "0.1.9", optional = true }
 memmap2 = "0.9.12"
 rapidhash = "4.5.1"
 quick-xml = { version = "0.39.4", optional = true }
 rusqlite = { version = "0.32.1", features = ["bundled"], optional = true }
 serde = { version = "1.0.230", features = ["derive"], optional = true }
-serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"], optional = true }
 simdutf8 = "0.1.5"
 tempfile = "3.27.0"
 
@@ -44,7 +45,7 @@ json = ["dep:serde", "dep:serde_json"]
 # Import and export OCEL 2.0 XML.
 xml = ["dep:quick-xml"]
 # Import and export OCEL 2.0 SQLite (compiles SQLite in).
-sqlite = ["dep:rusqlite"]
+sqlite = ["dep:rusqlite", "dep:fallible-streaming-iterator"]
 
 [lints.rust]
 # Only store/mapped.rs may use unsafe (to map files).

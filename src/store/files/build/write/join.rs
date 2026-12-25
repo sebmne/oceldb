@@ -15,18 +15,14 @@ const ROWS: usize = 4096;
 
 /// Joins references, sorted by the hash of the ID they name, with an ID
 /// table sorted by hash. Calls `each` with every reference and the table
-/// row of its ID. IDs with equal hashes are told apart by their bytes.
-///
-/// # Errors
-///
-/// [`BuildError::UnknownId`] for a reference to an ID not in the table,
-/// and any error `each` returns.
+/// row of its ID, or `None` if the ID is not in the table. IDs with equal
+/// hashes are told apart by their bytes.
 pub(super) fn join<R: Row>(
     mut refs: Sorted<R>,
     id: fn(&R) -> Str,
     table: &Path,
     text: &Frozen,
-    mut each: impl FnMut(R, IdRow) -> Result<(), BuildError>,
+    mut each: impl FnMut(R, Option<IdRow>) -> Result<(), BuildError>,
 ) -> Result<(), BuildError> {
     let mut rows = Run::<IdRow>::open(table, ROWS)?;
     let mut peek = rows.next()?;
@@ -45,10 +41,7 @@ pub(super) fn join<R: Row>(
         }
         let name = text.bytes(s);
         // Almost always one ID with this hash; still compare the bytes.
-        match group.iter().find(|g| text.bytes(g.id) == name) {
-            Some(&row) => each(r, row)?,
-            None => return Err(BuildError::UnknownId(text.get(s))),
-        }
+        each(r, group.iter().find(|g| text.bytes(g.id) == name).copied())?;
     }
     Ok(())
 }

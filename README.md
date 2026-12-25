@@ -45,6 +45,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `OCEL::read` propagates import errors and discards warnings. To inspect
 warnings, use `let (ocel, report) = OCEL::importer().import("orders.json")?;`.
 
+An invalid file is rejected. `OCEL::importer().skip_invalid(true)` leaves out
+only the invalid parts, such as links to missing objects, and counts them in
+the report.
+
 ## Was the order paid when the item shipped?
 
 This example runs without an input file. The shipment links to an item.

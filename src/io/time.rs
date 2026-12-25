@@ -9,6 +9,9 @@
 //! 2022-01-09T15:00:00.123456789   any number of fraction digits
 //! ...Z  ...+01:00  ...+0100  ...+01  ... UTC   a zone
 //! +10000-01-01T00:00:00Z          an expanded year, beyond 0000 to 9999
+//!
+//! Sun Jan 09 2022 15:00:00 GMT+0100 (Central European Standard Time)
+//!                                 JavaScript's Date.toString()
 //! ```
 //!
 //! The parser assumes UTC when the zone is absent and truncates fractions
@@ -30,15 +33,20 @@ pub(super) struct Parsed {
 
 /// Parses a timestamp, or returns `None` if the text is not one.
 pub(super) fn parse(text: &str) -> Option<Parsed> {
+    match text.as_bytes().first()? {
+        b'A'..=b'Z' => javascript(text),
+        _ => iso(text),
+    }
+}
+
+/// Parses the forms of ISO 8601.
+fn iso(text: &str) -> Option<Parsed> {
     let mut s = Scanner(text.as_bytes());
     let year = s.year()?;
     s.byte(b'-')?;
     let month = s.digits(2)?;
     s.byte(b'-')?;
     let day = s.digits(2)?;
-    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
-        return None;
-    }
     let (mut hour, mut minute, mut second, mut micros, mut truncated) = (0, 0, 0, 0, false);
     if matches!(s.peek(), Some(b'T' | b't' | b' ')) && s.0.get(1).is_some_and(u8::is_ascii_digit) {
         s.0 = &s.0[1..];
@@ -53,22 +61,68 @@ pub(super) fn parse(text: &str) -> Option<Parsed> {
                 (micros, truncated) = s.fraction()?;
             }
         }
-        if hour > 23 || minute > 59 || second > 59 {
-            return None;
-        }
     }
     let (offset, zoned) = s.zone()?;
     if !s.0.is_empty() {
         return None;
     }
-    let seconds = days_from_civil(year, month, day) * 86_400
-        + i64::from(hour * 3600 + minute * 60 + second)
-        - offset;
+    let seconds = local_seconds((year, month, day), (hour, minute, second))? - offset;
     Some(Parsed {
         micros: i64::try_from(i128::from(seconds) * 1_000_000 + i128::from(micros)).ok()?,
         zoned,
         truncated,
     })
+}
+
+/// Parses what `Date.toString()` returns in JavaScript. Some published logs
+/// contain it. The name of the zone at the end depends on the language of
+/// the computer, but the offset before it says everything.
+fn javascript(text: &str) -> Option<Parsed> {
+    const DAYS: [&[u8]; 7] = [b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat", b"Sun"];
+    const MONTHS: [&[u8]; 12] = [
+        b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov",
+        b"Dec",
+    ];
+    let mut s = Scanner(text.as_bytes());
+    s.name(&DAYS)?;
+    s.byte(b' ')?;
+    let month = s.name(&MONTHS)? + 1;
+    s.byte(b' ')?;
+    let day = s.digits(2)?;
+    s.byte(b' ')?;
+    let year = s.year()?;
+    s.byte(b' ')?;
+    let hour = s.digits(2)?;
+    s.byte(b':')?;
+    let minute = s.digits(2)?;
+    s.byte(b':')?;
+    let second = s.digits(2)?;
+    s.name(&[b" GMT"])?;
+    let (zone, name) = s.0.split_at_checked(5)?;
+    if !name.is_empty() && !(name.starts_with(b" (") && name.ends_with(b")")) {
+        return None;
+    }
+    let (offset, zoned) = Scanner(zone).zone()?;
+    let seconds = local_seconds((year, month, day), (hour, minute, second))? - offset;
+    Some(Parsed {
+        micros: seconds.checked_mul(1_000_000)?,
+        zoned,
+        truncated: false,
+    })
+}
+
+/// Seconds from 1970 to a date and time of day in the same zone, or `None`
+/// if the calendar or the clock does not have them.
+fn local_seconds(
+    (year, month, day): (i64, u32, u32),
+    (hour, minute, second): (u32, u32, u32),
+) -> Option<i64> {
+    let date = (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day);
+    if !date || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let time = i64::from(hour * 3600 + minute * 60 + second);
+    Some(days_from_civil(year, month, day) * 86_400 + time)
 }
 
 /// Consumes an ASCII date or timestamp from left to right without allocating.
@@ -83,6 +137,13 @@ impl Scanner<'_> {
     /// Advances by one byte only on a match, leaving optional suffixes untouched.
     fn byte(&mut self, b: u8) -> Option<()> {
         (self.peek()? == b).then(|| self.0 = &self.0[1..])
+    }
+
+    /// Consumes one of these names and returns its index.
+    fn name(&mut self, names: &[&[u8]]) -> Option<u32> {
+        let i = names.iter().position(|name| self.0.starts_with(name))?;
+        self.0 = &self.0[names[i].len()..];
+        Some(i as u32)
     }
 
     /// Four digits, or a sign and four to six digits (ISO 8601's expanded

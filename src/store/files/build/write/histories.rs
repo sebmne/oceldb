@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use super::super::BuildError;
 use super::super::catalog::{Catalog, FieldDecls};
 use super::super::external::{Frozen, Run, Sorter};
-use super::super::findings::id_at;
+use super::super::findings::{Dangling, id_at};
 use super::super::rows::{Entry, ObjectValueIn, Span, Val};
 use super::Pass;
 use super::catalogs::mkdir;
@@ -92,6 +92,7 @@ fn resolve(
 ) -> Result<Sorter<Entry>, BuildError> {
     let text = pass.text;
     let mut entries = pass.sorter::<Entry>("h");
+    let mut dangling = Dangling::new(pass.skip_invalid);
     let spill = &mut *pass.spill;
     join(
         values.finish(spill)?,
@@ -100,6 +101,12 @@ fn resolve(
         text,
         |r, id| {
             let name = &names.names[r.name as usize];
+            let Some(id) = id else {
+                let object = text.get(r.object);
+                return dangling.add(r.seq, object.clone(), || {
+                    format!("value of object {object:?} for {name:?}")
+                });
+            };
             let decl = fields
                 .get(id.owner, name)
                 .ok_or_else(|| BuildError::UnknownField(name.clone()))?;
@@ -116,6 +123,7 @@ fn resolve(
             Ok(entries.push(row, spill)?)
         },
     )?;
+    dangling.report(&mut pass.found.dangling);
     Ok(entries)
 }
 
