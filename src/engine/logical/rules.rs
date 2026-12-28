@@ -29,8 +29,7 @@ pub(super) fn cheap_first(steps: &mut [Step<'_>]) {
 fn is_costly(test: &Test<'_>) -> bool {
     match test {
         Test::Compare(_) => false,
-        Test::Any(..) | Test::Count { .. } => true,
-        Test::Next(trace, test) => !trace.is_empty() || is_costly(test),
+        Test::Any(..) | Test::Count { .. } | Test::With(..) => true,
         Test::Combine(_, parts) => parts.iter().any(is_costly),
         Test::Not(test) => is_costly(test),
     }

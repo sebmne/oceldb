@@ -7,7 +7,20 @@ runs once at that time, and never while the query runs.
 from .._oceldb import Condition, Scalar, Scope
 from . import binding, field
 from ._property import Values
-from ._steps import EventSteps, LinkSteps, ObjectSteps, PairSteps, RelationSteps, Steps, Traces
+from ._steps import (
+    EventSteps,
+    LinkSteps,
+    ObjectSteps,
+    PairSteps,
+    RelationSteps,
+    SingleEvent,
+    SingleLink,
+    SingleObject,
+    SinglePair,
+    SingleRelation,
+    Steps,
+    Traces,
+)
 
 __all__ = [
     "Condition",
@@ -18,6 +31,11 @@ __all__ = [
     "RelationSteps",
     "Scalar",
     "Scope",
+    "SingleEvent",
+    "SingleLink",
+    "SingleObject",
+    "SinglePair",
+    "SingleRelation",
     "Steps",
     "Traces",
     "Values",

@@ -255,6 +255,38 @@ def test_the_type_hints_are_right(tmp_path):
         assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_a_type_checker_tells_single_records_from_several(tmp_path):
+    # A strict check also reports each `ignore` of a line without a mistake.
+    (tmp_path / "queries.py").write_text("""
+from oceldb import OCEL, Filter, Query
+from oceldb.expr import EventSteps, ObjectSteps, Scope, SingleEvent, SingleObject
+
+def is_paid(o: SingleObject) -> EventSteps[Scope]:
+    last: SingleEvent = o.trace().last()
+    return last.with_activity("pay")
+
+ocel = OCEL.builder().build()
+events, objects = Query(ocel).events(), Query(ocel).objects()
+paid: ObjectSteps[OCEL] = objects.with_(is_paid)
+objects.filter(lambda o: (o.otype() != "order") | (o.trace().last().activity() == "pay"))
+objects.filter(lambda o: o.trace().filter(lambda e: e.id() != "e1").nth(1).exists())
+events.links().filter(lambda l: l.object().value_at("price", l.event().time()) > 1)
+objects.traces().pairs().filter(lambda p: p.target().time() > p.source().time())
+Filter(ocel).keep(lambda log: log.objects().filter(lambda o: o.trace().first().id() == "e1"))
+
+objects.filter(lambda o: o.events().activity() == "pay")  # type: ignore[attr-defined]
+objects.filter(lambda o: o.trace().last().objects().id() == "o1")  # type: ignore[attr-defined]
+objects.traces().last().activity()  # type: ignore[attr-defined]
+objects.trace()  # type: ignore[attr-defined]
+objects.with_(lambda o: o.traces().last())  # type: ignore[attr-defined]
+events.links().object()  # type: ignore[attr-defined]
+events.links().with_(lambda l: l.objects())  # type: ignore[attr-defined]
+""")
+    command = [sys.executable, "-m", "mypy", "--strict", "queries.py"]
+    result = subprocess.run(command, capture_output=True, text=True, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_an_importer_can_skip_what_is_invalid(tmp_path):
     relationships = [{"objectId": "missing"}, {"objectId": "o1"}]
     log = {

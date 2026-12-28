@@ -3,15 +3,15 @@
 //!
 //! All errors arise here, before any record is read.
 
+use std::ptr;
+
 use super::constants::Constants;
 use super::rules::{cheap_first, split_and};
-use super::{
-    Chain, Column, Comparison, Declarations, Part, Plan, Record, Side, Step, Table, Test, Trace,
-};
+use super::{Chain, Column, Comparison, Declarations, Part, Plan, Record, Side, Step, Test, Trace};
 use crate::engine::PlanError;
 use crate::expr::language::{
-    self, Connective, End, Field, Included, Kind, Literal, Operand, Owner, Path, Place, Property,
-    Scope, Step as Written, Turn,
+    self, End, Field, Included, Kind, Literal, Operand, Owner, Path, Place, Property, Scope,
+    Step as Written, Turn,
 };
 use crate::store::{EventFieldRow, Fields, ObjectFieldRow, Row, Rows, Store};
 use crate::{DataType, Value};
@@ -31,18 +31,20 @@ struct Context<'a> {
 #[derive(Clone)]
 struct Level<'a> {
     name: Name<'a>,
-    table: Table,
     /// If the record is a pair, the trace that it is from.
     trace: Option<&'a language::Trace>,
 }
 
-/// How a condition refers to a record.
+/// How a condition refers to a record, or to a value of an attribute.
 #[derive(Clone)]
 enum Name<'a> {
     Tested(&'a Scope),
-    /// The second event of the pair under test in this scope.
-    Target(&'a Scope),
-    Bound(&'a str),
+    /// The value of this type under test in this scope.
+    Value(&'a Scope, DataType),
+    /// The record that a path from the one under test leads to. It has no other
+    /// name than the place where the condition mentions it.
+    Found(&'a Owner),
+    Bound(&'a str, Kind),
     /// Only the plan itself uses the record.
     Hidden,
 }
@@ -108,11 +110,11 @@ impl<'a> Plan<'a> {
             // The second event of a pair becomes a record of its own.
             if let Some(trace) = reached.trace {
                 if parts.last().is_some_and(|part| part.name.is_none()) {
-                    context = context.hidden(Kind::Link)?;
+                    context = context.with(Name::Hidden, None)?;
                 }
                 let (start, steps) = (Kind::Pair, context.to_target(trace)?.into());
                 chains.push((from, Chain { start, steps }));
-                context = context.hidden(Kind::Event)?;
+                context = context.with(Name::Hidden, None)?;
             }
         }
         Ok(Self { chains, parts })
@@ -127,39 +129,28 @@ impl<'a> Context<'a> {
 
     /// Enters a condition for records that a path has reached.
     fn tested(&self, scope: &'a Scope, reached: Reached<'a>) -> Result<Self, PlanError> {
-        self.with(Name::Tested(scope), reached)
-    }
-
-    /// Adds a record that no condition refers to.
-    fn hidden(&self, kind: Kind) -> Result<Self, PlanError> {
-        self.with(Name::Hidden, kind.into())
+        self.with(Name::Tested(scope), reached.trace)
     }
 
     /// Makes a record readable for all that follows on the main path.
     fn bind(&self, name: &'a str, reached: Reached<'a>) -> Result<Self, PlanError> {
-        let is_used = |level: &Level<'_>| matches!(level.name, Name::Bound(n) if n == name);
+        let is_used = |level: &Level<'_>| matches!(level.name, Name::Bound(n, _) if n == name);
         let reason = match name {
             "" => "a bound record needs a name that is not empty".into(),
             _ if name.contains('.') => format!("the name {name:?} contains a dot"),
             _ if self.levels.iter().any(is_used) => format!("two records are bound as {name:?}"),
-            _ => return self.with(Name::Bound(name), reached),
+            _ => return self.with(Name::Bound(name, reached.kind), reached.trace),
         };
         Err(PlanError::Invalid(reason))
     }
 
-    fn with(&self, name: Name<'a>, reached: Reached<'a>) -> Result<Self, PlanError> {
-        let Reached { kind, trace } = reached;
-        let table = Table::Records(kind);
-        self.within(Level { name, table, trace })
-    }
-
-    fn within(&self, level: Level<'a>) -> Result<Self, PlanError> {
+    fn with(&self, name: Name<'a>, trace: Option<&'a language::Trace>) -> Result<Self, PlanError> {
         if self.levels.len() == MAX_DEPTH {
             let reason = format!("more than {MAX_DEPTH} nested filters and bound records");
             return Err(PlanError::Invalid(reason));
         }
         let mut inner = self.clone();
-        inner.levels.push(level);
+        inner.levels.push(Level { name, trace });
         Ok(inner)
     }
 
@@ -210,13 +201,16 @@ impl<'a> Context<'a> {
                 Literal::String(value) => Value::String(value),
                 Literal::Time(value) => Value::Time(*value),
             }),
+            Operand::Tested(scope) => {
+                let mut levels = (0..).zip(self.levels.iter().rev());
+                let found = levels.find_map(|(depth, level)| match level.name {
+                    Name::Value(s, data_type) if s == scope => Some(Side::Tested(depth, data_type)),
+                    _ => None,
+                });
+                found.ok_or_else(not_around)?
+            }
             Operand::Property(owner, property) => {
-                let record = self.record(owner)?;
-                let table = match record.end {
-                    Some(end) => Table::Records(end.kind()),
-                    None => self.level(record.depth).table,
-                };
-                Side::Property(record, table, *property)
+                Side::Property(self.record(owner)?, owner.kind(), *property)
             }
             Operand::Value(owner, field) => {
                 let record = self.record(owner)?;
@@ -255,29 +249,37 @@ impl<'a> Context<'a> {
 
     /// The record that a property belongs to.
     fn record(&self, owner: &Owner) -> Result<Record, PlanError> {
+        let known = self.known(owner)?;
+        Ok(known.expect("`test` comes after the records that it reads"))
+    }
+
+    /// The same, or `None` if a path still has to find the record.
+    fn known(&self, owner: &Owner) -> Result<Option<Record>, PlanError> {
         let (depth, end) = match owner {
-            Owner::Tested(scope) => (self.depth(scope)?, None),
-            Owner::End(scope, end) => (self.depth(scope)?, Some(*end)),
-            Owner::At(scope, Place::Object) => (self.depth(scope)?, Some(End::Object)),
-            Owner::At(scope, Place::Source) => (self.depth(scope)?, Some(End::Event)),
-            Owner::At(scope, Place::Target) => {
-                let is_it = |name: &Name<'_>| matches!(name, Name::Target(s) if *s == scope);
-                (self.find(is_it).ok_or_else(not_around)?, None)
+            Owner::Tested(scope, path) => {
+                let depth = self.depth(scope)?;
+                match path.steps[..] {
+                    [] => (depth, None),
+                    [Written::Image(end)] => (depth, Some(end)),
+                    [Written::At(Place::Object)] => (depth, Some(End::Object)),
+                    [Written::At(Place::Source)] => (depth, Some(End::Event)),
+                    _ => {
+                        let is_it =
+                            |name: &Name<'_>| matches!(name, Name::Found(o) if ptr::eq(*o, owner));
+                        return Ok(self.find(is_it).map(|depth| Record { depth, end: None }));
+                    }
+                }
             }
             Owner::Bound(name, kind) => {
-                let is_it = |n: &Name<'_>| matches!(n, Name::Bound(n) if n == name);
-                let depth = self.find(is_it).filter(|&depth| {
-                    let table = &self.level(depth).table;
-                    matches!(table, Table::Records(k) if k == kind)
-                });
-                let depth = depth.ok_or_else(|| {
+                let is_it = |n: &Name<'_>| matches!(n, Name::Bound(n, k) if n == name && k == kind);
+                let depth = self.find(is_it).ok_or_else(|| {
                     let reason = format!("no {kind} was bound as {name:?} before it is read");
                     PlanError::Invalid(reason)
                 });
                 (depth?, None)
             }
         };
-        Ok(Record { depth, end })
+        Ok(Some(Record { depth, end }))
     }
 
     /// The depth of the record under test in this scope.
@@ -318,12 +320,7 @@ impl<'a> Context<'a> {
                     steps.extend(self.to_target(trace)?);
                 }
                 Written::Keep(scope, test) => {
-                    let inner = self.tested(scope, reached)?;
-                    let mut tests = Vec::new();
-                    match reached.trace {
-                        None => split_and(inner.test(test)?, &mut tests),
-                        Some(trace) => tests = inner.tests_of_pair(scope, test, trace)?,
-                    }
+                    let tests = self.tests(scope, test, reached)?;
                     steps.extend(tests.into_iter().map(Step::Keep));
                 }
                 Written::Repeat(repeat) => {
@@ -343,12 +340,21 @@ impl<'a> Context<'a> {
         Ok(Chain { start, steps })
     }
 
+    /// The way along a path from the record under test in this scope.
+    fn way(&self, scope: &Scope, path: &'a Path) -> Result<(usize, Chain<'a>), PlanError> {
+        let depth = self.depth(scope)?;
+        let start = Reached {
+            kind: path.start,
+            trace: self.level(depth).trace,
+        };
+        Ok((depth, self.chain(start, &path.steps)?))
+    }
+
     /// The conditions for the events of a trace.
     fn trace(&self, trace: &'a language::Trace) -> Result<Trace<'a>, PlanError> {
         let mut tests = Vec::new();
         for (scope, test) in &trace.0 {
-            let event = self.tested(scope, Kind::Event.into())?;
-            split_and(event.test(test)?, &mut tests);
+            tests.extend(self.tests(scope, test, Kind::Event.into())?);
         }
         Ok(tests)
     }
@@ -359,31 +365,27 @@ impl<'a> Context<'a> {
         Ok([next, Step::To(End::Event)])
     }
 
-    /// The conditions of a pair. The log only knows its first event, so those
-    /// that compare the second one have to find it.
-    fn tests_of_pair(
+    /// The parts of a condition for records that a path has reached.
+    fn tests(
         &self,
         scope: &'a Scope,
         test: &'a language::Test,
-        trace: &'a language::Trace,
+        reached: Reached<'a>,
     ) -> Result<Vec<Test<'a>>, PlanError> {
-        let parts = match test {
-            language::Test::Combine(Connective::And, parts) => parts,
-            test => std::slice::from_ref(test),
-        };
-        let with_target = self.with(Name::Target(scope), Kind::Event.into())?;
-        // Only a condition that does not compare it fits without it.
-        let tests = parts.iter().map(|part| match self.test(part) {
-            Ok(test) => Ok(test),
-            Err(_) => {
-                let test = with_target.test(part)?;
-                Ok(Test::Next(self.trace(trace)?, Box::new(test)))
-            }
-        });
-        tests.collect()
+        let mut tests = Vec::new();
+        split_and(self.tested(scope, reached)?.test(test)?, &mut tests);
+        Ok(tests)
     }
 
     fn test(&self, test: &'a language::Test) -> Result<Test<'a>, PlanError> {
+        // Each part finds the records that it reads, and no part needs those of
+        // another one.
+        let has_parts = matches!(test, language::Test::Not(_) | language::Test::Combine(..));
+        if !has_parts && let Some(owner @ Owner::Tested(scope, path)) = self.not_found(test) {
+            let (depth, chain) = self.way(scope, path)?;
+            let inner = self.with(Name::Found(owner), None)?;
+            return Ok(Test::With(depth, chain, Box::new(inner.test(test)?)));
+        }
         Ok(match test {
             language::Test::Not(test) => Test::Not(Box::new(self.test(test)?)),
             language::Test::Combine(connective, parts) => {
@@ -392,23 +394,14 @@ impl<'a> Context<'a> {
             }
             language::Test::Any(owner, field, scope, test) => {
                 let (record, fields) = (self.record(owner)?, self.object_fields(field)?);
-                let value = Level {
-                    name: Name::Tested(scope),
-                    table: Table::Values(fields.data_type),
-                    trace: None,
-                };
-                let test = self.within(value)?.test(test)?;
-                Test::Any(record, fields, Box::new(test))
+                let value = self.with(Name::Value(scope, fields.data_type), None)?;
+                Test::Any(record, fields, Box::new(value.test(test)?))
             }
             language::Test::Count(scope, path, min, max) => {
-                let depth = self.depth(scope)?;
-                let start = Reached {
-                    kind: path.start,
-                    trace: self.level(depth).trace,
-                };
+                let (depth, chain) = self.way(scope, path)?;
                 Test::Count {
                     depth,
-                    chain: self.chain(start, &path.steps)?,
+                    chain,
                     min: *min,
                     max: *max,
                 }
@@ -426,6 +419,17 @@ impl<'a> Context<'a> {
         })
     }
 
+    /// The first record that a test reads and that a path still has to find.
+    fn not_found(&self, test: &'a language::Test) -> Option<&'a Owner> {
+        let mut first = None;
+        test.owners(&mut |owner| {
+            if first.is_none() && matches!(self.known(owner), Ok(None)) {
+                first = Some(owner);
+            }
+        });
+        first
+    }
+
     fn one_of(&self, value: &'a Operand, others: &'a [Operand]) -> Result<Test<'a>, PlanError> {
         let names = others.iter().map(|other| match other {
             Operand::Literal(Literal::String(name)) => Some(name.as_str()),
@@ -433,7 +437,7 @@ impl<'a> Context<'a> {
         });
         if let Operand::Property(owner, property) = value
             && !others.is_empty()
-            && !matches!(property, Property::Time | Property::Value)
+            && !matches!(property, Property::Time)
             && let Some(names) = names.collect::<Option<Vec<_>>>()
         {
             return self.named(owner, *property, &names);
@@ -456,27 +460,10 @@ impl<'a> Context<'a> {
         Ok(Test::Compare(Comparison::In(value, constants, others)))
     }
 
-    /// Whether a record has one of these names. If it only belongs to the one
+    /// Whether a record has one of these names. If it is at the end of the one
     /// under test, this is a path, which the plan can follow in both directions.
-    fn named(&self, owner: &Owner, of: Property, names: &[&str]) -> Result<Test<'a>, PlanError> {
-        let (depth, mut way) = match owner {
-            Owner::At(scope, Place::Target) => {
-                let depth = self.depth(scope)?;
-                let trace = self.level(depth).trace.expect("only pairs have a target");
-                (depth, Vec::from(self.to_target(trace)?))
-            }
-            owner => {
-                let Record { depth, end } = self.record(owner)?;
-                (depth, end.map(Step::To).into_iter().collect())
-            }
-        };
-        let Table::Records(start) = self.level(depth).table else {
-            unreachable!("a value has no name")
-        };
-        let kind = match way.last() {
-            Some(Step::To(end)) => end.kind(),
-            _ => start,
-        };
+    fn named(&self, owner: &'a Owner, of: Property, names: &[&str]) -> Result<Test<'a>, PlanError> {
+        let (kind, Record { depth, end }) = (owner.kind(), self.record(owner)?);
         let found = self.positions(of, kind, names)?;
         let is_it = |depth| {
             Test::Compare(match of {
@@ -484,11 +471,13 @@ impl<'a> Context<'a> {
                 _ => Comparison::Has(depth, kind, found),
             })
         };
-        if way.is_empty() {
-            return Ok(is_it(depth));
-        }
-        way.push(Step::Keep(is_it(0)));
-        Ok(exists(depth, start, way))
+        Ok(match end {
+            None => is_it(depth),
+            Some(end) => {
+                let (start, steps) = (end.edge(), vec![Step::To(end)]);
+                Test::With(depth, Chain { start, steps }, Box::new(is_it(0)))
+            }
+        })
     }
 
     /// The rows with these names, in order. Only an unknown activity or
@@ -529,16 +518,6 @@ impl<'a> Context<'a> {
     }
 }
 
-/// Whether the way from the record at this depth leads anywhere.
-fn exists<'a>(depth: usize, start: Kind, steps: Vec<Step<'a>>) -> Test<'a> {
-    Test::Count {
-        depth,
-        chain: Chain { start, steps },
-        min: 1,
-        max: usize::MAX,
-    }
-}
-
 // Rust cannot compare values of different types, but Python can write it.
 impl Side<'_> {
     fn data_type(&self) -> DataType {
@@ -549,7 +528,7 @@ impl Side<'_> {
             Self::Value(Value::String(_)) => DataType::String,
             Self::Value(Value::Time(_)) => DataType::Time,
             Self::Property(_, _, Property::Time) | Self::Shifted(..) => DataType::Time,
-            Self::Property(_, Table::Values(data_type), _) => *data_type,
+            Self::Tested(_, data_type) => *data_type,
             Self::Property(..) => DataType::String,
             Self::Event(_, fields) => fields.data_type,
             Self::Object(_, fields, _) => fields.data_type,

@@ -210,17 +210,6 @@ impl Path {
             .find_map(Step::end)
             .unwrap_or(self.start)
     }
-
-    /// The record at the end, if the path starts at the one under test and
-    /// still leads to a single record.
-    pub fn owner(&self, scope: Scope) -> Option<Owner> {
-        match self.steps[..] {
-            [] => Some(Owner::Tested(scope)),
-            [Step::Image(end)] => Some(Owner::End(scope, end)),
-            [Step::At(place)] => Some(Owner::At(scope, place)),
-            _ => None,
-        }
-    }
 }
 
 impl Step {
@@ -273,7 +262,8 @@ pub enum Test {
     /// The path from the record of this scope reaches a number of distinct
     /// records in this range.
     Count(Scope, Path, usize, usize),
-    /// The test is true for any value that the attribute ever had.
+    /// The test is true for any value that the attribute ever had. It is under
+    /// test in this scope.
     Any(Owner, Field, Scope, Box<Test>),
     /// All of these, or at least one of them.
     Combine(Connective, Vec<Test>),
@@ -290,6 +280,8 @@ pub enum Connective {
 #[derive(Clone, Debug)]
 pub enum Operand {
     Literal(Literal),
+    /// The value under test in this scope, see [`Test::Any`].
+    Tested(Scope),
     Property(Owner, Property),
     /// An attribute of an event.
     Value(Owner, Field),
@@ -297,6 +289,16 @@ pub enum Operand {
     ValueAt(Owner, Field, Box<Operand>),
     /// A time moved by a number of microseconds.
     Shifted(Box<Operand>, i64),
+}
+
+impl Operand {
+    /// The time moved by a number of microseconds. Several shifts become one.
+    pub fn shifted(self, by: i64) -> Self {
+        match self {
+            Self::Shifted(time, first) => Self::Shifted(time, first.saturating_add(by)),
+            time => Self::Shifted(Box::new(time), by),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -311,14 +313,21 @@ pub enum Literal {
 /// The record whose property is read.
 #[derive(Clone, Debug)]
 pub enum Owner {
-    /// The record under test in this scope.
-    Tested(Scope),
-    /// The record at one end of the link or relation under test in this scope.
-    End(Scope, End),
-    /// A record of the pair under test in this scope.
-    At(Scope, Place),
+    /// The record at the end of a path from the one under test in this scope.
+    /// Each step leads from a record to at most one other. If there is none,
+    /// its properties are undefined.
+    Tested(Scope, Path),
     /// The record of this kind that `bind` kept under this name.
     Bound(String, Kind),
+}
+
+impl Owner {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Tested(_, path) => path.end(),
+            Self::Bound(_, kind) => *kind,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -328,8 +337,6 @@ pub enum Property {
     OType,
     Time,
     Qualifier,
-    /// The value itself, if the values of an attribute are tested.
-    Value,
 }
 
 /// An attribute, by name and type.
@@ -340,6 +347,72 @@ pub struct Field {
     pub data_type: Option<DataType>,
     /// Whether to skip declarations of other types instead of reporting them.
     pub typed: bool,
+}
+
+// The records whose properties a condition reads, also those that its paths
+// read on their way. One at the end of a path comes after those that this path
+// reads itself.
+
+impl Test {
+    pub fn owners<'t>(&'t self, visit: &mut dyn FnMut(&'t Owner)) {
+        match self {
+            Self::In(value, others) => {
+                value.owners(visit);
+                others.iter().for_each(|other| other.owners(visit));
+            }
+            Self::Less(a, b) | Self::LessOrEqual(a, b) => {
+                a.owners(visit);
+                b.owners(visit);
+            }
+            Self::IsNull(value) => value.owners(visit),
+            Self::Count(_, path, ..) => path.owners(visit),
+            Self::Any(owner, _, _, test) => {
+                owner.owners(visit);
+                test.owners(visit);
+            }
+            Self::Combine(_, parts) => parts.iter().for_each(|part| part.owners(visit)),
+            Self::Not(test) => test.owners(visit),
+        }
+    }
+}
+
+impl Operand {
+    fn owners<'t>(&'t self, visit: &mut dyn FnMut(&'t Owner)) {
+        match self {
+            Self::Literal(_) | Self::Tested(_) => {}
+            Self::Property(owner, _) | Self::Value(owner, _) => owner.owners(visit),
+            Self::ValueAt(owner, _, time) => {
+                owner.owners(visit);
+                time.owners(visit);
+            }
+            Self::Shifted(time, _) => time.owners(visit),
+        }
+    }
+}
+
+impl Owner {
+    fn owners<'t>(&'t self, visit: &mut dyn FnMut(&'t Owner)) {
+        if let Self::Tested(_, path) = self {
+            path.owners(visit);
+        }
+        visit(self);
+    }
+}
+
+impl Path {
+    fn owners<'t>(&'t self, visit: &mut dyn FnMut(&'t Owner)) {
+        for step in &self.steps {
+            match step {
+                Step::Nth(_, trace) | Step::Last(trace) | Step::Pairs(trace) => {
+                    trace.0.iter().for_each(|(_, test)| test.owners(visit));
+                }
+                Step::Keep(_, test) => test.owners(visit),
+                Step::Repeat(repeat) => repeat.path.owners(visit),
+                Step::Preimage(_) | Step::Image(_) | Step::Turn(_) | Step::At(_) => {}
+                Step::Bind(_) => unreachable!("a condition binds no record"),
+            }
+        }
+    }
 }
 
 /// A name for the current record, and what to include in the result.

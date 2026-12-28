@@ -11,7 +11,7 @@ from .expr._steps import Left, Steps
 
 __all__ = ["Filter", "Left"]
 
-Rule: TypeAlias = Callable[[Left], Steps[Left, Any, Any]]
+Rule: TypeAlias = Callable[[Left], Steps[Left, Any, Any, Any]]
 
 
 class Filter:

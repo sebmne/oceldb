@@ -98,6 +98,11 @@ rows = (
 )
 ```
 
+Only a single record has properties, such as the tested one, the `object()` of a
+tested link or the last event of a tested object. `o.events()` leads to several
+events, so `o.events().activity()` is an error, which mypy and other type checkers
+find as well. Use `o.events().with_activity(...)` or another filter there.
+
 `traces()` stands for the events of each object in the order of the log. A single
 object, such as the tested `o` of a condition, has a `trace()` instead. `first()`,
 `last()` and `nth(n)` select one event of each trace, and `pairs()` all events
@@ -111,6 +116,9 @@ from datetime import timedelta
 # Orders that were paid directly after the confirmation, or at any time after it.
 orders.filter(lambda o: o.directly_follows("confirm", "pay"))
 orders.filter(lambda o: o.eventually_follows("confirm", "pay"))
+
+# Orders that end with a payment. Without any event, this is neither true nor false.
+orders.filter(lambda o: o.trace().last().activity() == "pay")
 
 # Steps of an order that took more than two days.
 slow = orders.traces().pairs().filter(
@@ -197,6 +205,7 @@ Records can be added in any order, also in a loop with one call per line.
 | `DataType`, `Issue` | Their names as `str`, such as `"float"` |
 | `Values` | A `dict` from field name to value |
 | `Links`, `Trace`, `Relations`, `Fields`, `History` | A `list` |
+| `Steps<O, EventVar>` | `SingleEvent` for a single record, `EventSteps` for several, and so on |
 | `eq`, `ne`, `lt`, `le`, `gt`, `ge` in conditions | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | `and`, `or`, `!` in conditions | `&`, `\|`, `~` |
 | `with` | `with_`, as `with` is a keyword |

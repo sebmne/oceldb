@@ -92,24 +92,49 @@ pub(super) fn log(r: &mut Random) -> OCEL {
 
 const PLACES: [Place; 3] = [Place::Object, Place::Source, Place::Target];
 
-/// The records that belong to the tested one and can be read as well.
-fn members(scope: &Scope, kind: Kind) -> Around {
-    let ends = |ends: [End; 2]| {
-        let owner = |end| (Owner::End(scope.clone(), end), end.kind());
-        ends.map(owner).to_vec()
-    };
-    match kind {
+/// The records that can be read, from the innermost to the outermost. Those that
+/// belong to a tested one come after it.
+pub(super) type Around = Vec<(Owner, Kind)>;
+
+/// Adds a tested record, and the single records that a path leads to from there.
+fn inside(r: &mut Random, scope: &Scope, kind: Kind, around: &Around, depth: u64) -> Around {
+    let tested = Path::new(kind);
+    let ends = match kind {
         Kind::Event | Kind::Object => vec![],
-        Kind::Link => ends([End::Event, End::Object]),
-        Kind::Relation => ends([End::Source, End::Target]),
-        Kind::Pair => PLACES
-            .map(|place| (Owner::At(scope.clone(), place), place.kind()))
-            .to_vec(),
+        Kind::Link => [End::Event, End::Object].map(Step::Image).to_vec(),
+        Kind::Relation => [End::Source, End::Target].map(Step::Image).to_vec(),
+        Kind::Pair => PLACES.map(Step::At).to_vec(),
+    };
+    let mut paths = vec![tested.clone()];
+    paths.extend(ends.into_iter().map(|end| tested.then(end)));
+    for path in paths.clone() {
+        if path.end() == Kind::Object && r.below(2) == 0 {
+            let trace = trace(r, around, depth.saturating_sub(1));
+            paths.push(path.then(one_of(r, trace)));
+        }
+    }
+    let owner = |path: Path| (path.end(), Owner::Tested(scope.clone(), path));
+    let single = paths.into_iter().map(owner);
+    let mut inside: Around = single.map(|(kind, owner)| (owner, kind)).collect();
+    inside.extend_from_slice(around);
+    inside
+}
+
+/// The step to a single event of a trace.
+fn one_of(r: &mut Random, trace: Trace) -> Step {
+    match r.below(2) {
+        0 => Step::Nth(r.below(3) as usize, trace),
+        _ => Step::Last(trace),
     }
 }
 
-/// The records that can be read, from the innermost to the outermost.
-pub(super) type Around = Vec<(Owner, Kind)>;
+/// The scope of a tested record, unless this is one that belongs to it.
+fn tested(owner: &Owner) -> Option<&Scope> {
+    match owner {
+        Owner::Tested(scope, path) if path.steps.is_empty() => Some(scope),
+        _ => None,
+    }
+}
 
 fn text(s: &str) -> Operand {
     Operand::Literal(Literal::String(s.into()))
@@ -155,12 +180,15 @@ fn test(r: &mut Random, around: &Around, depth: u64) -> Test {
     } else {
         around[0].clone()
     };
-    let (owner, kind) = match owner {
-        Owner::Tested(scope) if kind == Kind::Pair => r.pick(&members(&scope, kind)),
-        Owner::Tested(scope) if matches!(kind, Kind::Link | Kind::Relation) && r.below(2) == 0 => {
-            r.pick(&members(&scope, kind))
-        }
-        owner => (owner, kind),
+    let mut members = around.clone();
+    members.retain(|(other, _)| match (tested(&owner), other) {
+        (Some(scope), Owner::Tested(s, path)) => s == scope && !path.steps.is_empty(),
+        _ => false,
+    });
+    // A pair has no properties of its own.
+    let (owner, kind) = match kind == Kind::Pair || r.below(2) == 0 {
+        true if !members.is_empty() => r.pick(&members),
+        _ => (owner, kind),
     };
     match r.below(if depth == 0 { 6 } else { 14 }) {
         0 | 1 => {
@@ -206,9 +234,12 @@ fn test(r: &mut Random, around: &Around, depth: u64) -> Test {
         5 => match kind {
             Kind::Object => {
                 let scope = Scope::new();
-                let value = Operand::Property(Owner::Tested(scope.clone()), Property::Value);
+                let value = Operand::Tested(scope.clone());
                 let test = Test::Less(value, number(r, around));
                 Test::Any(owner, field("p"), scope, Box::new(test))
+            }
+            Kind::Event if r.below(4) == 0 => {
+                Test::IsNull(Operand::Property(owner, Property::Activity))
             }
             Kind::Event => Test::IsNull(Operand::Value(owner, field("n"))),
             _ => Test::IsNull(Operand::Property(owner, Property::Qualifier)),
@@ -226,10 +257,7 @@ fn test(r: &mut Random, around: &Around, depth: u64) -> Test {
         _ => {
             let tested: Vec<_> = around
                 .iter()
-                .filter_map(|(owner, kind)| match owner {
-                    Owner::Tested(scope) => Some((scope.clone(), *kind)),
-                    _ => None,
-                })
+                .filter_map(|(owner, kind)| Some((tested(owner)?.clone(), *kind)))
                 .collect();
             let (scope, kind) = if r.below(5) == 0 {
                 r.pick(&tested)
@@ -284,8 +312,7 @@ pub(super) fn path(r: &mut Random, start: Kind, around: &Around, depth: u64, bin
             }
             3 if kind == Kind::Object && depth > 0 => {
                 let start = Scope::new();
-                let mut inside = around.clone();
-                inside.insert(0, (Owner::Tested(start.clone()), Kind::Object));
+                let inside = inside(r, &start, Kind::Object, &around, depth);
                 let mut inner = step(r, Path::new(Kind::Object), Kind::Object, &inside, depth);
                 while inner.end() != Kind::Object {
                     let kind = inner.end();
@@ -310,9 +337,7 @@ pub(super) fn path(r: &mut Random, start: Kind, around: &Around, depth: u64, bin
 
 pub(super) fn keep(r: &mut Random, path: Path, around: &Around, depth: u64) -> Path {
     let scope = Scope::new();
-    let mut inside = vec![(Owner::Tested(scope.clone()), path.end())];
-    inside.extend(members(&scope, path.end()));
-    inside.extend_from_slice(around);
+    let inside = inside(r, &scope, path.end(), around, depth);
     let test = test(r, &inside, depth);
     path.then(Step::Keep(scope, Arc::new(test)))
 }
@@ -321,8 +346,7 @@ pub(super) fn keep(r: &mut Random, path: Path, around: &Around, depth: u64) -> P
 fn trace(r: &mut Random, around: &Around, depth: u64) -> Trace {
     let filters = (0..r.below(3)).map(|_| {
         let scope = Scope::new();
-        let mut inside = vec![(Owner::Tested(scope.clone()), Kind::Event)];
-        inside.extend_from_slice(around);
+        let inside = inside(r, &scope, Kind::Event, around, depth);
         let test = match r.below(2) {
             0 => test(r, &inside, depth.saturating_sub(1)),
             // Cuts off one end.
@@ -344,10 +368,9 @@ fn trace(r: &mut Random, around: &Around, depth: u64) -> Trace {
 
 fn step(r: &mut Random, path: Path, kind: Kind, around: &Around, depth: u64) -> Path {
     if kind == Kind::Object && r.below(3) == 0 {
-        let (n, trace) = (r.below(3) as usize, trace(r, around, depth));
-        return path.then(match r.below(4) {
-            0 => Step::Nth(n, trace),
-            1 => Step::Last(trace),
+        let trace = trace(r, around, depth);
+        return path.then(match r.below(2) {
+            0 => one_of(r, trace),
             _ => Step::Pairs(trace),
         });
     }

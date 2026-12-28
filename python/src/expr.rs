@@ -59,27 +59,24 @@ fn field((name, data_type): Selector) -> PyResult<Field> {
     })
 }
 
-/// The single record that a path from the tested one leads to.
+/// The record whose property is read.
 #[pyclass(frozen, from_py_object, module = "oceldb._oceldb")]
 #[derive(Clone)]
 pub(crate) struct Owner(plain::Owner);
 
-/// Whose property is read: a single record, the tested value of an attribute,
-/// or the name and the kind of a record that `bind` kept.
-#[derive(FromPyObject)]
-pub(crate) enum Whose {
-    Record(Owner),
-    Value(Scope),
-    Bound(String, String),
-}
+#[pymethods]
+impl Owner {
+    /// The record at the end of a path from the tested one. Each step has to
+    /// lead to at most one record.
+    #[staticmethod]
+    fn tested(scope: Scope, path: Path) -> Self {
+        Self(plain::Owner::Tested(scope.0, path.0))
+    }
 
-impl Whose {
-    fn owner(self) -> PyResult<plain::Owner> {
-        Ok(match self {
-            Self::Record(owner) => owner.0,
-            Self::Value(scope) => plain::Owner::Tested(scope.0),
-            Self::Bound(name, of) => plain::Owner::Bound(name, kind(&of)?),
-        })
+    /// The record of a kind that `bind` kept under a name.
+    #[staticmethod]
+    fn bound(name: String, of: &str) -> PyResult<Self> {
+        Ok(Self(plain::Owner::Bound(name, kind(of)?)))
     }
 }
 
@@ -149,11 +146,6 @@ impl Path {
         Ok(Self(self.0.then(Step::At(self::place(place)?))))
     }
 
-    /// The record at the end, or none if the path leads to a set.
-    fn owner(&self, scope: Scope) -> Option<Owner> {
-        self.0.owner(scope.0).map(Owner)
-    }
-
     fn turn(&self, turn: &str) -> PyResult<Self> {
         let turn = match turn {
             "next" => Turn::Next,
@@ -167,7 +159,6 @@ impl Path {
         Self(self.0.then(Step::Keep(scope.0, Arc::new(condition.0.test))))
     }
 
-    #[pyo3(signature = (start, origin, path, max_depth))]
     fn repeat(&self, start: Scope, origin: Scope, path: Path, max_depth: Option<usize>) -> Self {
         let max_depth = max_depth.unwrap_or(usize::MAX);
         let (start, origin, path) = (start.0, origin.0, path.0);
@@ -297,51 +288,46 @@ impl Scalar {
     }
 
     fn __add__(&self, by: &Bound<'_, PyDelta>) -> PyResult<Self> {
-        Ok(self.shifted(micros(by)?))
+        Ok(Self(self.0.clone().shifted(micros(by)?)))
     }
 
     fn __sub__(&self, by: &Bound<'_, PyDelta>) -> PyResult<Self> {
-        Ok(self.shifted(micros(by)?.saturating_neg()))
+        Ok(Self(self.0.clone().shifted(micros(by)?.saturating_neg())))
     }
 }
 
-impl Scalar {
-    fn shifted(&self, by: i64) -> Self {
-        Self(Operand::Shifted(Box::new(self.0.clone()), by))
-    }
+/// The value of an attribute that `any` tests.
+#[pyfunction]
+pub(crate) fn tested_value(scope: Scope) -> Scalar {
+    Scalar(Operand::Tested(scope.0))
 }
 
 #[pyfunction]
-pub(crate) fn read(whose: Whose, name: &str) -> PyResult<Scalar> {
+pub(crate) fn read(owner: Owner, name: &str) -> PyResult<Scalar> {
     let property = match name {
         "id" => plain::Property::Id,
         "activity" => plain::Property::Activity,
         "otype" => plain::Property::OType,
         "time" => plain::Property::Time,
         "qualifier" => plain::Property::Qualifier,
-        "value" => plain::Property::Value,
         _ => return Err(PyValueError::new_err(name.to_owned())),
     };
-    Ok(Scalar(Operand::Property(whose.owner()?, property)))
+    Ok(Scalar(Operand::Property(owner.0, property)))
 }
 
 #[pyfunction]
-pub(crate) fn field_value(whose: Whose, selector: Selector) -> PyResult<Scalar> {
-    Ok(Scalar(Operand::Value(whose.owner()?, field(selector)?)))
+pub(crate) fn field_value(owner: Owner, selector: Selector) -> PyResult<Scalar> {
+    Ok(Scalar(Operand::Value(owner.0, field(selector)?)))
 }
 
 #[pyfunction]
 pub(crate) fn value_at(
-    whose: Whose,
+    owner: Owner,
     selector: Selector,
     time: &Bound<'_, PyAny>,
 ) -> PyResult<Scalar> {
     let time = Box::new(literal(time)?.0);
-    Ok(Scalar(Operand::ValueAt(
-        whose.owner()?,
-        field(selector)?,
-        time,
-    )))
+    Ok(Scalar(Operand::ValueAt(owner.0, field(selector)?, time)))
 }
 
 #[pyfunction]
@@ -351,14 +337,14 @@ pub(crate) fn count(scope: Scope, path: Path, min: usize, max: Option<usize>) ->
 
 #[pyfunction]
 pub(crate) fn any(
-    whose: Whose,
+    owner: Owner,
     selector: Selector,
     scope: Scope,
     test: Condition,
 ) -> PyResult<Condition> {
     let test = Box::new(test.0.test);
     Ok(Condition::new(Test::Any(
-        whose.owner()?,
+        owner.0,
         field(selector)?,
         scope.0,
         test,

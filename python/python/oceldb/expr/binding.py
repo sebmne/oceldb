@@ -12,8 +12,8 @@ first::
 from typing import ClassVar, Self
 
 from .. import _oceldb
-from .._oceldb import Scalar
-from ._property import EventRecord, LinkRecord, ObjectRecord, Record, RelationRecord, Time, Whose
+from .._oceldb import Owner, Scalar
+from ._property import EventRecord, ObjectRecord, Qualified, Record, Time
 from .field import Field, Selector, _selector
 
 
@@ -26,8 +26,8 @@ class Binding(Record):
         self._name = name
         self._included: list[tuple[Selector, Scalar | None]] = []
 
-    def _whose(self) -> Whose:
-        return (self._name, self._kind)
+    def _owner(self) -> Owner:
+        return Owner.bound(self._name, self._kind)
 
     def _and(self, field: Field, time: Scalar | None) -> Self:
         binding = type(self)(self._name)
@@ -51,11 +51,11 @@ class ObjectBinding(Binding, ObjectRecord):
         return self._and(field, _oceldb.literal(time))
 
 
-class LinkBinding(Binding, LinkRecord):
+class LinkBinding(Binding, Qualified):
     _kind = "link"
 
 
-class RelationBinding(Binding, RelationRecord):
+class RelationBinding(Binding, Qualified):
     _kind = "relation"
 
 

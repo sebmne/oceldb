@@ -5,7 +5,8 @@ use std::ops::{Add, Not, Sub};
 use std::time::Duration;
 
 use super::Steps;
-use super::language::{Connective, Field, Literal, Operand, Owner, Property, Scope, Test};
+use super::language::{Connective, Field, Literal, Operand, Owner, Scope, Test};
+use super::origin::Counted;
 use crate::Timestamp;
 
 /// What a [`filter`](super::Steps::filter) requires of a record.
@@ -91,7 +92,7 @@ impl Not for Condition {
 
 /// A path inside a filter becomes a condition by counting the distinct
 /// records at its end.
-impl<S> Steps<Scope, S> {
+impl<O: Counted, S> Steps<O, S> {
     /// Requires that the path leads to at least one record.
     ///
     /// [`with`](Self::with) and [`without`](Self::without) are shorter if this is
@@ -144,7 +145,7 @@ impl<S> Steps<Scope, S> {
     }
 
     fn count(&self, min: usize, max: usize) -> Condition {
-        let (scope, path) = (self.origin.clone(), self.path.clone());
+        let (scope, path) = (self.origin.next(), self.path.clone());
         Condition::new(Test::Count(scope, path, min, max))
     }
 }
@@ -291,12 +292,8 @@ fn micros(duration: Duration) -> i64 {
 }
 
 impl<T: Comparable<Base = Timestamp>> Scalar<T> {
-    /// Several shifts become one.
     fn shift(self, by: i64) -> Self {
-        Self::new(match self.operand {
-            Operand::Shifted(time, first) => Operand::Shifted(time, first.saturating_add(by)),
-            time => Operand::Shifted(Box::new(time), by),
-        })
+        Self::new(self.operand.shifted(by))
     }
 }
 
@@ -344,8 +341,8 @@ impl<T> Values<T> {
     /// `|v| v.gt(1.0).and(v.lt(5.0))` needs one value between the two.
     pub fn any(&self, condition: impl FnOnce(&Scalar<Option<T>>) -> Condition) -> Condition {
         let scope = Scope::new();
-        let value = Operand::Property(Owner::Tested(scope.clone()), Property::Value);
-        let test = Box::new(condition(&Scalar::new(value)).test);
+        let value = Scalar::new(Operand::Tested(scope.clone()));
+        let test = Box::new(condition(&value).test);
         let (owner, field) = (self.owner.clone(), self.field.clone());
         Condition::new(Test::Any(owner, field, scope, test))
     }

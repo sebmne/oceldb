@@ -8,9 +8,9 @@ use std::ops::{Bound, RangeBounds};
 
 use super::binding::Binding;
 use super::language::{Connective, Test, Turn};
-use super::origin::{Origin, Tested};
+use super::origin::{Counted, Origin, Tested};
 use super::property::{Identified, Qualified};
-use super::{Condition, EventVar, ObjectVar, Scalar, Scope, Steps, Traces};
+use super::{Condition, EventVar, ObjectVar, Scalar, Steps, Traces};
 use crate::{Direction, Timestamp};
 
 impl<O: Origin, S> Steps<O, S> {
@@ -37,9 +37,9 @@ impl<O: Origin, S> Steps<O, S> {
     /// assert_eq!(open.collect()?.num_rows(), 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn with<T>(
+    pub fn with<P: Counted, T>(
         &self,
-        path: impl FnOnce(&Steps<Tested, S>) -> Steps<Scope, T>,
+        path: impl FnOnce(&Steps<Tested, S>) -> Steps<P, T>,
     ) -> Steps<O::Next, S> {
         self.filter(|v| path(v).exists())
     }
@@ -47,9 +47,9 @@ impl<O: Origin, S> Steps<O, S> {
     /// Keeps the records from which the path leads nowhere.
     ///
     /// Short for `filter(|v| path(v).exactly(0))`. See [`Self::with`].
-    pub fn without<T>(
+    pub fn without<P: Counted, T>(
         &self,
-        path: impl FnOnce(&Steps<Tested, S>) -> Steps<Scope, T>,
+        path: impl FnOnce(&Steps<Tested, S>) -> Steps<P, T>,
     ) -> Steps<O::Next, S> {
         self.filter(|v| path(v).exactly(0))
     }

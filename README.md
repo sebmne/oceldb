@@ -172,6 +172,7 @@ warnings, and how initial values are encoded.
 | [Repeat an object path](docs/api.md#repeated-steps) | `orders.reachable(3, \|o\| o.targets_via("contains"))` | Visit distinct objects through one to three containment relations. |
 | [Filter by cardinality](docs/api.md#paths-in-conditions) | `orders.filter(\|o\| o.events().with_activity("pay").exactly(1))` | Keep orders with one distinct payment event. |
 | [Find what follows directly](docs/api.md#traces) | `orders.filter(\|o\| o.directly_follows("confirm", "pay"))` | Keep orders with a payment directly after a confirmation. |
+| [Read an event of a trace](docs/api.md#traces) | `orders.filter(\|o\| o.trace().last().activity().eq("pay"))` | Keep orders that end with a payment. Without any event, the answer is unknown. |
 | [Count what follows directly](docs/api.md#traces) | `ocel.directly_follows_graph()` | Return one Arrow batch with the count for each object type and two activities. |
 | [Keep an earlier record](docs/api.md#keep-earlier-records) | `orders.bind("order").events()` | Return each order with each of its events. Use `binding::object("order")` to read the order in later filters. |
 | [Include attributes in Arrow](docs/api.md#keep-earlier-records) | `.bind(payment.include("amount"))`, `.bind(order.include_at("status", payment.time()))` | Append `payment.amount` and the order's status at payment time as `order.status`. |

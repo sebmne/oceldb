@@ -48,9 +48,9 @@ pub enum PairVar {}
 /// [left](crate::filter::Left) of a log.
 ///
 /// All of them have the same steps. Only a query can be
-/// [collected](Self::collect) and [keep](Self::bind) earlier records, only a
-/// [`Tested`] record has properties, and only a path from it can become a
-/// [`Condition`].
+/// [collected](Self::collect) and [keep](Self::bind) earlier records. Only a
+/// [`Tested`] record and [`AtMostOne`](super::AtMostOne) other have properties, and
+/// only a path from there can become a [`Condition`].
 ///
 /// A record occurs once, however many ways lead to it. Every method returns
 /// new steps and leaves these unchanged, so several paths can continue from
@@ -99,9 +99,7 @@ impl<O: Origin, S> Steps<O, S> {
     pub(crate) fn then<T>(&self, step: Step) -> Steps<O::Next, T> {
         Steps::new(self.origin.next(), self.path.then(step))
     }
-}
 
-impl<O: Origin, S> Steps<O, S> {
     /// Keeps the records for which the condition is true.
     ///
     /// The closure runs once, while the path is built. It receives the tested
@@ -166,11 +164,9 @@ impl<O: Set> Steps<O, LinkVar> {
     pub fn objects(&self) -> Steps<O, ObjectVar> {
         self.then(Step::Image(End::Object))
     }
-}
 
-impl<O: Origin> Steps<O, LinkVar> {
     /// Leads to the links of the same objects at other events.
-    pub(super) fn turn(&self, turn: Turn) -> Steps<O::Next, LinkVar> {
+    pub(super) fn turn(&self, turn: Turn) -> Self {
         self.then(Step::Turn(turn))
     }
 }
@@ -397,21 +393,30 @@ impl<O: Origin> Traces<O> {
     }
 
     /// Leads to the first event of each trace.
-    pub fn first(&self) -> Steps<O::Next, EventVar> {
+    ///
+    /// In the trace of a tested object, this is [`AtMostOne`](super::AtMostOne)
+    /// event, whose properties a condition can compare. The same holds for
+    /// [`Self::last`] and [`Self::nth`].
+    pub fn first(&self) -> Steps<O::One, EventVar> {
         self.nth(0)
     }
 
     /// Leads to the last event of each trace.
-    pub fn last(&self) -> Steps<O::Next, EventVar> {
-        self.objects.then(Step::Last(self.events.clone()))
+    pub fn last(&self) -> Steps<O::One, EventVar> {
+        self.event(Step::Last(self.events.clone()))
     }
 
     /// Leads to the event at this place of each trace.
     ///
     /// The first event is at place zero, as in
     /// [`Iterator::nth`]. A trace that is too short leads to no event.
-    pub fn nth(&self, n: usize) -> Steps<O::Next, EventVar> {
-        self.objects.then(Step::Nth(n, self.events.clone()))
+    pub fn nth(&self, n: usize) -> Steps<O::One, EventVar> {
+        self.event(Step::Nth(n, self.events.clone()))
+    }
+
+    fn event(&self, step: Step) -> Steps<O::One, EventVar> {
+        let Steps { origin, path, .. } = &self.objects;
+        Steps::new(origin.one(), path.then(step))
     }
 
     /// Leads to all pairs of events that follow each other directly in the

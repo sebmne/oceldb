@@ -1,28 +1,34 @@
 //! Reads values and tests conditions for single records.
 //!
 //! `env` holds the records that a condition can read, from the outermost to
-//! the innermost.
+//! the innermost. Every value of a record that is [missing](MISSING) there is
+//! undefined.
 
 use std::cmp::Ordering;
 
-use crate::engine::logical::{Comparison, Record, Side, Table};
+use crate::engine::logical::{Comparison, Record, Side};
 use crate::engine::physical::{Check, Condition};
 use crate::engine::view::View;
 use crate::expr::language::{Kind, Property};
 use crate::store::{ChangeRow, Row, Rows, Store};
 use crate::{Timestamp, Value};
 
+/// Takes the place of a record that a path did not find. No table has a row
+/// with this number.
+const MISSING: u32 = u32::MAX;
+
 /// The record at a depth, zero for the innermost.
 #[inline]
-fn at<R: Row>(env: &[u32], depth: usize) -> R {
-    R::at(env[env.len() - 1 - depth])
+fn at<R: Row>(env: &[u32], depth: usize) -> Option<R> {
+    let x = env[env.len() - 1 - depth];
+    (x != MISSING).then(|| R::at(x))
 }
 
 /// The record that a condition reads.
 #[inline]
-fn find<R: Row>(record: Record, env: &[u32], view: View<'_>) -> R {
-    let x = at(env, record.depth);
-    record.end.map_or(x, |end| R::at(view.ends(end)[x.index()]))
+fn find<R: Row>(record: Record, env: &[u32], view: View<'_>) -> Option<R> {
+    let x: u32 = at(env, record.depth)?;
+    Some(R::at(record.end.map_or(x, |end| view.ends(end)[x.index()])))
 }
 
 /// Reads one side of a comparison. `None` is a missing value, or an attribute
@@ -35,19 +41,17 @@ pub(in crate::engine) fn read<'v>(
     let store = view.store;
     match side {
         Side::Value(value) => Some(*value),
-        &Side::Property(record, Table::Records(kind), of) => {
-            property(kind, of, find(record, env, view), store)
-        }
-        &Side::Property(record, Table::Values(_), _) => {
-            let change: ChangeRow = find(record, env, view);
+        &Side::Tested(depth, _) => {
+            let change: ChangeRow = at(env, depth)?;
             Some(store.changed_value(change, store.changes.field.get(change)))
         }
+        &Side::Property(record, kind, of) => property(kind, of, find(record, env, view)?, store),
         Side::Event(record, fields) => {
-            let event = find(*record, env, view);
+            let event = find(*record, env, view)?;
             store.event_value(event, fields.of(store.events.activity.get(event))?)
         }
         Side::Object(record, fields, at_time) => {
-            let object = find(*record, env, view);
+            let object = find(*record, env, view)?;
             let field = fields.of(store.objects.otype.get(object))?;
             store.value_at(object, field, time(at_time, env, view)?)
         }
@@ -65,14 +69,15 @@ pub(in crate::engine) fn read<'v>(
 fn can_have(side: &Side<'_>, env: &[u32], view: View<'_>) -> bool {
     let store = view.store;
     match side {
-        Side::Value(_) | Side::Property(..) => true,
-        Side::Event(record, fields) => {
-            let event = find(*record, env, view);
-            fields.of(store.events.activity.get(event)).is_some()
-        }
+        Side::Value(_) | Side::Tested(..) => true,
+        Side::Property(record, ..) => find::<u32>(*record, env, view).is_some(),
+        Side::Event(record, fields) => find(*record, env, view)
+            .and_then(|event| fields.of(store.events.activity.get(event)))
+            .is_some(),
         Side::Object(record, fields, at_time) => {
-            let object = find(*record, env, view);
-            let is_declared = fields.of(store.objects.otype.get(object)).is_some();
+            let is_declared = find(*record, env, view)
+                .and_then(|object| fields.of(store.objects.otype.get(object)))
+                .is_some();
             is_declared && time(at_time, env, view).is_some()
         }
         Side::Shifted(time, _) => can_have(time, env, view),
@@ -138,7 +143,9 @@ impl<'a> Condition<'a> {
             // An unknown answer is not the one that is asked for.
             Check::Compare(comparison, wanted) => comparison.answer(env, view) == Some(*wanted),
             Check::Any(record, fields, test, wanted) => {
-                let object = find(*record, env, view);
+                let Some(object) = find(*record, env, view) else {
+                    return false;
+                };
                 let Some(field) = fields.of(store.objects.otype.get(object)) else {
                     return false;
                 };
@@ -149,9 +156,12 @@ impl<'a> Condition<'a> {
                 }
             }
             Check::Match(test) => test.holds(env, view),
-            Check::Next(trace, test) => {
-                let next = trace.next(at(env, 0), env, view);
-                next.is_some_and(|event| test.on(event, env, view))
+            Check::With(depth, route, test) => {
+                let found = at(env, *depth).and_then(|x| route.only(x, env, view));
+                env.push(found.unwrap_or(MISSING));
+                let answer = test.holds(env, view);
+                env.pop();
+                answer
             }
             Check::All(parts) => parts.iter().all(|part| part.holds(env, view)),
             Check::Either(parts) => parts.iter().any(|part| part.holds(env, view)),
@@ -165,8 +175,8 @@ impl Comparison<'_> {
         let store = view.store;
         Some(match self {
             Self::Always(answer) => *answer,
-            Self::Is(depth, ids) => ids.binary_search(&at(env, *depth)).is_ok(),
-            Self::Has(depth, kind, codes) => has(*kind, at(env, *depth), codes, store)?,
+            Self::Is(depth, ids) => ids.binary_search(&at(env, *depth)?).is_ok(),
+            Self::Has(depth, kind, codes) => has(*kind, at(env, *depth)?, codes, store)?,
             Self::In(value, constants, others) => {
                 let value = read(value, env, view)?;
                 if constants.contains(value) {

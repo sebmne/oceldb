@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use super::{Check, Condition, Goal, Match, Move, Route, TimeBound, Trace};
-use crate::engine::logical::{self, Chain, Comparison, Record, Side, Step, Table, Test};
+use crate::engine::logical::{self, Chain, Comparison, Record, Side, Step, Test};
 use crate::expr::language::{Connective, End, Kind, Property};
 
 impl<'a> From<Chain<'a>> for Route<'a> {
@@ -112,7 +112,27 @@ impl<'a> Condition<'a> {
                 min,
                 max,
             } => count(depth, chain, min, max, wanted),
-            Test::Next(tests, test) => Check::Next(trace(tests), Rc::new(Self::new(*test, wanted))),
+            // Whether there is a record with one of these names. This is a path,
+            // which can be followed in both directions.
+            Test::With(depth, mut chain, test)
+                if matches!(
+                    *test,
+                    Test::Compare(Comparison::Is(0, _) | Comparison::Has(0, ..))
+                ) =>
+            {
+                // An event that a trace does not have has no other name either.
+                let mut steps = chain.steps.iter();
+                let can_miss = steps.any(|step| matches!(step, Step::Nth(..) | Step::Last(_)));
+                let (test, wanted) = match can_miss && !wanted {
+                    true => (Test::Not(test), true),
+                    false => (*test, wanted),
+                };
+                chain.steps.push(Step::Keep(test));
+                count(depth, chain, 1, usize::MAX, wanted)
+            }
+            Test::With(depth, chain, test) => {
+                Check::With(depth, chain.into(), Rc::new(Self::new(*test, wanted)))
+            }
             Test::Combine(connective, parts) => {
                 let parts = parts
                     .into_iter()
@@ -186,7 +206,7 @@ fn shift(side: &Side<'_>) -> Option<i64> {
                 depth: 0,
                 end: None,
             },
-            Table::Records(Kind::Event),
+            Kind::Event,
             Property::Time,
         ) => Some(0),
         Side::Shifted(time, by) if shift(time) == Some(0) => Some(*by),

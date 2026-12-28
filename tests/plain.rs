@@ -19,8 +19,9 @@ fn count(test: impl FnOnce(Owner) -> Test) -> Result<usize, String> {
         .build()
         .unwrap();
     let scope = Scope::new();
-    let test = Arc::new(test(Owner::Tested(scope.clone())));
-    let path = Path::new(Kind::Event).then(Step::Keep(scope, test));
+    let event = Path::new(Kind::Event);
+    let test = Arc::new(test(Owner::Tested(scope.clone(), event.clone())));
+    let path = event.then(Step::Keep(scope, test));
     match plain::collect(&path, &ocel) {
         Ok(batch) => Ok(batch.num_rows()),
         Err(QueryError::Plan(PlanError::Invalid(reason))) => Err(reason),

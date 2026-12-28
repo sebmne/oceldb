@@ -8,7 +8,7 @@ use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use oceldb::expr::{EventVar, ObjectVar, Steps, Tested, Traces, binding};
-use oceldb::filter::FilterError;
+use oceldb::filter::{FilterError, Left};
 use oceldb::query::Log;
 use oceldb::{
     DataType, Event, Filter, OCEL, Object, PlanError, Query, QueryError, Timestamp, Trace, Value,
@@ -93,6 +93,13 @@ fn ids<S>(steps: &Steps<Log<'_>, S>) -> Vec<String> {
         .into_iter()
         .map(|id| id.unwrap().to_owned())
         .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The IDs of these objects, in order.
+fn sorted<'a>(objects: impl Iterator<Item = Object<'a>>) -> Vec<String> {
+    let mut ids: Vec<_> = objects.map(|object| object.id().to_owned()).collect();
     ids.sort_unstable();
     ids
 }
@@ -470,6 +477,168 @@ fn a_filter_of_a_trace_reads_the_records_around_it() {
 }
 
 #[test]
+fn a_condition_reads_the_event_at_a_place_of_the_trace() {
+    for ocel in (0..30).map(dense) {
+        let objects = Query::new(&ocel).objects();
+        for n in 0..4 {
+            // The objects whose event at this place is like that, if there is one.
+            let expected = |is_like_that: &dyn Fn(Event<'_>) -> bool| {
+                let is_found = |o: &Object<'_>| o.trace().nth(n).is_some_and(is_like_that);
+                sorted(ocel.objects().filter(is_found))
+            };
+            let is_a = objects.filter(|o| o.trace().nth(n).activity().eq("a"));
+            assert_eq!(ids(&is_a), expected(&|e| e.activity().name() == "a"));
+            let is_other = objects.filter(|o| !o.trace().nth(n).activity().eq("a"));
+            assert_eq!(ids(&is_other), expected(&|e| e.activity().name() != "a"));
+            let is_late = objects.filter(|o| o.trace().nth(n).time().gt(at(2)));
+            assert_eq!(ids(&is_late), expected(&|e| e.time() > at(2)));
+            let is_early = objects.filter(|o| !o.trace().nth(n).time().gt(at(2)));
+            assert_eq!(ids(&is_early), expected(&|e| e.time() <= at(2)));
+        }
+        // Two events of one trace.
+        let is_same = objects.filter(|o| {
+            let (first, last) = (o.trace().first(), o.trace().last());
+            first.activity().eq(last.activity())
+        });
+        let has_same_ends = |o: &Object<'_>| {
+            let ends = o.trace().next().zip(o.trace().last());
+            ends.is_some_and(|(first, last)| first.activity().name() == last.activity().name())
+        };
+        let expected = sorted(ocel.objects().filter(has_same_ends));
+        assert_eq!(ids(&is_same), expected);
+    }
+}
+
+#[test]
+fn without_an_event_only_the_comparison_is_unknown() {
+    let ocel = log();
+    let objects = Query::new(&ocel).objects();
+    let last = |o: &Steps<Tested, ObjectVar>| o.trace().last().activity();
+    // "lonely" has no last event, but is no order either.
+    let paid = |o: &Steps<Tested, ObjectVar>| (!o.otype().eq("order")).or(last(o).eq("pay"));
+    assert_eq!(ids(&objects.filter(paid)), ["i1", "lonely", "o1", "o2"]);
+    // Neither true nor false, so it is not true that the condition is false.
+    let reminded = |o: &Steps<Tested, ObjectVar>| last(o).eq("remind").or(o.otype().eq("order"));
+    assert_eq!(ids(&objects.filter(|o| !reminded(o))), ["i1"]);
+
+    // No text is one of none, not even one that is not there.
+    let none = || [""; 0];
+    assert_eq!(ids(&objects.filter(|o| last(o).is_in(none()))), [""; 0]);
+    assert_eq!(ids(&objects.filter(|o| !last(o).is_in(none()))).len(), 4);
+
+    // An attribute is missing for an event that could have it.
+    let amount = |o: &Steps<Tested, ObjectVar>| o.trace().last().value::<i64>("amount");
+    assert_eq!(ids(&objects.filter(|o| amount(o).eq(5))), ["i1", "o1"]);
+    assert_eq!(ids(&objects.filter(|o| amount(o).is_null())), ["o2"]);
+    let is_known = objects.filter(|o| !amount(o).is_null());
+    assert_eq!(ids(&is_known), ["i1", "o1"]);
+}
+
+#[test]
+fn a_rule_reads_the_last_event_that_is_left() {
+    let ocel = OCEL::builder()
+        .object("c1", "container")
+        .object("c2", "container")
+        .object("c3", "container")
+        .object("t1", "truck")
+        .event("e1", "load", at(10))
+        .event("e2", "weigh", at(20))
+        .event("e3", "depart", at(30))
+        .link("e1", "c1", None)
+        .link("e2", "c1", None)
+        .link("e1", "c2", None)
+        .link("e3", "c2", None)
+        // Two objects without events.
+        .relation("t1", "c1", None)
+        .relation("t1", "c3", None)
+        .build()
+        .unwrap();
+    let loaded = |log: &Steps<Left, ObjectVar>| {
+        log.filter(|o| {
+            let is_loaded = o.trace().last().activity().eq("load");
+            (!o.otype().eq("container")).or(is_loaded)
+        })
+    };
+    let filter = Filter::new(&ocel).remove_activities(["weigh"]);
+    let kept = filter.keep(|log| loaded(&log.objects()));
+    assert_eq!(sorted(kept.collect().unwrap().objects()), ["c1", "t1"]);
+    let left = filter.remove(|log| loaded(&log.objects()));
+    assert_eq!(sorted(left.collect().unwrap().objects()), ["c2"]);
+}
+
+#[test]
+fn at_most_one_event_is_still_a_set() {
+    let ocel = log();
+    let objects = Query::new(&ocel).objects();
+    assert_eq!(
+        ids(&objects.with(|o| o.trace().nth(2))),
+        ids(&objects.filter(|o| o.events().at_least(3)))
+    );
+    assert_eq!(ids(&objects.without(|o| o.trace().last())), ["lonely"]);
+    assert_eq!(
+        ids(&objects.filter(|o| o.trace().last().exactly(0))),
+        ["lonely"]
+    );
+    let shared = objects.filter(|o| o.trace().last().objects().at_least(2));
+    assert_eq!(ids(&shared), ["i1", "o1"]);
+    let confirmed = objects.with(|o| o.trace().first().with_activity("confirm"));
+    assert_eq!(ids(&confirmed), ["i1"]);
+}
+
+#[test]
+fn a_time_can_come_from_an_event_of_another_trace() {
+    let ocel = OCEL::builder()
+        .object_field("order", "status", DataType::String)
+        .object("o1", "order")
+        .object("o2", "order")
+        .object("o3", "order")
+        .object("i1", "item")
+        .object_value("o1", "status", at(0), Value::String("open"))
+        .object_value("o1", "status", at(20), Value::String("paid"))
+        .object_value("o2", "status", at(0), Value::String("open"))
+        .object_value("o3", "status", at(0), Value::String("paid"))
+        .event("e1", "place", at(10))
+        .event("e2", "pay", at(20))
+        .event("e3", "check", at(30))
+        .link("e1", "o1", None)
+        .link("e2", "o1", None)
+        .link("e2", "o2", None)
+        .link("e1", "i1", None)
+        .link("e3", "i1", None)
+        .build()
+        .unwrap();
+    let objects = Query::new(&ocel).objects();
+    let status = |o: &Steps<Tested, ObjectVar>| o.value_at("status", o.trace().last().time());
+    assert_eq!(ids(&objects.filter(|o| status(o).eq("paid"))), ["o1"]);
+    // There is no point in time for o3, and i1 has no such attribute.
+    assert_eq!(ids(&objects.filter(|o| !status(o).eq("paid"))), ["o2"]);
+    assert_eq!(ids(&objects.filter(|o| status(o).is_null())), [""; 0]);
+
+    // The events of all objects between both ends of a trace.
+    let during = |o: &Steps<Tested, ObjectVar>| {
+        let (start, end) = (o.trace().first().time(), o.trace().last().time());
+        let events = o.events().objects().events();
+        events.filter(|e| e.time().gt(start).and(e.time().lt(end)))
+    };
+    assert_eq!(ids(&objects.with(during)), ["i1"]);
+    assert_eq!(ids(&objects.without(during)), ["o1", "o2", "o3"]);
+
+    // From the last event of one trace to the first one after it in another.
+    let links = Query::new(&ocel).events().with_id("e1").links();
+    let later = links.with(|l| {
+        let end = l.object().trace().last().time();
+        l.event().objects().traces().after(end).first()
+    });
+    assert_eq!(ids(&later.objects()), ["o1"]);
+    let before_end = objects.filter(|o| {
+        let trace = o.trace();
+        let before = trace.before(trace.last().time()).last();
+        before.activity().eq("place")
+    });
+    assert_eq!(ids(&before_end), ["i1", "o1"]);
+}
+
+#[test]
 fn events_at_the_same_time_follow_each_other_as_recorded() {
     let ocel = log();
     let items = Query::new(&ocel).objects().with_otype("item");
@@ -528,6 +697,9 @@ fn what_does_not_fit_is_an_error() {
     assert!(matches!(error, QueryError::Plan(PlanError::UnknownActivity(name)) if name == "payy"));
     let typo = objects.traces().filter(|e| e.activity().eq("payy"));
     let error = typo.last().collect().unwrap_err();
+    assert!(matches!(error, QueryError::Plan(PlanError::UnknownActivity(name)) if name == "payy"));
+    let typo = objects.filter(|o| o.trace().last().activity().eq("payy"));
+    let error = typo.collect().unwrap_err();
     assert!(matches!(error, QueryError::Plan(PlanError::UnknownActivity(name)) if name == "payy"));
 }
 

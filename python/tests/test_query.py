@@ -184,6 +184,31 @@ def test_traces_lead_to_events_and_pairs(query):
     assert ids(open_.objects().traces().last()) == ["s1"]
 
 
+def test_a_condition_reads_an_event_of_a_trace(query):
+    objects = query.objects()
+    assert ids(objects.filter(lambda o: o.trace().last().activity() == "ship")) == ["o1"]
+    # i2 has no event, so whether its last one differs is unknown.
+    other = objects.filter(lambda o: o.trace().last().activity() != "ship")
+    assert ids(other) == ["i1", "o2"]
+    # Only this comparison is unknown, not the rest of the condition.
+    kept = objects.filter(
+        lambda o: (o.otype() != "order") | (o.trace().last().activity() == "pay")
+    )
+    assert ids(kept) == ["i1", "i2", "o2"]
+    large = objects.filter(lambda o: o.trace().first().value("amount") > 100)
+    assert ids(large) == ["o1"]
+    quick = objects.filter(
+        lambda o: o.trace().nth(1).time() - timedelta(hours=2) < o.trace().first().time()
+    )
+    assert ids(quick) == ["o2"]
+    status = objects.filter(lambda o: o.value_at("status", o.trace().last().time()) == "shipped")
+    assert ids(status) == ["o1"]
+    # It can be counted and leads on, as every set does.
+    assert ids(objects.without(lambda o: o.trace().last())) == ["i2"]
+    assert ids(objects.filter(lambda o: o.trace().last().with_id("p2").exists())) == ["o2"]
+    assert ids(objects.with_(lambda o: o.trace().first().objects().with_otype("item"))) == ["i1"]
+
+
 def test_a_filtered_trace_only_has_the_events_that_are_left(query):
     trace = query.objects().with_id("i1").traces()
     left = trace.filter(lambda e: e.activity() != "count")
@@ -310,23 +335,12 @@ def test_what_does_not_fit_the_log_is_a_value_error(query):
 
 def test_what_the_rust_compiler_rejects_is_a_type_error(query):
     events, objects = query.events(), query.objects()
-    relations, pairs = objects.relations(Direction.Outgoing), objects.traces().pairs()
     for write, reason in [
         (lambda: events.filter(lambda e: e.activity() == "pay" and e.time() < at(1)), "Use `&`"),
         (lambda: events.filter(lambda e: at(0) < e.time() < at(1)), "Use `&`"),
         (lambda: events.filter(lambda e: e.objects()), r"must return Condition.*exists\(\)"),
         (lambda: events.filter(lambda e: True), "must return Condition, not bool"),
         (lambda: events.with_(lambda e: e.objects().exists()), "not Condition.*filter"),
-        (lambda: events.filter(lambda e: e.objects().otype() == "x"), "only the record that a filter"),
-        (lambda: events.filter(lambda e: events.time() < at(1)), "only the record that a filter"),
-        (lambda: events.links().filter(lambda l: l.objects().exists()), r"single link.*object\(\)"),
-        (lambda: events.links().object(), r"only a filter.*single link.*objects\(\)"),
-        (lambda: relations.filter(lambda r: r.targets().exists()), r"relation.*target\(\)"),
-        (lambda: pairs.filter(lambda p: p.sources().exists()), r"single pair.*source\(\)"),
-        (lambda: pairs.target(), r"only a filter.*single pair.*targets\(\)"),
-        (lambda: objects.with_(lambda o: o.traces().last()), r"single object.*trace\(\)"),
-        (lambda: objects.trace(), r"only a filter.*single object.*traces\(\)"),
-        (lambda: events.with_(lambda e: e.objects().trace().last()), r"Use traces\(\)"),
         (lambda: events.filter(lambda e: e.value("amount") == None), "is_null"),  # noqa: E711
         (lambda: events.filter(lambda e: e.activity() == ["pay"]), "a value of type list"),
         (lambda: events.with_activities("pay"), "several values"),
@@ -336,9 +350,33 @@ def test_what_the_rust_compiler_rejects_is_a_type_error(query):
         (lambda: events.bind(binding.object("a")), "kind event, not object"),
         (lambda: objects.excluding(binding.event("a")), "kind object, not event"),
         (lambda: objects.reachable(2, lambda o: o.events()), "must return ObjectSteps"),
+        (lambda: objects.reachable(2, lambda o: o), "must return ObjectSteps, not SingleObject"),
         (lambda: objects.traces().pairs().bind(binding.event("a")), "kind pair, not event"),
     ]:
         with pytest.raises(TypeError, match=reason):
+            write()
+
+
+def test_a_single_record_and_several_have_different_methods(query):
+    events, objects = query.events(), query.objects()
+    relations, pairs = objects.relations(Direction.Outgoing), objects.traces().pairs()
+    for write, reason in [
+        (lambda: events.filter(lambda e: e.objects().otype() == "x"), r"otype.*several.*filter"),
+        (lambda: events.filter(lambda e: events.time() < at(1)), r"single event has time\(\)"),
+        (lambda: objects.traces().last().activity(), r"single event has activity\(\)"),
+        (lambda: objects.with_(lambda o: o.trace().last().objects().id()), r"single object has id"),
+        (lambda: objects.directly_follows("pay", "ship"), "several.*filter"),
+        (lambda: events.links().filter(lambda l: l.objects().exists()), r"single link.*object\(\)"),
+        (lambda: events.links().object(), r"only a single link.*objects\(\)"),
+        (lambda: relations.filter(lambda r: r.targets().exists()), r"relation.*target\(\)"),
+        (lambda: pairs.filter(lambda p: p.sources().exists()), r"single pair.*source\(\)"),
+        (lambda: pairs.target(), r"only a single pair.*targets\(\)"),
+        (lambda: objects.with_(lambda o: o.traces().last()), r"single object.*trace\(\)"),
+        (lambda: objects.trace(), r"only a single object.*traces\(\)"),
+        (lambda: events.with_(lambda e: e.objects().trace().last()), r"Use traces\(\)"),
+        (lambda: events.activty(), "'EventSteps' object has no attribute 'activty'"),
+    ]:
+        with pytest.raises(AttributeError, match=reason):
             write()
 
 
@@ -347,3 +385,6 @@ def test_moving_a_time_too_far_reaches_the_end(query):
     assert len(far.collect()) == 6
     far = query.events().filter(lambda e: e.time() - timedelta.max > at(1))
     assert len(far.collect()) == 0
+    # Several durations are added first.
+    back = query.events().filter(lambda e: e.time() + timedelta.max - timedelta.max == e.time())
+    assert len(back.collect()) == 6

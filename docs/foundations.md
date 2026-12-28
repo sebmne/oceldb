@@ -452,9 +452,11 @@ exchanges true and false and leaves unknown as it is.
 A condition compares terms. A term is a constant or a property of a record. The
 functions $\mathsf{event}$, $\mathsf{object}$, $\mathsf{source}$ and $\mathsf{target}$ lead
 from a record to a single one, so the property can also be one of that record, as
-in $\mathsf{otype}(\mathsf{object}(l))$ for a link $l$. A term's
-value lies in $\mathbb W_\bot$, or it is undefined if the record does not declare the
-field.
+in $\mathsf{otype}(\mathsf{object}(l))$ for a link $l$. The same holds for a partial
+function that leads to at most one record, such as the one from an object to the last
+event of its [trace](#81-traces). A term's value lies in
+$\mathbb W_\bot$, or it is undefined if the record does not declare the field or if
+there is no such record.
 
 **Definition 9 (conditions).** For terms $a, b, b_1, \dots, b_n$, an object $o$, a
 field name $f$ and a path $p$, the conditions have the following values.
@@ -464,7 +466,7 @@ field name $f$ and a path $p$, the conditions have the following values.
 | $a = b$, $a < b$, $a \le b$ | Unknown if a term is $\bot$ or undefined. Otherwise the result of the comparison |
 | $a \in \lbrace b_1, \dots, b_n \rbrace$ | The disjunction of $a = b_i$ for all $i$. False if $n = 0$ |
 | $a$ is null | Unknown if $a$ is undefined. Otherwise true if $a = \bot$, else false |
-| $\exists w \in H(o, f) \colon \varphi(w)$ | Unknown if the type of $o$ does not declare $f$. Otherwise the disjunction of $\varphi(\mathsf{val_H}(h))$ for all $h \in H(o, f)$ |
+| $\exists w \in H(o, f) \colon \varphi(w)$ | Unknown if $o$ is undefined or its type does not declare $f$. Otherwise the disjunction of $\varphi(\mathsf{val_H}(h))$ for all $h \in H(o, f)$ |
 | $m \le \lvert p \rvert \le n$ | True if the number of elements of $\mathcal R_p(x)$ for the tested record $x$ lies in this range, else false |
 
 The other conditions of the API are defined by these. For example,
@@ -698,6 +700,11 @@ can therefore also run through $D$.
 | `objects()`, `sources()`, `targets()` of pairs | $\mathsf{object_D}$, $\mathsf{source_D}$, $\mathsf{target_D}$ |
 | `traces().first()`, `traces().last()` of objects | $o \mapsto \lbrace \min E_o \rbrace$ and $o \mapsto \lbrace \max E_o \rbrace$, or $\emptyset$ if $E_o$ is empty |
 | `traces().nth(n)` of objects | $o \mapsto \lbrace e \in E_o \mid n = \lvert \lbrace g \in E_o \mid g <_E e \rbrace \rvert \rbrace$ |
+
+The last three methods lead from an object to at most one event. They are partial
+functions from $O$ to $E$, so a condition on an object can compare the properties of this
+event as in [section 6.2](#62-conditions). The condition
+$\mathsf{activity}(\max E_o) = a$ is unknown if $E_o$ is empty.
 
 A filter of a trace restricts it before the next step. For a condition $\varphi$ on
 events, let $E_o^\varphi$ be the set of all $e \in E_o$ for which $\varphi$ is true.

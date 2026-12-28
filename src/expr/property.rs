@@ -1,13 +1,13 @@
 //! What a filter can read of a single record.
 //!
-//! Only the record that a filter tests and one that `bind` kept are known to be
-//! single. A set of records has no properties, so [`Steps`] with another origin
-//! than [`Tested`] do not have these methods.
+//! These are the record that a filter tests, the ones that belong to it, and one
+//! that `bind` kept. A set of records has no properties, so [`Steps`] whose origin
+//! is not [`Single`] do not have these methods.
 
 use super::binding::Binding;
 use super::field::Selector;
 use super::language::{End, Operand, Owner, Place, Property, Step};
-use super::origin::Tested;
+use super::origin::{Single, Tested};
 use super::{EventVar, LinkVar, ObjectVar, PairVar, RelationVar, Scalar, Steps, Traces, Values};
 use crate::Timestamp;
 
@@ -21,11 +21,9 @@ pub trait Qualified {}
 impl Qualified for LinkVar {}
 impl Qualified for RelationVar {}
 
-impl<S> Steps<Tested, S> {
+impl<O: Single, S> Steps<O, S> {
     fn owner(&self) -> Owner {
-        let Tested(scope) = self.origin.clone();
-        let owner = self.path.owner(scope);
-        owner.expect("a step to several records leads to a set")
+        Owner::Tested(self.origin.next(), self.path.clone())
     }
 }
 
@@ -35,17 +33,17 @@ impl<S> Binding<'_, S> {
     }
 }
 
-// Written once for the record a filter tests and for a record kept by `bind`.
+// Written once for a single record in a filter and for a record kept by `bind`.
 macro_rules! properties {
-    ($record:ident<$origin:tt>) => {
-        impl<S: Identified> $record<$origin, S> {
+    ([$($origins:tt)*] $record:ident<$origin:tt>) => {
+        impl<$($origins)* S: Identified> $record<$origin, S> {
             /// Returns the external ID, unique among events or among objects.
             pub fn id(&self) -> Scalar<String> {
                 Scalar::new(Operand::Property(self.owner(), Property::Id))
             }
         }
 
-        impl<S: Qualified> $record<$origin, S> {
+        impl<$($origins)* S: Qualified> $record<$origin, S> {
             /// Returns the qualifier, which can be missing.
             ///
             /// A missing qualifier differs from an empty text. Use
@@ -55,7 +53,7 @@ macro_rules! properties {
             }
         }
 
-        impl $record<$origin, EventVar> {
+        impl<$($origins)*> $record<$origin, EventVar> {
             /// Returns the name of the event's activity.
             pub fn activity(&self) -> Scalar<String> {
                 Scalar::new(Operand::Property(self.owner(), Property::Activity))
@@ -102,7 +100,7 @@ macro_rules! properties {
             }
         }
 
-        impl $record<$origin, ObjectVar> {
+        impl<$($origins)*> $record<$origin, ObjectVar> {
             /// Returns the name of the object's type.
             pub fn otype(&self) -> Scalar<String> {
                 Scalar::new(Operand::Property(self.owner(), Property::OType))
@@ -160,8 +158,8 @@ macro_rules! properties {
     };
 }
 
-properties!(Steps<Tested>);
-properties!(Binding<'_>);
+properties!([O: Single,] Steps<O>);
+properties!([] Binding<'_>);
 
 // What belongs to a tested link, relation or pair is a single record again, so
 // its properties can be read as well. An object has a single trace.

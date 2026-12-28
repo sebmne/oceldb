@@ -374,11 +374,12 @@ assert_eq!(items.num_rows(), 2);
 The steps are values of the type `Steps<O, S>` from the module
 `oceldb::expr`. `O` is where the steps start: `query::Log` for a query,
 `filter::Left` for a rule of a filter, `expr::Tested` for the record that a filter
-tests and `expr::Scope` for the sets that a path from there leads to. `S` is the
-kind of record they lead to: `EventVar`, `ObjectVar`, `LinkVar`, `RelationVar` or
-`PairVar`. The compiler rejects a step that the kind does not have, and a
-property of anything but a tested record. Each method returns new steps and
-leaves the old ones unchanged, so several queries can share a beginning.
+tests, `expr::AtMostOne` for an event of its trace and `expr::Scope` for the sets
+that a path from there leads to. `S` is the kind of record they lead to:
+`EventVar`, `ObjectVar`, `LinkVar`, `RelationVar` or `PairVar`. The compiler
+rejects a step that the kind does not have, and a property of a set. Each method
+returns new steps and leaves the old ones unchanged, so several queries can share
+a beginning.
 
 ### Steps
 
@@ -424,6 +425,7 @@ single record, so its properties follow directly, as in
 | Relation | `source()`, `target()` | The object at this end |
 | Pair | `object()`, `source()`, `target()` | The object, the first or the second event, see [Traces](#traces) |
 | Object | `trace()` | Its trace, see [Traces](#traces) |
+| Trace of an object | `first()`, `last()`, `nth(n)` | At most one event |
 
 The names tell one record from several. A tested link has an `object()`, while
 `links()` lead to `objects()`. In the same way, a tested object has a `trace()` and
@@ -461,6 +463,8 @@ if its condition is true.
   text, zero and false are present.
 - If the activity or type of the record does not declare the field, every
   comparison is unknown, and so are `is_null()` and `is_not_null()`.
+- The same holds for `first()`, `last()` or `nth(n)` of a trace that has no such
+  event.
 - `is_in` with an empty list is always false.
 
 For example, `!link.qualifier().eq("sample")` does not keep links without a
@@ -578,8 +582,9 @@ assert_eq!(shipments.collect()?.num_rows(), 1);
 A condition can read the records of the filters around it, such as `ship` in
 the example. Two rules apply.
 
-- Only a single record has properties: the tested one, and those that belong to
-  a tested link, relation or pair. A step leads to a set, which has none. To test
+- Only a single record has properties: the tested one, those that belong to
+  a tested link, relation or pair, and the `first()`, `last()` or `nth(n)` event of a
+  tested object's trace. Any other step leads to a set, which has none. To test
   its records, filter the path. `o.events().activity()` does not compile, while
   `o.events().filter(|e| e.activity().eq("pay")).exists()` does.
 - Each path is independent of the others. Conditions on the same record belong
@@ -643,6 +648,12 @@ steps start at both.
 | `nth(n)` | The event at place `n` of each trace, counted from zero. A shorter trace leads to no event |
 | `pairs()` | All pairs of events that follow each other directly |
 
+In the trace of a tested object, `first()`, `last()` and `nth(n)` lead to at most one
+event. A condition can compare its properties, as in
+`o.trace().last().activity().eq("pay")`. If there is no such event, only this
+comparison is [unknown](#missing-values-in-conditions). `exists()` tells whether there
+is one, and all steps of a set lead on from it.
+
 `filter(condition)` first removes events from each trace. All four steps then
 only see the events that are left, so `pairs()` leads from an arrival to the
 start that comes after it even if there is a reminder in between. This does not
@@ -700,6 +711,8 @@ assert_eq!(confirmed.objects().collect()?.num_rows(), 1);
 // The last event of each order is a payment.
 let ends = orders.traces().last();
 assert_eq!(ends.with_activity("pay").collect()?.num_rows(), 2);
+let paid = orders.filter(|o| o.trace().last().activity().eq("pay"));
+assert_eq!(paid.collect()?.num_rows(), 2);
 
 // From each confirmation to the payment that comes next, without the reminders.
 let payments = orders.traces().filter(|e| e.activity().is_in(["confirm", "pay"]));

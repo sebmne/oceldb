@@ -26,7 +26,7 @@ mod _oceldb {
     #[pymodule_export]
     use crate::expr::{Condition, Owner, Path, PlanError, Scalar, Scope, Trace};
     #[pymodule_export]
-    use crate::expr::{any, collect, count, field_value, literal, read, value_at};
+    use crate::expr::{any, collect, count, field_value, literal, read, tested_value, value_at};
     #[pymodule_export]
     use crate::filter::reduce;
     #[pymodule_export]

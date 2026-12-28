@@ -1,8 +1,10 @@
 //! Describe records by the way that leads to them.
 //!
 //! A path starts at some records, and each of its [`Steps`] leads to a new
-//! set. Only the single record that a filter tests has properties. A
-//! [`Condition`] compares them or counts what a path from this record leads to.
+//! set. Only a single record has properties: the one that a filter
+//! [tests](Tested), and those that belong to it, such as the object of a link or
+//! the [last event](AtMostOne) of a trace. A [`Condition`] compares them or
+//! counts what a path from the tested record leads to.
 //! A [`Query`](crate::Query) returns the records at the end of a path, and the
 //! rules of a [`Filter`](crate::Filter) keep or remove them. Both only read the
 //! log when they are collected.
@@ -45,5 +47,5 @@ mod steps;
 
 pub use condition::{Condition, Scalar, Values};
 pub use language::Scope;
-pub use origin::Tested;
+pub use origin::{AtMostOne, Tested};
 pub use steps::{EventVar, LinkVar, ObjectVar, PairVar, RelationVar, Steps, Traces};

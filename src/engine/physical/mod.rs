@@ -6,6 +6,7 @@
 //! | A comparison of the time of an event | [`TimeBound`], which cuts a group of events or looks at a single one |
 //! | `Not` | Asks for the other answer, so that only comparisons know about it |
 //! | At least one record | Stops at the first one, or follows the way [back](Route::back) once for all |
+//! | The name of the record at the end of a path | At least one record there with this name |
 //!
 //! What depends on the number of records is decided while the plan runs, see
 //! `run/`.
@@ -84,9 +85,9 @@ pub(super) enum Check<'a> {
         bool,
     ),
     Match(Match<'a>),
-    /// Whether there is a next event in the trace, for which the condition
-    /// holds.
-    Next(Rc<Trace<'a>>, Rc<Condition<'a>>),
+    /// Whether the condition holds together with the only record that the route
+    /// from the one at this depth leads to, if there is one.
+    With(usize, Route<'a>, Rc<Condition<'a>>),
     All(Vec<Rc<Condition<'a>>>),
     Either(Vec<Rc<Condition<'a>>>),
 }

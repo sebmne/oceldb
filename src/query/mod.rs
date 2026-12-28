@@ -29,7 +29,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! The module [`path`](crate::expr) lists all steps and conditions.
+//! The module [`expr`](crate::expr) lists all steps and conditions.
 //!
 //! # Keep earlier records
 //!

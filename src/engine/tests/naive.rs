@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::view::View;
 use crate::expr::language::{
-    Connective, End, Kind, Literal, Operand, Owner, Path, Place, Property, Step, Test, Trace, Turn,
+    Connective, End, Kind, Literal, Operand, Owner, Path, Place, Property, Scope, Step, Test,
+    Trace, Turn,
 };
 use crate::store::{EventRow, ObjectRow, Row, Rows};
 use crate::{Timestamp, Value};
@@ -17,7 +18,14 @@ use crate::{Timestamp, Value};
 type Of<'p> = (Kind, Option<&'p Trace>);
 
 /// The records that can be read, and what they are called.
-type Known<'p> = Vec<(Owner, Of<'p>, u32)>;
+type Known<'p> = Vec<(Name, Of<'p>, u32)>;
+
+/// What a condition calls a record, or a value of an attribute.
+#[derive(Clone, PartialEq)]
+enum Name {
+    Tested(Scope),
+    Bound(String),
+}
 
 /// The kind of record that a step leads to.
 fn next<'p>(step: &'p Step, of: Of<'p>) -> Of<'p> {
@@ -34,7 +42,7 @@ pub(super) fn rows(path: &Path, view: View<'_>) -> Vec<Vec<u32>> {
     let mut rows: BTreeSet<(Vec<u32>, u32)> = starts.into_iter().map(|x| (vec![], x)).collect();
     let mut of = (path.start, None);
     let (mut names, mut is_bound) = (Vec::new(), false);
-    let known = |names: &[(Owner, _)], bound: &[u32]| -> Known<'_> {
+    let known = |names: &[(Name, _)], bound: &[u32]| -> Known<'_> {
         let known = names.iter().zip(bound);
         known
             .map(|((name, of), &x)| (name.clone(), *of, x))
@@ -42,7 +50,7 @@ pub(super) fn rows(path: &Path, view: View<'_>) -> Vec<Vec<u32>> {
     };
     for step in &path.steps {
         if let Step::Bind(bound) = step {
-            names.push((Owner::Bound(bound.name.clone(), of.0), of));
+            names.push((Name::Bound(bound.name.clone()), of));
             let bind = |(mut bound, x): (Vec<_>, _)| {
                 bound.push(x);
                 (bound, x)
@@ -110,7 +118,11 @@ fn after(step: &Step, of: Of<'_>, x: u32, known: &Known<'_>, view: View<'_>) -> 
             let sources = links.values().take(links.len().saturating_sub(1));
             sources.map(|links| links[0]).collect()
         }
-        Step::At(place) => BTreeSet::from([record_at(*place, of, x, known, view)]),
+        Step::At(place) => BTreeSet::from([match place {
+            Place::Object => view.ends(End::Object)[x as usize],
+            Place::Source => view.ends(End::Event)[x as usize],
+            Place::Target => target(x, of.1.expect("the trace of a pair"), known, view),
+        }]),
         Step::Turn(turn) => {
             let event = view.ends(End::Event)[x as usize];
             let object = view.ends(End::Object)[x as usize];
@@ -127,7 +139,7 @@ fn after(step: &Step, of: Of<'_>, x: u32, known: &Known<'_>, view: View<'_>) -> 
         }
         Step::Keep(scope, test) => {
             let mut known = known.clone();
-            known.push((Owner::Tested(scope.clone()), of, x));
+            known.push((Name::Tested(scope.clone()), of, x));
             let is_kept = answer(test, &known, view) == Some(true);
             is_kept.then_some(x).into_iter().collect()
         }
@@ -138,7 +150,7 @@ fn after(step: &Step, of: Of<'_>, x: u32, known: &Known<'_>, view: View<'_>) -> 
                 let mut next = BTreeSet::new();
                 for x in level {
                     let mut known = known.clone();
-                    known.push((Owner::Tested(repeat.start.clone()), of, x));
+                    known.push((Name::Tested(repeat.start.clone()), of, x));
                     next.extend(ends(&repeat.path, of, x, &known, view));
                 }
                 level = &next - &found;
@@ -167,7 +179,7 @@ fn links_by_event(
     links.retain(|&event, _| {
         trace.0.iter().all(|(scope, test)| {
             let mut known = known.clone();
-            known.push((Owner::Tested(scope.clone()), (Kind::Event, None), event));
+            known.push((Name::Tested(scope.clone()), (Kind::Event, None), event));
             answer(test, &known, view) == Some(true)
         })
     });
@@ -180,15 +192,6 @@ fn target(link: u32, trace: &Trace, known: &Known<'_>, view: View<'_>) -> u32 {
     let object = view.ends(End::Object)[link as usize];
     let links = links_by_event(object, trace, known, view);
     *links.range(event + 1..).next().expect("a next event").0
-}
-
-/// A record of the pair that a link stands for.
-fn record_at(place: Place, of: Of<'_>, link: u32, known: &Known<'_>, view: View<'_>) -> u32 {
-    match place {
-        Place::Object => view.ends(End::Object)[link as usize],
-        Place::Source => view.ends(End::Event)[link as usize],
-        Place::Target => target(link, of.1.expect("the trace of a pair"), known, view),
-    }
 }
 
 /// `None` if the answer is unknown.
@@ -211,20 +214,19 @@ fn answer<'v>(test: &'v Test, known: &Known<'_>, view: View<'v>) -> Option<bool>
         Test::LessOrEqual(a, b) => Some(order(a, b)?.is_le()),
         Test::IsNull(of) => can_have(of, known, view).then(|| value(of).is_none()),
         Test::Count(scope, path, min, max) => {
-            let (of, x) = find(&Owner::Tested(scope.clone()), known, view);
-            let count = ends(path, of, x, known, view).len();
+            let count = ends_from(scope, path, known, view).len();
             Some((*min..=*max).contains(&count))
         }
         Test::Any(owner, field, scope, test) => {
             let store = view.store;
-            let object = ObjectRow::at(find(owner, known, view).1);
+            let object = ObjectRow::at(find(owner, known, view)?);
             let field = store
                 .object_fields
                 .find(store.objects.otype.get(object), &field.name)?;
             any(Rows::from(store.history(object, field)).map(|change| {
                 let mut known = known.clone();
                 known.push((
-                    Owner::Tested(scope.clone()),
+                    Name::Tested(scope.clone()),
                     (Kind::Object, None),
                     change.pos(),
                 ));
@@ -248,52 +250,51 @@ fn any(answers: impl Iterator<Item = Option<bool>>) -> Option<bool> {
     }
 }
 
-fn find<'p>(owner: &Owner, known: &Known<'p>, view: View<'_>) -> (Of<'p>, u32) {
-    if let Owner::At(scope, place) = owner {
-        let (of, link) = find(&Owner::Tested(scope.clone()), known, view);
-        return (
-            (place.kind(), None),
-            record_at(*place, of, link, known, view),
-        );
-    }
-    if let Owner::End(scope, end) = owner {
-        let (_, x) = find(&Owner::Tested(scope.clone()), known, view);
-        return ((end.kind(), None), view.ends(*end)[x as usize]);
-    }
-    let is_it = |other: &Owner| match (owner, other) {
-        (Owner::Tested(a), Owner::Tested(b)) => a == b,
-        (Owner::Bound(a, _), Owner::Bound(b, _)) => a == b,
-        _ => false,
-    };
-    let found = known.iter().find(|(other, ..)| is_it(other));
+/// The record or value of this name.
+fn called<'p>(name: &Name, known: &Known<'p>) -> (Of<'p>, u32) {
+    let found = known.iter().find(|(other, ..)| other == name);
     found.map(|&(_, of, x)| (of, x)).expect("a known record")
 }
 
-fn time(of: &Operand, known: &Known<'_>, view: View<'_>) -> Timestamp {
-    match read(of, known, view) {
-        Some(Value::Time(time)) => time,
-        _ => unreachable!("every event has a time"),
+/// The records that a path leads to from the one under test in a scope.
+fn ends_from(scope: &Scope, path: &Path, known: &Known<'_>, view: View<'_>) -> BTreeSet<u32> {
+    let (of, x) = called(&Name::Tested(scope.clone()), known);
+    ends(path, of, x, known, view)
+}
+
+fn find(owner: &Owner, known: &Known<'_>, view: View<'_>) -> Option<u32> {
+    match owner {
+        Owner::Tested(scope, path) => {
+            let found = ends_from(scope, path, known, view);
+            assert!(found.len() <= 1, "a single record");
+            found.first().copied()
+        }
+        Owner::Bound(name, _) => Some(called(&Name::Bound(name.clone()), known).1),
     }
 }
 
-/// Whether the type of the record declares the attribute.
+fn time(of: &Operand, known: &Known<'_>, view: View<'_>) -> Option<Timestamp> {
+    match read(of, known, view)? {
+        Value::Time(time) => Some(time),
+        _ => unreachable!("only times are used as times"),
+    }
+}
+
+/// Whether there is such a record, whose type declares the attribute.
 fn can_have(of: &Operand, known: &Known<'_>, view: View<'_>) -> bool {
     let store = view.store;
+    let found = |owner| find(owner, known, view);
     match of {
-        Operand::Value(owner, field) => {
-            let activity = store
-                .events
-                .activity
-                .get(EventRow::at(find(owner, known, view).1));
+        Operand::Property(owner, _) => found(owner).is_some(),
+        Operand::Value(owner, field) => found(owner).is_some_and(|event| {
+            let activity = store.events.activity.get(EventRow::at(event));
             store.event_fields.find(activity, &field.name).is_some()
-        }
-        Operand::ValueAt(owner, field, _) => {
-            let otype = store
-                .objects
-                .otype
-                .get(ObjectRow::at(find(owner, known, view).1));
-            store.object_fields.find(otype, &field.name).is_some()
-        }
+        }),
+        Operand::ValueAt(owner, field, at) => found(owner).is_some_and(|object| {
+            let otype = store.objects.otype.get(ObjectRow::at(object));
+            let field = store.object_fields.find(otype, &field.name);
+            field.is_some() && time(at, known, view).is_some()
+        }),
         _ => true,
     }
 }
@@ -308,30 +309,30 @@ fn read<'v>(of: &'v Operand, known: &Known<'_>, view: View<'v>) -> Option<Value<
         Operand::Literal(Literal::String(value)) => Some(Value::String(value)),
         Operand::Literal(Literal::Time(value)) => Some(Value::Time(*value)),
         Operand::Shifted(moved, by) => {
-            let moved = time(moved, known, view).as_unix_micros();
+            let moved = time(moved, known, view)?.as_unix_micros();
             Some(Value::Time(Timestamp::from_unix_micros(moved + by)))
         }
         Operand::Value(owner, field) => {
-            let event = EventRow::at(find(owner, known, view).1);
+            let event = EventRow::at(find(owner, known, view)?);
             let field = store
                 .event_fields
                 .find(events.activity.get(event), &field.name)?;
             store.event_value(event, field)
         }
         Operand::ValueAt(owner, field, at) => {
-            let object = ObjectRow::at(find(owner, known, view).1);
+            let object = ObjectRow::at(find(owner, known, view)?);
             let field = store
                 .object_fields
                 .find(objects.otype.get(object), &field.name)?;
-            store.value_at(object, field, time(at, known, view))
+            store.value_at(object, field, time(at, known, view)?)
+        }
+        Operand::Tested(scope) => {
+            let change = Row::at(called(&Name::Tested(scope.clone()), known).1);
+            Some(store.changed_value(change, store.changes.field.get(change)))
         }
         Operand::Property(owner, property) => {
-            let ((kind, _), x) = find(owner, known, view);
-            Some(match (property, kind) {
-                (Property::Value, _) => {
-                    let change = Row::at(x);
-                    store.changed_value(change, store.changes.field.get(change))
-                }
+            let x = find(owner, known, view)?;
+            Some(match (property, owner.kind()) {
                 (Property::Id, Kind::Event) => Value::String(events.id.get(Row::at(x))),
                 (Property::Id, _) => Value::String(objects.id.get(Row::at(x))),
                 (Property::Time, _) => Value::Time(events.time.get(Row::at(x))),

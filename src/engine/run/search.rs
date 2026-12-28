@@ -7,7 +7,7 @@ use super::trace::within;
 use crate::engine::physical::{Goal, Match, Move, Route, TimeBound};
 use crate::engine::records::Records;
 use crate::engine::view::View;
-use crate::expr::language::Kind;
+use crate::expr::language::{End, Kind, Turn};
 use crate::store::Row;
 
 impl<'a> Match<'a> {
@@ -53,6 +53,26 @@ impl<'a> Match<'a> {
             }
         };
         answer == self.wanted
+    }
+}
+
+impl<'a> Route<'a> {
+    /// The record that the route leads to from this one, if no move leads to
+    /// more than one.
+    pub(super) fn only(&self, x: u32, env: &mut Vec<u32>, view: View<'a>) -> Option<u32> {
+        // The way from a pair to its second event, which is stored next to its
+        // link in the trace.
+        if let [Move::Turn(Turn::Next, trace), Move::To(End::Event)] = &self.moves[..] {
+            return trace.next(x, env, view);
+        }
+        self.moves.iter().try_fold(x, |x, step| {
+            let mut next = None;
+            step.next(x, env, view, |y, _| {
+                next = Some(y);
+                true
+            });
+            next
+        })
     }
 }
 

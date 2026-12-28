@@ -93,9 +93,10 @@ pub(super) enum Test<'a> {
         min: usize,
         max: usize,
     },
-    /// Whether the condition holds for the next event in the trace, after the
-    /// one of a link. Without a next one, the answer is unknown.
-    Next(Trace<'a>, Box<Test<'a>>),
+    /// Whether the condition holds together with one more record, to which the
+    /// path from the one at this depth leads. Without such a record, every
+    /// comparison that reads it is unknown.
+    With(usize, Chain<'a>, Box<Test<'a>>),
     Combine(Connective, Vec<Test<'a>>),
     Not(Box<Test<'a>>),
 }
@@ -118,7 +119,10 @@ pub(super) enum Comparison<'a> {
 #[derive(Clone)]
 pub(super) enum Side<'a> {
     Value(Value<'a>),
-    Property(Record, Table, Property),
+    /// The value of this type that is under test at this depth, inside `any`.
+    Tested(usize, DataType),
+    /// A property of a record of this kind.
+    Property(Record, Kind, Property),
     /// An attribute of an event.
     Event(Record, Declarations<EventFieldRow>),
     /// An attribute of an object at a time.
@@ -134,14 +138,6 @@ pub(super) struct Record {
     /// If it is not the link or relation at this depth but a record at one of
     /// its ends, which end that is.
     pub(super) end: Option<End>,
-}
-
-/// What a condition tests.
-#[derive(Clone, Copy)]
-pub(super) enum Table {
-    Records(Kind),
-    /// The values of an object attribute of this type, inside `any`.
-    Values(DataType),
 }
 
 /// The declaration of one attribute for each activity or object type.
@@ -187,7 +183,7 @@ impl Test<'_> {
             Self::Compare(comparison) => comparison.reads(),
             Self::Any(record, _, test) => record.reads() | test.reads() >> 1,
             Self::Count { depth, chain, .. } => 1 << depth | chain.reads(),
-            Self::Next(trace, test) => 1 | (reads(trace) | test.reads()) >> 1,
+            Self::With(depth, chain, test) => 1 << depth | chain.reads() | test.reads() >> 1,
             Self::Combine(_, parts) => parts.iter().fold(0, |all, part| all | part.reads()),
             Self::Not(test) => test.reads(),
         }
@@ -224,6 +220,7 @@ impl Side<'_> {
     pub(super) fn reads(&self) -> u64 {
         match self {
             Self::Value(_) => 0,
+            Self::Tested(depth, _) => 1 << depth,
             Self::Property(record, ..) | Self::Event(record, _) => record.reads(),
             Self::Object(record, _, time) => record.reads() | time.reads(),
             Self::Shifted(time, _) => time.reads(),
@@ -235,7 +232,8 @@ impl Side<'_> {
     pub(super) fn outside(&self) -> Option<Self> {
         Some(match self {
             Self::Value(value) => Self::Value(*value),
-            Self::Property(record, table, of) => Self::Property(record.outside()?, *table, *of),
+            Self::Tested(depth, data_type) => Self::Tested(depth.checked_sub(1)?, *data_type),
+            Self::Property(record, kind, of) => Self::Property(record.outside()?, *kind, *of),
             Self::Event(record, fields) => Self::Event(record.outside()?, fields.clone()),
             Self::Object(record, fields, time) => {
                 let (record, time) = (record.outside()?, time.outside()?);

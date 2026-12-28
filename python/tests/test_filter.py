@@ -38,6 +38,15 @@ def test_rules_apply_one_after_the_other(ocel):
     assert len(none.collect().objects()) == 0
 
 
+def test_a_rule_reads_the_last_event_of_an_object(ocel):
+    unpaid = Filter(ocel).keep(
+        lambda log: log.objects().filter(
+            lambda o: (o.otype() != "order") | (o.trace().last().activity() == "place")
+        )
+    )
+    assert ids(unpaid.collect().objects()) == ["io1", "io2", "o2"]
+
+
 def test_a_filter_does_not_change_the_one_before(ocel):
     every = Filter(ocel)
     every.remove_otypes(["item"])

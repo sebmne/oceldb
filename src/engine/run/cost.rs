@@ -241,7 +241,7 @@ impl Condition<'_> {
         match &self.check {
             Check::Compare(..) | Check::Any(..) => Probe::test(UNKNOWN),
             Check::Match(test) => test.probe(view),
-            Check::Next(_, test) => test.probe(size, view),
+            Check::With(.., test) => test.probe(size, view),
             Check::All(all) => parts(all)
                 .into_iter()
                 .rev()

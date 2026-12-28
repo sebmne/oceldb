@@ -192,8 +192,8 @@ impl<'a> Condition<'a> {
                     _ => route.prepare(records as usize, view),
                 }
             }
-            Check::Next(trace, test) => {
-                trace.prepare(records, view);
+            Check::With(_, route, test) => {
+                route.prepare(records as usize, view);
                 test.prepare(records, view);
             }
             Check::All(parts) | Check::Either(parts) => {
